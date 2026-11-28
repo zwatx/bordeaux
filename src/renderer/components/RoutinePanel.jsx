@@ -16,7 +16,7 @@ import { InsertStrip, SourceLibrary, initialSource } from './RoutineInsert';
 // whose radio chooses the preview route. A closing row states what authored control flow does next (shown when it is not
 // obvious from the group ending); those facts come from AUTO.flowSummary, never from the chosen preview route.
 // Explanations live in tooltips and the inspector. Selecting a row only changes the right inspector.
-const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
+const { useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } = React;
 const h = React.createElement;
 const { Icon } = UI;
 const A = AUTO;
@@ -402,8 +402,21 @@ function Grip({ onPointerDown }) {
   return h('button', { className: 'rt-grip', type: 'button', tabIndex: -1, title: 'Drag to move', 'aria-label': 'Drag step to move', onPointerDown, onClick: (e) => e.stopPropagation() }, h(Icon, { name: 'drag', size: 13 }));
 }
 
+/**
+ * The run sheet's playhead line. Only it follows the playback clock, and its progress is set on it alone, so the rows do
+ * not re-render or recalculate style every frame.
+ */
+function RoutinePlayhead({ store, total }) {
+  const { time } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return h('span', { className: 'rt-playhead', 'aria-hidden': true, style: { '--p': Math.min(1, time / total) } });
+}
+
+/**
+ * Playback reaches the sheet as `running` and `activeIdx` (the run step playing now, or -1), which change only at step
+ * boundaries; `store` (the playback store) drives the playhead line while running.
+ */
 export function RoutinePanel(props) {
-  const { routine, run, paths, selId, onSelect, acq, time, running, catalog } = props;
+  const { routine, run, paths, selId, onSelect, acq, running, activeIdx = -1, store, catalog } = props;
   const issues = props.issues || [];
   // How often this routine follows each path, for the path library; recounted only when the authored steps change.
   const pathUses = useMemo(() => routinePathUses(routine), [routine.nodes]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -445,7 +458,6 @@ export function RoutinePanel(props) {
   useEffect(() => { if (!selId && range.length) setRange([]); }, [selId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const outcomes = acq.outcomes || {};
-  const activeIdx = run.steps.length && (running || time > 0) ? A.stepAt(run, time) : -1;
   const activeStep = activeIdx >= 0 ? run.steps[activeIdx] : null;
   const activeId = running && activeStep && activeStep.kind !== 'repeat' ? activeStep.nodeId : null;
   const passOf = (repeatId) => run.steps.find((step) => step.kind === 'repeat' && step.nodeId === repeatId)?.passes;
@@ -968,8 +980,9 @@ export function RoutinePanel(props) {
       h('button', { type: 'button', className: 'qbtn quiet', onClick: () => { setRange([]); focusStep(selId); } }, 'Clear')),
     h('div', { className: 'rt-scroll', ref: scrollRef, onFocusCapture: (e) => { const key = e.target.dataset?.nav; if (key && key !== tabStop) setTabStop(key); } },
       // An empty routine is the same list holding only its first step's Add, so a keep-open pick keeps Add in place.
-      h('div', { className: 'rt-list' + (routine.nodes.length ? '' : ' rt-empty') + (running && run.total > 0 ? ' playing' : ''), role: 'list', 'aria-label': 'Routine run order', style: { '--p': run.total > 0 ? Math.min(1, time / run.total) : 0 } },
-        renderList(routine.nodes, { kind: 'root' }, { depth: 0, offPreview: false, readOnly: false, after: { kind: 'end' }, exitTo: null }, 'Add step at the end'))),
+      h('div', { className: 'rt-list' + (routine.nodes.length ? '' : ' rt-empty'), role: 'list', 'aria-label': 'Routine run order' },
+        renderList(routine.nodes, { kind: 'root' }, { depth: 0, offPreview: false, readOnly: false, after: { kind: 'end' }, exitTo: null }, 'Add step at the end'),
+        running && run.total > 0 && h(RoutinePlayhead, { store, total: run.total }))),
     h('div', { className: 'rt-flow-note', role: 'status', 'aria-live': 'polite' }, note),
     dnd.drag && dragCard(dnd.drag),
     menu && h(RowMenu, { anchor: menu.anchor, items: rowItems(menu.id), onClose: (refocus) => { const anchor = menu.anchor; setMenu(null); if (refocus) anchor?.closest('.rt-step')?.querySelector('.rt-step-body')?.focus(); } }),
