@@ -11,7 +11,7 @@ import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { continuityText, describeStop, stepTitle } from "./RoutinePanel";
 import { Glyph } from "./routineGlyphs";
 import { routinePathChoices, routinePathUses } from "../lib/routinePathChoices";
-import { commandChoiceItems, commandChoiceRows, commandIndex, commandUsage, openSubsystem } from "../lib/commandIndex";
+import { commandChoiceItems, commandChoiceRows, commandIndex, commandUsage, emptyCatalogFact, openSubsystem } from "../lib/commandIndex";
 import { labelWidth, layoutCommandLane, niceStep } from "./pathTimelineModel";
 import { ChipGlyph, LOOP_GLYPH } from "./PathTimeline";
 import { PointerDrag } from "../hooks/usePointerDrag";
@@ -335,7 +335,7 @@ export function StepInspector(props) {
     body = h(React.Fragment, null,
       catalog
         ? h(ChoiceBrowser, { id: 'routine-command', resetKey: node.id, label: 'Command', value: invocationId,
-            items: commandChoiceItems(commands), placeholder: 'Search commands', emptyText: 'No commands found in this project', icon: 'bolt',
+            items: commandChoiceItems(commands), placeholder: 'Search commands', emptyText: emptyCatalogFact(catalog, 'No commands found in this project'), icon: 'bolt',
             // The same subsystems, ranking and meta line as Add; Change opens on the current command's subsystem.
             search: (query, scope) => {
               const rows = commandChoiceRows(commandIndex(commands), query, scope, usage);
