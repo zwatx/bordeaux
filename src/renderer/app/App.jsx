@@ -2458,7 +2458,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           const folder = projectLocationRef.current?.folderPath;
           for (let round = 0, changed = hadGesture; ; round += 1) {
             if (!changed && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot()) break;
-            // Don't save leaves these edits behind (a background checkpoint keeps its recovery copy first).
+            // Don't save opens without saving; these edits stay unsaved in the project left behind.
             if (discard) break;
             if (!folder) return { blocked: 'untitled', subject: projectRef.current.name };
             if (round === 3) {
