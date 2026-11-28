@@ -209,7 +209,8 @@ export class LabviewViServer {
     while (filled < count) {
       if (!this.buffered.length) {
         const next = await this.incoming.next();
-        if (next.done) throw new Error("LabVIEW closed the VI Server connection.");
+        // A reset code lets read-only callers retry, as they do when the socket itself reports a reset.
+        if (next.done) throw Object.assign(new Error("LabVIEW closed the VI Server connection."), { code: "ECONNRESET" });
         this.buffered = next.value;
       }
       const take = Math.min(this.buffered.length, count - filled);
