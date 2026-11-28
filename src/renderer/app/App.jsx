@@ -2458,7 +2458,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           const folder = projectLocationRef.current?.folderPath;
           for (let round = 0, changed = hadGesture; ; round += 1) {
             if (!changed && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot()) break;
-            if (!folder) { if (discard) break; return { blocked: 'untitled', subject: projectRef.current.name }; }
+            // Don't save opens without saving; these edits stay unsaved in the project left behind.
+            if (discard) break;
+            if (!folder) return { blocked: 'untitled', subject: projectRef.current.name };
             if (round === 3) {
               setSaveState({ status: 'error', error: 'The project kept changing while saving.' });
               return { blocked: 'failed', subject: projectFolderName(projectLocationRef.current) || projectRef.current.name, message: 'The project kept changing while saving' };

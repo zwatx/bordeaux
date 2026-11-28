@@ -237,11 +237,11 @@ describe('Projects sheet: blocked switch per cause', () => {
     actions: { listRecent: () => new Promise(() => undefined), creationDefaults: () => new Promise(() => undefined), saveCopy() {}, ...actions } }));
   const blocked = { blocked: 'failed', subject: 'Week 3 autos', message: 'Project folder changed on disk since it was opened', detail: 'Project folder changed on disk since it was opened. Reload it.', run() {} };
 
-  it('a changed workspace offers only Save copy…', () => {
+  it('a changed workspace offers Don’t save and Save copy…, never Retry', () => {
     const markup = sheet({ ...blocked, sourceChange: { scope: 'workspace' } }, { revealSource() {} });
     expect(markup).toContain('isn’t saved');
     expect(markup).toContain('>Changed on disk<');
-    expect(markup).toContain('data-fix="save-copy">Save copy…');
+    expect(markup).toMatch(/data-fix="discard">Don’t save<.*data-fix="save-copy">Save copy…</s);
     expect(markup).not.toContain('data-fix="retry"');
     expect(markup).not.toContain('data-fix="show-source"');
   });
@@ -259,6 +259,12 @@ describe('Projects sheet: blocked switch per cause', () => {
     const markup = sheet({ ...blocked, message: 'Folder is read-only' });
     expect(markup).toContain('>Folder is read-only<');
     expect(markup).toContain('data-fix="retry">Retry');
+  });
+
+  it('a moved or deleted folder can be left without saving, as a quiet secondary fix', () => {
+    const markup = sheet({ ...blocked, message: 'Project folder was moved or deleted', detail: undefined, repeat: 2 });
+    expect(markup).toContain('still isn’t saved');
+    expect(markup).toMatch(/class="qbtn quiet"[^>]*data-fix="discard">Don’t save<.*data-fix="retry">Retry<.*data-fix="save-copy">Save copy…</s);
   });
 });
 
