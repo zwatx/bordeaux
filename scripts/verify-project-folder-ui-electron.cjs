@@ -62,7 +62,14 @@ async function screenshot(name) { await fs.writeFile(path.join(output, name + '.
 ipcMain.handle('fixture:restore', () => ({ project, location }));
 ipcMain.handle('fixture:open', (_e, kind) => { calls.push(kind); if (openFailure) throw new Error('Cannot open the selected project folder.'); if (!nextOpen) return null; const result = nextOpen; nextOpen = null; project = result.project; location = result.location; return result; });
 ipcMain.handle('fixture:reset', () => { throw new Error('New must not reset before folder selection'); });
-ipcMain.handle('fixture:autosave', (_e, value) => { calls.push('autosave'); if (location) project = value; return { saved: !!location, location }; });
+// A moved or deleted project folder: main's own errno mapping for a real write into a folder that isn't there.
+let folderGone = false;
+const goneFolderFailure = () => fs.writeFile(path.join(output, 'deleted-project', '.bordeaux-workspace.json'), '{}').then(() => { throw new Error('The deleted fixture folder exists'); }, (error) => withProjectWriteFact(error));
+ipcMain.handle('fixture:autosave', async (_e, value) => {
+  calls.push('autosave');
+  if (folderGone) return { saved: false, error: (await goneFolderFailure()).message };
+  if (location) project = value; return { saved: !!location, location };
+});
 ipcMain.handle('fixture:save', (_e, value, saveAs) => {
   calls.push(saveAs ? 'save-as' : 'save'); project = value;
   if (saveMode === 'pending') return new Promise((resolve) => { finishSave = resolve; });
@@ -326,6 +333,33 @@ app.whenReady().then(async () => {
     assert.ok(calls.slice(beforeRecent).includes('open:id-week2'));
     assert.ok(await evaluate(() => document.querySelector('.project-chip').textContent.startsWith('Week 2 autos')));
     check('Projects opens a recent by stable id and the missing row offers Locate…');
+    // The open project's folder disappears with unsaved work: switching still saves first, and when that fails the block
+    // offers Don't save, which opens the other project without saving again.
+    folderGone = true;
+    recents = [...recents, { id: 'id-week3', name: 'Week 3 autos', folderHint: 'fixture/Week 3 autos', location: at('/fixture/Week 3 autos'), status: 'available' }];
+    dirty = false;
+    await pointer('[aria-label="New path"]'); await key('Escape');
+    await wait(async () => dirty, 'unsaved work in the moved project');
+    await openProjects();
+    await wait(() => evaluate(() => [...document.querySelectorAll('.pj-row .pj-name')].some((name) => name.textContent === 'Week 3 autos')), 'Week 3 row');
+    await pressRow('Week 3 autos');
+    await wait(() => evaluate(() => document.querySelector('.pj-block')?.textContent.includes('Project folder was moved or deleted')), 'moved folder blocks the switch');
+    assert.ok(!calls.includes('open:id-week3'), 'A failed save keeps the switch blocked until the person chooses');
+    assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.pj-block [data-fix]')].map((button) => button.textContent)), ['Don’t save', 'Retry', 'Save copy…']);
+    for (const [width, height] of [[1440, 900], [1100, 720]]) {
+      win.setContentSize(width, height); await delay(150);
+      assert.ok(await evaluate(() => [...document.querySelectorAll('.pj-block [data-fix]')].every((button) => { const r = button.getBoundingClientRect(); return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })), 'Block fixes reachable at ' + width);
+      await screenshot('moved-folder-block-' + width);
+    }
+    win.setContentSize(1440, 900); await delay(100);
+    const beforeLeave = calls.length;
+    await pointer('.pj-block [data-fix="discard"]');
+    await wait(async () => !(await sheetOpen()), 'switched without saving');
+    assert.ok(calls.slice(beforeLeave).includes('open:id-week3'));
+    assert.ok(!calls.slice(beforeLeave, calls.indexOf('open:id-week3', beforeLeave)).some((call) => call === 'autosave' || call === 'save'), 'Don’t save writes nothing before opening');
+    assert.ok(await evaluate(() => document.querySelector('.project-chip').textContent.startsWith('Week 3 autos')));
+    folderGone = false;
+    check('A moved project folder no longer traps the switch: Don’t save opens the other project');
     win.webContents.send('fixture:menu', 'new-project');
     await wait(() => evaluate(() => document.activeElement?.id === 'pj-new-name' && document.querySelector('.pj-location').title === '/fixture/Documents/Bordeaux'), 'New project ready');
     const nameSelected = () => evaluate(() => { const field = document.querySelector('#pj-new-name'); return document.hasFocus() && document.activeElement === field && field.selectionStart === 0 && field.selectionEnd === field.value.length; });
@@ -334,7 +368,7 @@ app.whenReady().then(async () => {
     await wait(() => evaluate(() => document.activeElement?.value === 'Taken'), 'collision name typed'); await key('Enter');
     await wait(() => evaluate(() => document.querySelector('.pj-new-error')?.textContent === 'That project folder already exists'), 'collision error');
     assert.ok(await evaluate(() => document.activeElement.id === 'pj-new-name' && document.activeElement.selectionEnd === 'Taken'.length));
-    assert.ok(await evaluate(() => document.querySelector('.project-chip').textContent.startsWith('Week 2 autos')), 'A failed create keeps the old project');
+    assert.ok(await evaluate(() => document.querySelector('.project-chip').textContent.startsWith('Week 3 autos')), 'A failed create keeps the old project');
     await screenshot('new-collision');
     await wait(nameSelected, 'failed project name selected for replacement');
     await win.webContents.insertText('Week 5');

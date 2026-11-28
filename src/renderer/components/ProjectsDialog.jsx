@@ -632,6 +632,8 @@ export function ProjectsDialog({ request, current, actions, pending, queuedDepar
         shownReveal ? 'Couldn’t show file · ' + shownReveal : changedSourceFact(change) || block.message, block.detail),
       // A changed workspace can't be retried from here: Save copy… (then the switch), or Escape and Reload from disk.
       change?.scope === 'document' && change.file && actions.revealSource && fixButton('show-source', 'Show file', () => void showSource(change.file)),
+      // Don't save opens the other project anyway; these edits stay only in their recovery copy.
+      fixButton('discard', 'Don’t save', () => fixBlock({ discard: true }), true),
       change?.scope !== 'workspace' && fixButton('retry', 'Retry', () => fixBlock()),
       fixButton('save-copy', 'Save copy…', () => enterCopy(block))));
 
