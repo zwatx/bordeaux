@@ -177,8 +177,7 @@ export async function uploadRobotFiles(
     }
     names.add(file.fileName);
   }
-  const deadline = AbortSignal.timeout(TIMEOUT_MS);
-  const operation = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const operation = signal ?? new AbortController().signal;
   operation.throwIfAborted();
   // Cancel connection establishment, then keep the session alive briefly for cleanup.
   const connecting = new AbortController();
@@ -202,8 +201,6 @@ export async function uploadRobotFiles(
     directoryCreated = (await directory(endpoint.directory, true, operation)).created;
     for (const file of files) {
       operation.throwIfAborted();
-      stage = "check the destination directory";
-      await directory(endpoint.directory, false, operation);
       const destination: RobotRemoteFile = { kind: "pathFile", directory: endpoint.directory, fileName: file.fileName };
       // Reject non-regular destinations, including symbolic links, before any replacement.
       stage = `check ${file.fileName}`;
@@ -212,13 +209,14 @@ export async function uploadRobotFiles(
       stage = `upload ${file.fileName}`;
       await session.write(temporary, file.contents, operation);
       stage = `read back the uploaded ${file.fileName}`;
-      if (!(await session.read(temporary, MAX_BYTES, operation)).equals(file.contents)) {
+      const verifiedContents = await session.read(temporary, MAX_BYTES, operation);
+      if (!verifiedContents.equals(file.contents)) {
         throw new RobotTransportError("transfer_failed", `SFTP read-back did not match ${file.fileName}; its destination was not replaced`);
       }
       operation.throwIfAborted();
       publishing = file.fileName;
       stage = `publish ${file.fileName}`;
-      await session.renameSameDirectory(temporary, destination, operation);
+      await session.renameSameDirectory(temporary, destination, operation, verifiedContents);
       temporary = undefined;
       stage = `verify ${file.fileName} at its destination`;
       if (!(await session.read(destination, MAX_BYTES, operation)).equals(file.contents)) {
@@ -231,9 +229,9 @@ export async function uploadRobotFiles(
   } catch (error) {
     // The transport refused before touching the destination, so the file is not "possibly replaced".
     if (error instanceof RobotFileKeptError && error.fileName === publishing) publishing = undefined;
-    const reason = deadline.aborted ? "SFTP transfer timed out" : signal?.aborted ? "SFTP transfer was cancelled"
+    const reason = signal?.aborted ? "SFTP transfer was cancelled"
       : error instanceof Error ? error.message : "SFTP transfer failed";
-    const code = deadline.aborted ? "timed_out" : signal?.aborted ? "cancelled"
+    const code = signal?.aborted ? "cancelled"
       : error instanceof RobotTransportError ? error.code : "transfer_failed";
     throw new RobotTransportError(code,
       `Could not ${stage}: ${reason}. ${published.length} of ${files.length} files verified on the robot${published.length ? ` (${published.join(", ")})` : ""}.${publishing ? ` ${publishing} may have been replaced; its final bytes were not verified.` : ""}${directoryCreated ? ` Created robot folder ${endpoint.directory}.` : ""}`,

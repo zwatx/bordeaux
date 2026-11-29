@@ -24,7 +24,8 @@ export interface RobotSftpSession {
   read(file: RobotRemoteFile, maxBytes: number, signal: AbortSignal): Promise<Buffer>;
   write(file: RobotRemoteFile, contents: Buffer, signal: AbortSignal): Promise<void>;
   exists(file: RobotRemoteFile, signal: AbortSignal): Promise<boolean>;
-  renameSameDirectory(from: RobotRemoteFile, to: RobotRemoteFile, signal: AbortSignal): Promise<void>;
+  /** The verified staging bytes also support overwrites on servers without atomic rename. */
+  renameSameDirectory(from: RobotRemoteFile, to: RobotRemoteFile, signal: AbortSignal, verifiedContents: Buffer): Promise<void>;
   remove(file: RobotRemoteFile, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
@@ -40,6 +41,7 @@ export interface RobotConnectRequest {
   credentials: RobotCredentials;
   expectedHostKeyFingerprint?: string;
   signal: AbortSignal;
+  /** Maximum wait to connect or make progress on an SFTP operation. */
   timeoutMs: number;
 }
 

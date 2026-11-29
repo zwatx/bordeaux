@@ -103,7 +103,7 @@ describe("direct robot SFTP path delivery", () => {
     const writes: string[] = [], renames: string[] = [];
     const write = f.session.write.bind(f.session), rename = f.session.renameSameDirectory.bind(f.session);
     f.session.write = async (file, data, signal) => { writes.push(file.kind + ":" + ("fileName" in file ? file.fileName : "")); return write(file, data, signal); };
-    f.session.renameSameDirectory = async (from, to, signal) => { renames.push((to as { fileName: string }).fileName); return rename(from, to, signal); };
+    f.session.renameSameDirectory = async (from, to, signal, verifiedContents) => { renames.push(to.fileName); return rename(from, to, signal, verifiedContents); };
     await uploadRobotFiles(connection, [...files, robot], undefined, f.factory);
     expect(f.stored.get("Comp-bot.robot")).toEqual(robot.contents);
     expect(writes).toEqual(["pathTemporary:opening.bdx", "pathTemporary:Comp-bot.robot"]);

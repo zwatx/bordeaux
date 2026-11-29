@@ -28,7 +28,7 @@ async function robot({ kind = "roborio" as "roborio" | "systemcore", password = 
   if (missingFolder) { directories.delete(folder); if (kind === "systemcore") directories.delete("/home/systemcore/bordeaux"); }
   if (missingHome) directories.delete("/home/systemcore");
   const created: string[] = [];
-  const writes: string[] = [], reads: string[] = [];
+  const writes: string[] = [], reads: string[] = [], directoryChecks: string[] = [];
   const writeModes: Array<number | undefined> = [];
   const authentication: string[] = [];
   const clients = new Set<Connection>();
@@ -56,7 +56,10 @@ async function robot({ kind = "roborio" as "roborio" | "systemcore", password = 
           const type = link && !follow ? 0o120000 : directories.has(target) ? 0o040000 : 0o100000;
           sftp.attrs(id, { mode: type | 0o755, size: data?.length ?? 0, uid: 1000, gid: 1000, atime: 0, mtime: 0 });
         };
-        sftp.on("LSTAT", (id, target) => stat(id, target, false));
+        sftp.on("LSTAT", (id, target) => {
+          if (directories.has(target)) directoryChecks.push(target);
+          stat(id, target, false);
+        });
         sftp.on("STAT", (id, target) => stat(id, target, true));
         sftp.on("FSTAT", (id, handle) => stat(id, handles.get(handle.toString())!, true));
         sftp.on("MKDIR", (id, target) => {
@@ -123,7 +126,7 @@ async function robot({ kind = "roborio" as "roborio" | "systemcore", password = 
     for (const client of clients) client.end();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
-  return { files, writes, reads, directories, writeModes, created, authentication, endpoint: { target: kind, host: "127.0.0.1", port: (server.address() as AddressInfo).port, directory: folder } };
+  return { files, writes, reads, directoryChecks, directories, writeModes, created, authentication, endpoint: { target: kind, host: "127.0.0.1", port: (server.address() as AddressInfo).port, directory: folder } };
 }
 
 describe("path delivery against a real SSH/SFTP connection", () => {
@@ -179,11 +182,28 @@ describe("path delivery against a real SSH/SFTP connection", () => {
     const r = await robot({ linked });
     const connection = await probeRobotFiles(r.endpoint);
     expect(r.writes).toEqual([]);
-    const contents = Buffer.from([0, 255, 128, 10, 0, 7]);
+    const contents = linked ? randomBytes(310_000) : Buffer.from([0, 255, 128, 10, 0, 7]);
     expect(await uploadRobotFiles(connection, [{ fileName: "new.bdx", contents }, { fileName: "existing.bdx", contents }])).toEqual({ directoryCreated: false });
     expect(r.files).toEqual(new Map([[`${directory}/existing.bdx`, contents], [`${directory}/unrelated.bdx`, Buffer.from("untouched")], [`${directory}/new.bdx`, contents]]));
     expect(r.writeModes).toEqual([0o644, 0o644, 0o644]);
   }, 15_000);
+
+  it("checks directory ancestry once and reads each staged file once on a server without atomic rename", async () => {
+    const r = await robot({ linked: true });
+    const connection = await probeRobotFiles(r.endpoint);
+    r.directoryChecks.length = 0;
+    const contents = Buffer.from("reviewed");
+    await uploadRobotFiles(connection, [
+      { fileName: "existing.bdx", contents }, { fileName: "new.bdx", contents },
+    ]);
+    expect(r.directoryChecks).toEqual(["/home", "/home/lvuser", "/home/lvuser/natinst", "/home/lvuser/natinst/bin", directory]);
+    for (const fileName of ["existing.bdx", "new.bdx"]) {
+      // A small read-back takes two requests: the data and EOF.
+      expect(r.reads.filter((name) => name.startsWith(`${directory}/.bordeaux-${fileName}-`))).toHaveLength(2);
+      expect(r.reads.filter((name) => name === `${directory}/${fileName}`)).toHaveLength(2);
+      expect(r.files.get(`${directory}/${fileName}`)).toEqual(contents);
+    }
+  });
 
   it("creates a missing Paths folder only on confirmed upload and reports it once", async () => {
     const r = await robot({ missingFolder: true });
