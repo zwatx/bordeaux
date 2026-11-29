@@ -11,6 +11,9 @@ import {
   type RobotSftpSession,
 } from "./robotSftpTransport";
 
+// Fit one write in a packet on SFTP servers with the smaller v3 packet limit.
+const WRITE_CHUNK_BYTES = 31 * 1024;
+const WRITES_IN_FLIGHT = 8;
 const UNAVAILABLE_MESSAGE = "The robot SSH/SFTP connection is unavailable.";
 
 function fingerprint(key: Buffer): string {
@@ -72,9 +75,7 @@ function remotePath(file: RobotRemoteFile, reading = false): string {
   return `${directory}/.bordeaux-${name}-${file.token}.tmp`;
 }
 
-function operationError(signal: AbortSignal, timedOut: () => boolean, cause?: unknown): RobotTransportError {
-  if (timedOut()) return new RobotTransportError("timed_out", "SFTP to the robot timed out", { cause });
-  if (signal.aborted) return new RobotTransportError("cancelled", "SFTP to the robot was cancelled", { cause });
+function operationError(cause?: unknown): RobotTransportError {
   const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
   const detail = cause instanceof Error ? cause.message : "";
   const diagnostic = [detail, code !== undefined ? `code ${String(code)}` : ""].filter(Boolean).join("; ");
@@ -90,43 +91,47 @@ function unsupportedRename(error: unknown): boolean {
     || (cause instanceof Error && !("code" in cause) && cause.message === "Server does not support this extended request");
 }
 
+function timeoutError(): RobotTransportError {
+  return new RobotTransportError("timed_out", "SFTP transfer timed out");
+}
+
+function abortedOperation(signal: AbortSignal): RobotTransportError {
+  if (signal.reason instanceof RobotTransportError) return signal.reason;
+  if (signal.reason?.name === "TimeoutError") return timeoutError();
+  return new RobotTransportError("cancelled", "SFTP to the robot was cancelled");
+}
+
 function guarded<T>(
   signal: AbortSignal,
-  timedOut: () => boolean,
-  start: (resolve: (value: T) => void, reject: (reason: unknown) => void) => void,
+  timeoutMs: number,
+  start: (resolve: (value: T) => void, reject: (reason: unknown) => void, progress: () => void) => void,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
-      reject(operationError(signal, timedOut));
+      reject(abortedOperation(signal));
       return;
     }
     let settled = false;
+    const timer = setTimeout(() => finish(() => reject(timeoutError())), timeoutMs);
+    timer.unref();
     const finish = (callback: () => void) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
       callback();
     };
-    const onAbort = () => finish(() => reject(operationError(signal, timedOut)));
+    const onAbort = () => finish(() => reject(abortedOperation(signal)));
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       start(
         (value) => finish(() => resolve(value)),
         (error) => finish(() => reject(error)),
+        () => { if (!settled) timer.refresh(); },
       );
     } catch (error) {
       finish(() => reject(error));
     }
-  });
-}
-
-function callbackOperation(
-  signal: AbortSignal,
-  timedOut: () => boolean,
-  start: (callback: Callback) => void,
-): Promise<void> {
-  return guarded(signal, timedOut, (resolve, reject) => {
-    start((error) => error ? reject(operationError(signal, timedOut, error)) : resolve());
   });
 }
 
@@ -136,23 +141,29 @@ class Ssh2RobotSession implements RobotSftpSession {
     private readonly sftp: SFTPWrapper,
     readonly hostKeyFingerprint: string,
     private readonly sessionSignal: AbortSignal,
-    private readonly timedOut: () => boolean,
+    private readonly timeoutMs: number,
     private readonly cleanup: () => void,
   ) {}
 
+  private command(signal: AbortSignal, start: (callback: Callback) => void): Promise<void> {
+    return guarded(AbortSignal.any([signal, this.sessionSignal]), this.timeoutMs, (resolve, reject) => {
+      start((error) => error ? reject(operationError(error)) : resolve());
+    });
+  }
+
   private async directoryStat(target: string, signal: AbortSignal): Promise<Stats | null> {
-    let stat = await guarded<Stats | null>(signal, this.timedOut, (resolve, reject) => {
+    let stat = await guarded<Stats | null>(signal, this.timeoutMs, (resolve, reject) => {
       this.sftp.lstat(target, (error, value) => {
         if (!error) resolve(value);
         else if ((error as Error & { code?: number }).code === 2) resolve(null);
-        else reject(operationError(signal, this.timedOut, error));
+        else reject(operationError(error));
       });
     });
     // LabVIEW's runtime directory may be linked into the lvuser home. Follow
     // directories only; read/exists still reject links at selected file names.
     if (stat?.isSymbolicLink()) {
-      stat = await guarded<Stats>(signal, this.timedOut, (resolve, reject) => {
-        this.sftp.stat(target, (error, value) => error ? reject(operationError(signal, this.timedOut, error)) : resolve(value));
+      stat = await guarded<Stats>(signal, this.timeoutMs, (resolve, reject) => {
+        this.sftp.stat(target, (error, value) => error ? reject(operationError(error)) : resolve(value));
       });
     }
     return stat;
@@ -178,14 +189,14 @@ class Ssh2RobotSession implements RobotSftpSession {
         // Probe tolerates missing upload directories, but never creates anything.
         if (!create) return { created: false };
         try {
-          await callbackOperation(combined, this.timedOut, (callback) => this.sftp.mkdir(target, { mode: 0o755 }, callback));
+          await this.command(combined, (callback) => this.sftp.mkdir(target, { mode: 0o755 }, callback));
           if (index === parts.length) created = true;
         } catch (error) {
           const cause = error instanceof RobotTransportError ? error.cause : error;
           const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
           // SFTP v3 reports an existing-directory race as generic FAILURE (4).
           // Confirm it became a directory, without claiming this upload created it.
-          if (combined.aborted || this.timedOut() || (code !== 4 && code !== 11 && code !== "EEXIST")) throw error;
+          if (combined.aborted || (code !== 4 && code !== 11 && code !== "EEXIST")) throw error;
           stat = await this.directoryStat(target, combined);
           if (!stat) throw error;
           if (!stat.isDirectory() || stat.isSymbolicLink()) {
@@ -203,11 +214,11 @@ class Ssh2RobotSession implements RobotSftpSession {
   async listPathFiles(directory: string, signal: AbortSignal, robotFiles = false): Promise<RobotPathFiles> {
     const target = validateRobotFileDirectory(directory);
     const combined = AbortSignal.any([signal, this.sessionSignal]);
-    const handle = await guarded<Buffer | null>(combined, this.timedOut, (resolve, reject) => {
+    const handle = await guarded<Buffer | null>(combined, this.timeoutMs, (resolve, reject) => {
       this.sftp.opendir(target, (error, value) => {
         if (!error) resolve(value);
         else if ((error as Error & { code?: number }).code === 2) resolve(null);
-        else reject(operationError(combined, this.timedOut, error));
+        else reject(operationError(error));
       });
     });
     if (!handle) return { files: [], missing: true, truncated: false };
@@ -217,11 +228,11 @@ class Ssh2RobotSession implements RobotSftpSession {
     try {
       for (;;) {
         if (++batches > 1024) throw new RobotTransportError("transfer_failed", "The robot folder has too many batches to inspect");
-        const entries = await guarded<FileEntryWithStats[] | null>(combined, this.timedOut, (resolve, reject) => {
+        const entries = await guarded<FileEntryWithStats[] | null>(combined, this.timeoutMs, (resolve, reject) => {
           this.sftp.readdir(handle, (error, values) => {
             if (!error) resolve(values);
             else if ((error as Error & { code?: number }).code === 1) resolve(null);
-            else reject(operationError(combined, this.timedOut, error));
+            else reject(operationError(error));
           });
         });
         if (!entries) return { files: [...files.values()], missing: false, truncated: false };
@@ -235,7 +246,7 @@ class Ssh2RobotSession implements RobotSftpSession {
       }
     } finally {
       // The caller closes the SSH session even when the operation is cancelled.
-      if (!combined.aborted) await callbackOperation(combined, this.timedOut, (done) => this.sftp.close(handle, done));
+      if (!combined.aborted) await this.command(combined, (done) => this.sftp.close(handle, done));
     }
   }
 
@@ -244,50 +255,74 @@ class Ssh2RobotSession implements RobotSftpSession {
       throw new RobotTransportError("invalid_request", "Remote Bordeaux read limit is invalid");
     }
     const target = remotePath(file, true);
-    const stat = await guarded<Stats>(AbortSignal.any([signal, this.sessionSignal]), this.timedOut, (resolve, reject) => {
-      this.sftp.lstat(target, (error, value) => error ? reject(operationError(this.sessionSignal, this.timedOut, error)) : resolve(value));
+    const stat = await guarded<Stats>(AbortSignal.any([signal, this.sessionSignal]), this.timeoutMs, (resolve, reject) => {
+      this.sftp.lstat(target, (error, value) => error ? reject(operationError(error)) : resolve(value));
     });
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 0 || stat.size > maxBytes) {
       throw new RobotTransportError("transfer_failed", "Remote Bordeaux file is not a bounded regular file");
     }
-    return guarded<Buffer>(AbortSignal.any([signal, this.sessionSignal]), this.timedOut, (resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let total = 0;
-      const stream = this.sftp.createReadStream(target);
-      const abort = () => stream.destroy(operationError(signal, this.timedOut));
-      if (signal.aborted) abort();
-      else signal.addEventListener("abort", abort, { once: true });
-      stream.on("data", (chunk: Buffer) => {
-        total += chunk.length;
-        if (total > maxBytes) stream.destroy(new RobotTransportError("transfer_failed", "Remote Bordeaux file exceeded its read limit"));
-        else chunks.push(Buffer.from(chunk));
+    let stream: ReturnType<SFTPWrapper["createReadStream"]> | undefined;
+    try {
+      return await guarded<Buffer>(AbortSignal.any([signal, this.sessionSignal]), this.timeoutMs, (resolve, reject, progress) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        stream = this.sftp.createReadStream(target);
+        stream.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > maxBytes) {
+            reject(new RobotTransportError("transfer_failed", "Remote Bordeaux file exceeded its read limit"));
+          } else {
+            chunks.push(Buffer.from(chunk));
+            progress();
+          }
+        });
+        stream.on("error", (error: Error) => reject(operationError(error)));
+        stream.once("end", () => resolve(Buffer.concat(chunks, total)));
       });
-      stream.once("error", (error: Error) => {
-        signal.removeEventListener("abort", abort);
-        reject(error instanceof RobotTransportError ? error : operationError(this.sessionSignal, this.timedOut, error));
-      });
-      stream.once("end", () => {
-        signal.removeEventListener("abort", abort);
-        resolve(Buffer.concat(chunks, total));
-      });
+    } finally {
+      if (stream && !stream.readableEnded) stream.destroy();
+    }
+  }
+
+  private async writeBytes(target: string, contents: Buffer, flag: "w" | "wx", signal: AbortSignal): Promise<void> {
+    const handle = await guarded<Buffer>(AbortSignal.any([signal, this.sessionSignal]), this.timeoutMs, (resolve, reject) => {
+      // Admin uploads must remain readable by LabVIEW running as lvuser.
+      this.sftp.open(target, flag, 0o644, (error, value) => error ? reject(operationError(error)) : resolve(value));
     });
+    const close = (operation: AbortSignal) => this.command(operation, (done) => this.sftp.close(handle, done));
+    try {
+      let offset = 0;
+      while (offset < contents.length) {
+        const writes: Promise<void>[] = [];
+        for (let index = 0; index < WRITES_IN_FLIGHT && offset < contents.length; index += 1) {
+          const start = offset;
+          const length = Math.min(WRITE_CHUNK_BYTES, contents.length - start);
+          writes.push(this.command(signal, (done) => this.sftp.write(handle, contents, start, length, start, done)));
+          offset += length;
+        }
+        // Drain this group before closing the handle or writing the next group.
+        const results = await Promise.allSettled(writes);
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure) throw failure.reason;
+      }
+      if (signal.aborted) throw abortedOperation(signal);
+    } catch (error) {
+      try { await close(AbortSignal.timeout(2_000)); } catch { /* Preserve the write failure. */ }
+      throw error;
+    }
+    await close(signal);
   }
 
   write(file: RobotRemoteFile, contents: Buffer, signal: AbortSignal): Promise<void> {
     if (file.kind !== "pathTemporary") {
       throw new RobotTransportError("invalid_request", "Bordeaux can write only a temporary path file");
     }
-    if (signal.aborted && !this.sessionSignal.aborted) throw new RobotTransportError("cancelled", "SFTP to the robot was cancelled");
-    return callbackOperation(AbortSignal.any([signal, this.sessionSignal]), this.timedOut, (callback) => {
-      // Admin uploads must remain readable by LabVIEW running as lvuser.
-      this.sftp.writeFile(remotePath(file), contents, { flag: "wx", mode: 0o644 }, callback);
-    });
+    return this.writeBytes(remotePath(file), contents, "wx", signal);
   }
 
   async exists(file: RobotRemoteFile, signal: AbortSignal): Promise<boolean> {
     const target = remotePath(file, true);
-    if (signal.aborted && !this.sessionSignal.aborted) throw new RobotTransportError("cancelled", "SFTP to the robot was cancelled");
-    return guarded<boolean>(AbortSignal.any([signal, this.sessionSignal]), this.timedOut, (resolve, reject) => {
+    return guarded<boolean>(AbortSignal.any([signal, this.sessionSignal]), this.timeoutMs, (resolve, reject) => {
       this.sftp.lstat(target, (error, stat) => {
         if (!error) {
           if (stat.isSymbolicLink() || !stat.isFile()) reject(new RobotTransportError("transfer_failed", "Remote Bordeaux path is not a regular file"));
@@ -296,12 +331,12 @@ class Ssh2RobotSession implements RobotSftpSession {
         }
         const code = (error as Error & { code?: number | string }).code;
         if (code === 2 || code === "ENOENT" || code === "NO_SUCH_FILE") resolve(false);
-        else reject(operationError(this.sessionSignal, this.timedOut, error));
+        else reject(operationError(error));
       });
     });
   }
 
-  renameSameDirectory(from: RobotRemoteFile, to: RobotRemoteFile, signal: AbortSignal): Promise<void> {
+  renameSameDirectory(from: RobotRemoteFile, to: RobotRemoteFile, signal: AbortSignal, verifiedContents: Buffer): Promise<void> {
     if (from.kind !== "pathTemporary" || to.kind !== "pathFile" || from.directory !== to.directory || from.fileName !== to.fileName) {
       throw new RobotTransportError("invalid_request", "Bordeaux atomic rename must move one temporary path file onto its final name");
     }
@@ -310,15 +345,14 @@ class Ssh2RobotSession implements RobotSftpSession {
     if (path.posix.dirname(source) !== path.posix.dirname(destination)) {
       throw new RobotTransportError("invalid_request", "Bordeaux atomic rename must remain in one remote directory");
     }
-    if (signal.aborted && !this.sessionSignal.aborted) throw new RobotTransportError("cancelled", "SFTP to the robot was cancelled");
     const combined = AbortSignal.any([signal, this.sessionSignal]);
-    return callbackOperation(combined, this.timedOut, (callback) => {
+    return this.command(combined, (callback) => {
       this.sftp.ext_openssh_rename(source, destination, callback);
     }).catch(async (error: unknown) => {
       // Servers without OpenSSH's optional POSIX rename extension get a plain rename, or a verified overwrite.
       if (combined.aborted || !unsupportedRename(error)) throw error;
       if (!await this.exists(to, combined)) {
-        await callbackOperation(combined, this.timedOut, (callback) => this.sftp.rename(source, destination, callback));
+        await this.command(combined, (callback) => this.sftp.rename(source, destination, callback));
         return;
       }
       // A robot's details are replaced only in one step: an overwrite cut short would leave a truncated file that
@@ -327,11 +361,7 @@ class Ssh2RobotSession implements RobotSftpSession {
       if (/\.robot$/i.test(to.fileName)) {
         throw new RobotFileKeptError(to.fileName, `The robot’s SFTP server can’t replace a file in one step (it lacks the posix-rename extension), so ${to.fileName} on the robot was left as it was. Delete it on the robot to push new details`);
       }
-      const contents = await this.read(from, 24 * 1024 * 1024, combined);
-      await this.exists(to, combined); // Recheck that the final filename is not a link.
-      await callbackOperation(combined, this.timedOut, (callback) => {
-        this.sftp.writeFile(destination, contents, { flag: "w", mode: 0o644 }, callback);
-      });
+      await this.writeBytes(destination, verifiedContents, "w", combined);
       await this.remove(from, combined);
       // uploadRobotFiles verifies the final bytes; a failed copy is reported as
       // potentially replaced, never rolled back by deleting the user's file.
@@ -342,8 +372,7 @@ class Ssh2RobotSession implements RobotSftpSession {
     if (file.kind !== "pathTemporary") {
       throw new RobotTransportError("invalid_request", "Bordeaux cleanup can remove only a temporary path file");
     }
-    if (signal.aborted && !this.sessionSignal.aborted) throw new RobotTransportError("cancelled", "SFTP to the robot was cancelled");
-    return callbackOperation(AbortSignal.any([signal, this.sessionSignal]), this.timedOut, (callback) => this.sftp.unlink(remotePath(file), callback));
+    return this.command(signal, (callback) => this.sftp.unlink(remotePath(file), callback));
   }
 
   async close(): Promise<void> {
@@ -361,32 +390,22 @@ export async function connectRobotSftp(request: RobotConnectRequest): Promise<Ro
   const username = request.credentials.username;
   const client = new Client();
   const controller = new AbortController();
-  let expired = false;
   let rejectedHostKey = false;
   let observedFingerprint = "";
-  const timeout = setTimeout(() => {
-    expired = true;
-    controller.abort();
-    client.destroy();
-  }, request.timeoutMs);
-  timeout.unref();
   const cancel = () => {
-    controller.abort();
+    controller.abort(abortedOperation(request.signal));
     client.destroy();
   };
   request.signal.addEventListener("abort", cancel, { once: true });
-  const cleanup = () => {
-    clearTimeout(timeout);
-    request.signal.removeEventListener("abort", cancel);
-  };
+  const cleanup = () => request.signal.removeEventListener("abort", cancel);
 
   try {
-    const sftp = await guarded<SFTPWrapper>(controller.signal, () => expired, (resolve, reject) => {
+    const sftp = await guarded<SFTPWrapper>(controller.signal, request.timeoutMs, (resolve, reject) => {
       client.once("ready", () => {
         client.sftp((error, channel) => error ? reject(error) : resolve(channel));
       });
       client.on("error", reject);
-      client.once("close", () => reject(operationError(controller.signal, () => expired)));
+      client.once("close", () => controller.abort(new RobotTransportError("unavailable", UNAVAILABLE_MESSAGE)));
       client.connect({
         host: request.endpoint.host,
         port: request.endpoint.port,
@@ -404,9 +423,10 @@ export async function connectRobotSftp(request: RobotConnectRequest): Promise<Ro
           return true;
         },
       });
+      client.setNoDelay(true);
     });
     if (!observedFingerprint) throw new RobotTransportError("unavailable", UNAVAILABLE_MESSAGE);
-    return new Ssh2RobotSession(client, sftp, observedFingerprint, controller.signal, () => expired, cleanup);
+    return new Ssh2RobotSession(client, sftp, observedFingerprint, controller.signal, request.timeoutMs, cleanup);
   } catch (error) {
     cleanup();
     client.destroy();
@@ -418,6 +438,6 @@ export async function connectRobotSftp(request: RobotConnectRequest): Promise<Ro
     if (error && typeof error === "object" && "level" in error && error.level === "client-authentication") {
       throw new RobotTransportError("auth_rejected", `The robot rejected SSH login for ${username}`, { cause: error });
     }
-    throw operationError(controller.signal, () => expired, error);
+    throw operationError(error);
   }
 }

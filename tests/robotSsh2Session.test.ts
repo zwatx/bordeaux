@@ -14,6 +14,7 @@ vi.mock("ssh2", async () => {
       else queueMicrotask(() => this.emit("ready"));
     }
     sftp(callback: (error: null, sftp: unknown) => void) { callback(null, mock.sftp); }
+    setNoDelay() {}
     end() {}
     destroy() {}
   } };
@@ -38,9 +39,17 @@ function setup(entries: Record<string, "dir" | "link" | "file">) {
     }),
     unlink: vi.fn((target: string, callback: () => void) => { delete entries[target]; stored.delete(target); callback(); }),
     mkdir,
-    writeFile: vi.fn((target: string, bytes: Buffer, _options: unknown, callback: () => void) => {
-      entries[target] = "file"; stored.set(target, Buffer.from(bytes)); callback();
+    open: vi.fn((target: string, _flag: string, _mode: number, callback: (error: null, handle: Buffer) => void) => {
+      entries[target] = "file";
+      stored.set(target, Buffer.alloc(0));
+      callback(null, Buffer.from(target));
     }),
+    write: vi.fn((handle: Buffer, bytes: Buffer, offset: number, length: number, position: number, callback: () => void) => {
+      const target = handle.toString();
+      stored.set(target, Buffer.concat([stored.get(target)!.subarray(0, position), bytes.subarray(offset, offset + length)]));
+      callback();
+    }),
+    close: vi.fn((_handle: Buffer, callback: () => void) => callback()),
     createReadStream: vi.fn((target: string) => Readable.from([stored.get(target)!])),
     ext_openssh_rename: vi.fn((from: string, to: string, callback: () => void) => {
       entries[to] = "file"; stored.set(to, stored.get(from)!); delete entries[from]; stored.delete(from); callback();
@@ -89,7 +98,115 @@ describe("direct file SSH session confinement", () => {
     await expect(uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("bdx") }]))
       .rejects.toThrow(`Required robot directory ${missing} is unavailable`);
     expect(f.mkdir).not.toHaveBeenCalled();
-    expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+    expect(mock.sftp.open).not.toHaveBeenCalled();
+  });
+
+  it("finishes a 14-file push that keeps making progress beyond one minute", async () => {
+    const directory = "/natinst/bin/Paths";
+    const { stored } = setup({ "/natinst": "dir", "/natinst/bin": "dir", [directory]: "dir" });
+    const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
+    const write = mock.sftp.write as Function;
+    mock.sftp.write = vi.fn((...args) => { setTimeout(() => write(...args), 5_900); });
+    const files = Array.from({ length: 14 }, (_, index) => {
+      const fileName = index === 10 ? "FT13b-Short-Join-Out.bdx" : `path-${index + 1}.bdx`;
+      return { fileName, contents: Buffer.from(fileName) };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const complete = expect(uploadRobotFiles(connection, files)).resolves.toEqual({ directoryCreated: false });
+      await Promise.all([vi.advanceTimersByTimeAsync(85_000), complete]);
+      expect(stored).toEqual(new Map(files.map((file) => [`${directory}/${file.fileName}`, file.contents])));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pipelines bounded groups of writes and verifies a file progressing past the timeout", async () => {
+    const directory = "/natinst/bin/Paths";
+    const { stored } = setup({ "/natinst": "dir", "/natinst/bin": "dir", [directory]: "dir" });
+    const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
+    const contents = Buffer.alloc(31 * 1024 * 16 + 11, 0xa5);
+    contents.write("end", contents.length - 3);
+    const write = mock.sftp.write as Function;
+    mock.sftp.write = vi.fn((handle, data, offset, length, position, callback) => {
+      write(handle, data, offset, length, position, () => setTimeout(callback, 25_000));
+    });
+    mock.sftp.createReadStream = vi.fn((target: string) => Readable.from((async function* () {
+      const bytes = stored.get(target)!;
+      const chunkSize = Math.ceil(bytes.length / 3);
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        await new Promise((resolve) => setTimeout(resolve, 25_000));
+        yield bytes.subarray(offset, offset + chunkSize);
+      }
+    })()));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const complete = expect(uploadRobotFiles(connection, [{ fileName: "long.bdx", contents }]))
+        .resolves.toEqual({ directoryCreated: false });
+      await Promise.all([complete, (async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mock.sftp.write).toHaveBeenCalledTimes(8);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(mock.sftp.write).toHaveBeenCalledTimes(16);
+        await vi.advanceTimersByTimeAsync(25_000);
+        expect(mock.sftp.write).toHaveBeenCalledTimes(17);
+        expect(mock.sftp.ext_openssh_rename).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(176_000);
+      })()]);
+      expect(stored.get(`${directory}/long.bdx`)).toEqual(contents);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("times out a stalled write, cleans up staging, and reports the verified prefix", async () => {
+    const directory = "/natinst/bin/Paths";
+    const { stored } = setup({ "/natinst": "dir", "/natinst/bin": "dir", [directory]: "dir", [`${directory}/stalled.bdx`]: "file" });
+    const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
+    const write = mock.sftp.write as Function;
+    mock.sftp.write = vi.fn((handle: Buffer, ...args) => {
+      if (!handle.toString().includes(".bordeaux-stalled.bdx-")) write(handle, ...args);
+    });
+    const contents = Buffer.from("reviewed");
+    const previous = Buffer.from("previous");
+    stored.set(`${directory}/stalled.bdx`, previous);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const failure = expect(uploadRobotFiles(connection, [
+        { fileName: "verified.bdx", contents }, { fileName: "stalled.bdx", contents },
+      ])).rejects.toMatchObject({
+        code: "timed_out",
+        message: "Could not upload stalled.bdx: SFTP transfer timed out. 1 of 2 files verified on the robot (verified.bdx).",
+      });
+      await Promise.all([vi.advanceTimersByTimeAsync(60_001), failure]);
+      expect(stored).toEqual(new Map([
+        [`${directory}/verified.bdx`, contents], [`${directory}/stalled.bdx`, previous],
+      ]));
+      expect(mock.sftp.ext_openssh_rename).toHaveBeenCalledOnce();
+      expect(mock.sftp.unlink).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards late write acknowledgements after cancelling a push", async () => {
+    const directory = "/natinst/bin/Paths";
+    const { stored } = setup({ "/natinst": "dir", "/natinst/bin": "dir", [directory]: "dir" });
+    const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
+    const acknowledgements: Array<() => void> = [];
+    mock.sftp.write = vi.fn((_handle, _data, _offset, _length, _position, callback) => {
+      acknowledgements.push(callback);
+    });
+    const cancel = new AbortController();
+    const failure = expect(uploadRobotFiles(connection, [{ fileName: "large.bdx", contents: Buffer.alloc(400_000) }], cancel.signal))
+      .rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(acknowledgements).toHaveLength(8));
+    cancel.abort();
+    await failure;
+    for (const acknowledge of acknowledgements) acknowledge();
+    expect(mock.sftp.write).toHaveBeenCalledTimes(8);
+    expect(mock.sftp.ext_openssh_rename).not.toHaveBeenCalled();
+    expect(stored.size).toBe(0);
   });
 
   it("uploads to the LabVIEW runtime directory, creating missing children under lvuser and preserving other files", async () => {
@@ -145,7 +262,7 @@ describe("direct file SSH session confinement", () => {
     const failure = await uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("bdx") }]).catch(error => error);
     expect(failure).toBeInstanceOf(Error);
     expect(failure.message).not.toContain("Created robot folder");
-    expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+    expect(mock.sftp.open).not.toHaveBeenCalled();
   });
 
   it("does not treat a cancelled mkdir as confirmed creation or continue uploading", async () => {
@@ -156,7 +273,7 @@ describe("direct file SSH session confinement", () => {
     const failure = await uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("bdx") }], cancel.signal).catch(error => error);
     expect(failure.code).toBe("cancelled");
     expect(failure.message).not.toContain("Created robot folder");
-    expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+    expect(mock.sftp.open).not.toHaveBeenCalled();
   });
 
   it("rejects an unacknowledged mkdir on timeout without continuing to file writes", async () => {
@@ -169,7 +286,7 @@ describe("direct file SSH session confinement", () => {
       await vi.advanceTimersByTimeAsync(2000);
       await failure;
       expect(mock.sftp.mkdir).toHaveBeenCalledOnce();
-      expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+      expect(mock.sftp.open).not.toHaveBeenCalled();
     } finally { await session.close(); vi.useRealTimers(); }
   });
 
@@ -189,7 +306,7 @@ describe("direct file SSH session confinement", () => {
           .rejects.toThrow("non-directory");
       }
       expect(f.mkdir).not.toHaveBeenCalled();
-      expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+      expect(mock.sftp.open).not.toHaveBeenCalled();
     } finally { await session.close(); }
   });
 
@@ -200,10 +317,10 @@ describe("direct file SSH session confinement", () => {
     const destination: RobotRemoteFile = { kind: "pathFile", directory: temporary.directory, fileName: temporary.fileName };
     try {
       await session.write(temporary, Buffer.from("bdx"), signal);
-      expect(mock.sftp.writeFile).toHaveBeenCalledWith(`/natinst/bin/Paths/.bordeaux-one.bdx-${"a".repeat(32)}.tmp`, Buffer.from("bdx"), { flag: "wx", mode: 0o644 }, expect.any(Function));
-      await session.renameSameDirectory(temporary, destination, signal);
+      expect(mock.sftp.open).toHaveBeenCalledWith(`/natinst/bin/Paths/.bordeaux-one.bdx-${"a".repeat(32)}.tmp`, "wx", 0o644, expect.any(Function));
+      await session.renameSameDirectory(temporary, destination, signal, Buffer.from("bdx"));
       expect(mock.sftp.ext_openssh_rename).toHaveBeenCalledOnce();
-      expect(() => session.renameSameDirectory(temporary, { ...destination, directory: "/home/lvuser" }, signal)).toThrow();
+      expect(() => session.renameSameDirectory(temporary, { ...destination, directory: "/home/lvuser" }, signal, Buffer.from("bdx"))).toThrow();
       expect(() => session.write(destination, Buffer.from("bdx"), signal)).toThrow();
     } finally { await session.close(); }
   });
@@ -235,7 +352,7 @@ describe("direct file compatibility", () => {
     await uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("new") }]);
     expect(f.stored).toEqual(new Map([[`${directory}/other.bdx`, Buffer.from("keep")], [`${directory}/one.bdx`, Buffer.from("new")]]));
     expect(mock.sftp.rename).toHaveBeenCalledTimes(exists ? 0 : 1);
-    const writes = vi.mocked(mock.sftp.writeFile as ReturnType<typeof vi.fn>).mock.calls;
+    const writes = vi.mocked(mock.sftp.open as ReturnType<typeof vi.fn>).mock.calls;
     expect(writes.filter(([name]) => name === `${directory}/one.bdx`)).toHaveLength(exists ? 1 : 0);
     expect(vi.mocked(mock.sftp.unlink as ReturnType<typeof vi.fn>).mock.calls.every(([name]) => name.includes(".bordeaux-"))).toBe(true);
   });
@@ -249,7 +366,7 @@ describe("direct file compatibility", () => {
     expect(error.message).not.toMatch(/may have been replaced/);
     expect(error.message).toMatch(/1 of 2 files verified on the robot \(one\.bdx\)/);
     expect(f.stored.get(`${directory}/Comp-bot.robot`)).toEqual(Buffer.from("old details"));
-    const writes = vi.mocked(mock.sftp.writeFile as ReturnType<typeof vi.fn>).mock.calls;
+    const writes = vi.mocked(mock.sftp.open as ReturnType<typeof vi.fn>).mock.calls;
     expect(writes.filter(([name]) => name === `${directory}/Comp-bot.robot`)).toHaveLength(0);
     expect([...f.stored.keys()].some((name) => name.includes(".bordeaux-Comp-bot"))).toBe(false);
   });
@@ -266,15 +383,15 @@ describe("direct file compatibility", () => {
     const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
     await expect(uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("new") }])).rejects.toThrow();
     expect(mock.sftp.rename).not.toHaveBeenCalled();
-    expect(vi.mocked(mock.sftp.writeFile as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+    expect(vi.mocked(mock.sftp.open as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
   });
   it("reports uncertainty when a compatibility overwrite fails, without deleting the destination", async () => {
     setup({ ...entries(), [`${directory}/one.bdx`]: "file" });
     mock.sftp.ext_openssh_rename = vi.fn((_from, _to, callback) => callback(Object.assign(new Error("Unsupported"), { code: 8 })));
-    const originalWrite = mock.sftp.writeFile as Function;
-    mock.sftp.writeFile = vi.fn((name, contents, options, callback) => {
+    const open = mock.sftp.open as Function;
+    mock.sftp.open = vi.fn((name, flag, mode, callback) => {
       if (name === `${directory}/one.bdx`) callback(Object.assign(new Error("Disk full"), { code: 4 }));
-      else originalWrite(name, contents, options, callback);
+      else open(name, flag, mode, callback);
     });
     const connection = await probeRobotFiles({ target: "roborio", host: "robot.local", port: 22, directory });
     await expect(uploadRobotFiles(connection, [{ fileName: "one.bdx", contents: Buffer.from("new") }])).rejects.toThrow(/Disk full.*may have been replaced/);
@@ -292,9 +409,9 @@ describe("rename fallback boundaries", () => {
     mock.sftp.ext_openssh_rename = vi.fn(() => { throw new Error("Server does not support this extended request"); });
     const session = await connect();
     try {
-      await expect(session.renameSameDirectory(temporary, destination, signal)).rejects.toThrow("not a regular file");
+      await expect(session.renameSameDirectory(temporary, destination, signal, Buffer.from("bdx"))).rejects.toThrow("not a regular file");
       expect(mock.sftp.rename).not.toHaveBeenCalled();
-      expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+      expect(mock.sftp.open).not.toHaveBeenCalled();
     } finally { await session.close(); }
   });
   it("retains actual server diagnostics instead of suggesting an unrelated network", async () => {
@@ -302,7 +419,7 @@ describe("rename fallback boundaries", () => {
     mock.sftp.ext_openssh_rename = vi.fn((_from, _to, callback) => callback(Object.assign(new Error("Disk full"), { code: 4 })));
     const session = await connect();
     try {
-      await expect(session.renameSameDirectory(temporary, destination, signal)).rejects.toThrow("Disk full; code 4");
+      await expect(session.renameSameDirectory(temporary, destination, signal, Buffer.from("bdx"))).rejects.toThrow("Disk full; code 4");
       expect(mock.sftp.rename).not.toHaveBeenCalled();
     } finally { await session.close(); }
   });
@@ -312,9 +429,9 @@ describe("rename fallback boundaries", () => {
     mock.sftp.ext_openssh_rename = vi.fn((_from, _to, callback) => { cancel.abort(); callback(Object.assign(new Error("Unsupported"), { code: 8 })); });
     const session = await connect();
     try {
-      await expect(session.renameSameDirectory(temporary, destination, cancel.signal)).rejects.toMatchObject({ code: "cancelled" });
+      await expect(session.renameSameDirectory(temporary, destination, cancel.signal, Buffer.from("bdx"))).rejects.toMatchObject({ code: "cancelled" });
       expect(mock.sftp.rename).not.toHaveBeenCalled();
-      expect(mock.sftp.writeFile).not.toHaveBeenCalled();
+      expect(mock.sftp.open).not.toHaveBeenCalled();
     } finally { await session.close(); }
   });
 });
