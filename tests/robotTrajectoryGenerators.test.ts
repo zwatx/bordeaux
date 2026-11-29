@@ -175,7 +175,7 @@ describe("generated trajectory capabilities", () => {
     expect(addMenuSteps({ nodes: [] }, { list: { kind: "root" } }, catalog()).map((item: { kind: string }) => item.kind)).not.toContain("generatedTrajectory");
     // The run sheet names the generator and states that there is no desktop preview; the inspector edits nothing.
     const routine = { id: "r", name: "R", nodes: [node] };
-    const panel = renderToStaticMarkup(createElement(RoutinePanel, { routine, run, paths: [], time: 0, running: false, acq: { outcomes: {} }, catalog: catalog() }));
+    const panel = renderToStaticMarkup(createElement(RoutinePanel, { routine, run, paths: [], running: false, acq: { outcomes: {} }, catalog: catalog() }));
     expect(panel).toContain("Drive to pose, Runtime dynamic");
     expect(panel).toContain("Unsupported saved definition · Bordeaux cannot generate or preview it");
     const inspector = renderToStaticMarkup(createElement(StepInspector, { node, routine, paths: [], acq: {}, run, robotProject: { catalog: catalog() } }));

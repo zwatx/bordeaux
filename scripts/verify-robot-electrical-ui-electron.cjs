@@ -339,7 +339,9 @@ app.whenReady().then(async () => {
     await save();
     const stepEstimate = () => Object.values(saved.routines[0].nodes.find((node) => node.id === 'power-spin').invocation.power || {})[0];
     assert.deepEqual([stepEstimate().currentA, 'runTimeS' in stepEstimate()], [90, false]);
-    const scrub = () => evaluate(() => Number(document.querySelector('.rt-tp-scrub')?.getAttribute('aria-valuemax')));
+    const scrub = () => evaluate(() => Number(document.querySelector('.rt-tp-scrub:not([aria-disabled="true"])')?.getAttribute('aria-valuemax')));
+    // Planning after reload can still be pending when the step inspector is ready.
+    await wait(async () => (await scrub()) > 0, 'preview planned before the step duration estimate');
     const previewTotal = await scrub();
     const alertText = () => evaluate(() => document.querySelector('.power-report [role="alert"]')?.textContent ?? null);
     for (const [width, height] of [[1440, 900], [1100, 720]]) {
@@ -364,6 +366,7 @@ app.whenReady().then(async () => {
     await save();
     assert.deepEqual([stepEstimate().currentA, stepEstimate().runTimeS], [90, 0.5]);
     // The preview's own timing does not take the estimate.
+    await wait(async () => (await scrub()) > 0, 'preview planned after the step duration estimate');
     assert.equal(await scrub(), previewTotal, 'preview total unchanged by the step estimate');
     for (const [width, height] of [[1440, 900], [1100, 720]]) {
       win.setContentSize(width, height); await delay(150);

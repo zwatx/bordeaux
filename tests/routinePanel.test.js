@@ -10,7 +10,7 @@ import { getPlanner } from '../src/core/planners';
 function renderMetadata(project, routine, planning, outcomes = {}) {
   const run = AUTO.buildRun(routine, project.paths, project.robot, outcomes, project.plannerId, undefined, planning);
   const markup = renderToStaticMarkup(React.createElement(RoutinePanel, {
-    routine, paths: project.paths, run, time: 0, running: false, acq: { outcomes },
+    routine, paths: project.paths, run, running: false, acq: { outcomes },
   }));
   const field = (id, name) => markup.match(new RegExp('data-id="' + id + '"[\\s\\S]*?class="' + name + '[^"]*">([^<]*)'))?.[1];
   const metadata = (id) => field(id, 'rt-step-meta');

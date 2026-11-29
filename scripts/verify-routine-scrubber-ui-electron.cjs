@@ -195,6 +195,21 @@ app.whenReady().then(async () => {
       const nowName = await evaluate(() => document.querySelector('.rt-timeline-now')?.textContent || '');
       assert.ok(nowName.length > 0 && pressed.text.includes(nowName), 'current step named in toolbar and value text: ' + pressed.text);
       assert.equal(await evaluate(() => document.querySelectorAll('.rt-timeline-span.on').length <= 1), true);
+      const heads = await evaluate(() => {
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const sheetTrack = box('[data-id="leave"] .rt-step-time');
+        const transport = box('.rt-timeline-editor');
+        const handle = box('.rt-timeline-playhead');
+        return {
+          sheet: (box('.rt-playhead').right - sheetTrack.left) / sheetTrack.width,
+          transport: (handle.left + handle.width / 2 - transport.left - 10) / (transport.width - 20),
+          rowProgress: getComputedStyle(document.querySelector('.rt-step')).getPropertyValue('--p'),
+          laneProgress: getComputedStyle(document.querySelector('.rt-timeline-track')).getPropertyValue('--routine-progress'),
+        };
+      });
+      near(heads.sheet, 0.4, 0.02, 'run sheet playhead tracks the seek');
+      near(heads.transport, 0.4, 0.02, 'transport playhead tracks the seek');
+      assert.deepEqual([heads.rowProgress, heads.laneProgress], ['', ''], 'progress stays on each playhead');
 
       // Hover reads a time without seeking.
       await mouse('mouseMove', geometry.left + geometry.width * 0.7, geometry.y, false);
@@ -218,14 +233,22 @@ app.whenReady().then(async () => {
       await mouse('mouseMove', 120, height - 80, false); await wait(() => evaluate(() => !document.querySelector('[popover]:popover-open')), 'no open tooltip');
 
       // Keyboard seeking.
+      const activeRow = () => evaluate(() => document.querySelector('.rt-step.active')?.dataset.id ?? null);
       await key('Home'); assert.equal((await sliderState()).now, 0);
+      assert.equal(await activeRow(), null, 'Home clears the active row');
+      assert.equal(await evaluate(() => Boolean(document.querySelector('.rt-playhead'))), false, 'Home hides the run sheet playhead');
       await key('Right'); near((await sliderState()).now, 0.1, 0.001, 'Arrow steps 0.1 s');
+      assert.equal(await activeRow(), 'leave', 'seeking within the first step highlights its row');
       await key('Right', ['shift']); near((await sliderState()).now, 1.1, 0.001, 'Shift+Arrow steps 1 s');
       await key('PageDown'); const nextStart = (await sliderState()).now; assert.ok(nextStart > 1.1, 'Page Down moves to the next step start');
+      assert.equal(await activeRow(), 'settle', 'seeking to the next step moves the highlight');
       await key('PageUp'); assert.ok((await sliderState()).now < nextStart, 'Page Up moves back to a step start');
       await key('End'); near((await sliderState()).now, idle.max, 0.011, 'End');
       await key('Home');
       await key('Space'); await wait(async () => !(await isPaused()), 'Space plays from the scrubber');
+      await wait(async () => (await sliderState()).now >= 0.1, 'playback clock advances');
+      assert.equal(await activeRow(), 'leave', 'playback highlights the current row');
+      await snapshot('flow-playing-' + width);
       await key('Space'); await wait(isPaused, 'Space pauses');
       await key('Home'); await key('PageDown'); await key('PageDown'); await key('PageDown');
       await snapshot('scrub-keyboard-' + width);

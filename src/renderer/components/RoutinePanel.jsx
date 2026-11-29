@@ -413,7 +413,7 @@ function RoutinePlayhead({ store, total }) {
 
 /**
  * Playback reaches the sheet as `running` and `activeIdx` (the run step playing now, or -1), which change only at step
- * boundaries; `store` (the playback store) drives the playhead line while running.
+ * boundaries. A running panel with a timed routine requires the playback `store` for its playhead line.
  */
 export function RoutinePanel(props) {
   const { routine, run, paths, selId, onSelect, acq, running, activeIdx = -1, store, catalog } = props;

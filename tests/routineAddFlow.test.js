@@ -84,7 +84,7 @@ function panel(extra = {}) {
   const run = AUTO.buildRun(source, [], {}, acq.outcomes, 'profiledSpline', catalog, { status: 'pending', values: {} });
   const onSelect = vi.fn();
   const sourceApi = { current: null };
-  const ui = mountPanel({ routine: source, run, paths: [{ id: 'a', name: 'Approach' }, { id: 'b', name: 'Back' }], selId: null, onSelect, acq, time: 0, running: false, catalog, sourceApi, ...extra.props });
+  const ui = mountPanel({ routine: source, run, paths: [{ id: 'a', name: 'Approach' }, { id: 'b', name: 'Back' }], selId: null, onSelect, acq, running: false, catalog, sourceApi, ...extra.props });
   ui.sourceApi = sourceApi;
   return { ui, acq, onSelect, source };
 }
