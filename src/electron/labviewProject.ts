@@ -122,7 +122,10 @@ export async function readLabviewJson(root: string, relative: string): Promise<u
   const target = await safeLabviewPath(root, relative);
   const stat = await fs.lstat(target);
   if (stat.size > MAX_BYTES) throw new Error(`${relative} exceeds the 2 MiB read limit`);
-  const contents = await fs.readFile(target, "utf8");
+  return parseLabviewJson(await fs.readFile(target, "utf8"), relative);
+}
+
+export function parseLabviewJson(contents: string, relative: string): unknown {
   const parsed: unknown = JSON.parse(contents);
   // Match the strict runtime reader: JSON.parse alone silently overwrites duplicate keys.
   const frames: Array<Set<string> | null> = [];

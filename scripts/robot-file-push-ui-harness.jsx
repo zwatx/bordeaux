@@ -292,6 +292,20 @@ await test('Routine toolbar uses a scoped immutable review, preserves retry scop
   await act(async () => native({ key: 'Escape' }));
   assert(!controller.open && document.activeElement === origin, 'Escape returns to routine Push: ' + document.activeElement?.outerHTML + ' origin connected=' + origin.isConnected + ' disabled=' + origin.disabled + ' controller.open=' + controller.open + ' dialog.open=' + document.querySelector('dialog').open);
 });
+const fixtureConnection = { ...connection, endpoint: { ...endpoint, host: 'practice-robot.invalid' } };
+await test('Runtime v3 routine review shows the installed robot requirements', async () => {
+  props = { ...props, place: 'routines' }; await act(async () => root.render(<Harness />));
+  await pointer('Push routine');
+  await resolve(mock.preparesRoutine[0], {
+    ...preview, connection: fixtureConnection, routineRuntimeVersion: 3,
+    files: [{ pathId: 'R', name: 'Pickup and return', fileName: 'Pickup-and-return.bdr', size: 25214, sha256: 'd'.repeat(64) }],
+  });
+  const review = document.querySelector('dialog');
+  assert(review.textContent.includes('runtime version 3') && review.textContent.includes('Bordeaux Routine Capabilities.json'),
+    'Review shows the runtime and capability file required on the robot');
+  assert(button('Upload 1 routine') && !mock.confirms.length, 'Upload requires a separate confirmation');
+  await native({ capture: 'runtime-v3-routine-review' });
+}, fixtureConnection);
 await test('Connection diagnostics portal opens the real local diagnostic flow', async () => {
   await action(() => controller.openConnection());
   assert(button('Diagnostics') && !button('Diagnostics').disabled, 'Diagnostics remains reachable');

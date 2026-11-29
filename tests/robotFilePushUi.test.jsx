@@ -140,6 +140,13 @@ describe('Robot connection: an editor served by the robot', () => {
   });
 });
 
+it('shows the target runtime and matching manifest requirement on a version 3 routine review', () => {
+  const preview = { connection: saved, files: [{ pathId: 'routine', name: 'Opening', fileName: 'Opening.bdr', size: 20, sha256: '0'.repeat(64) }] };
+  expect(dialog({ phase: 'review', preview: { ...preview, routineRuntimeVersion: 3 } }))
+    .toContain('This routine requires runtime version 3 and the matching Bordeaux Routine Capabilities.json installed on the robot.');
+  expect(dialog({ phase: 'review', preview })).not.toContain('Bordeaux Routine Capabilities.json');
+});
+
 describe('Robot connection: robot type', () => {
   it('offers each robot type as one pressed choice and follows it with the host placeholder', () => {
     const roborio = dialog({});
