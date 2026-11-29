@@ -178,6 +178,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   const FIT = FIT_VIEW;
 
   const usePlayback = (store) => useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  /** One primitive derived from the playback clock; the caller re-renders only when that value changes, not every frame. */
+  const usePlaybackValue = (store, pick) => {
+    const read = () => pick(store.getSnapshot());
+    return useSyncExternalStore(store.subscribe, read, read);
+  };
   /**
    * What the editor shows for the active path: a live draft preview while a pointer edit runs, the
    * finished draft until its committed derivation arrives, else the committed derivation. The field
@@ -365,9 +370,14 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onChange(null); }
       } });
   }
-  function RoutinePanelPlayback({ store, ...props }) {
-    const playback = usePlayback(store);
-    return h(RoutinePanel, { ...props, time: playback.time, running: playback.playing || playback.time > 0.001 });
+  /**
+   * The run sheet re-renders only when playback starts or stops or the playing step changes. Each read is a primitive, so
+   * frames inside one step return the same snapshot; the sheet's playhead line reads the clock itself.
+   */
+  function RoutinePanelPlayback({ store, run, ...props }) {
+    const running = usePlaybackValue(store, ({ playing, time }) => playing || time > 0.001);
+    const activeIdx = usePlaybackValue(store, ({ playing, time }) => run.steps.length && (playing || time > 0) ? AUTO.stepAt(run, time) : -1);
+    return h(RoutinePanel, { ...props, run, store, running, activeIdx });
   }
   /** Keeps the previous overlay while every segment's display state is unchanged. */
   function stableRoutineOverlay(previous, next) {

@@ -64,7 +64,7 @@ describe('generated fallback descendants', () => {
 
   it('draws fallback rows without grip, actions or Add', () => {
     const run = AUTO.buildRun(routine, [], {}, {}, 'profiledSpline', catalog);
-    const html = renderToStaticMarkup(React.createElement(RoutinePanel, { routine, run, paths: [], time: 0, running: false, acq: { outcomes: {} }, catalog }));
+    const html = renderToStaticMarkup(React.createElement(RoutinePanel, { routine, run, paths: [], running: false, acq: { outcomes: {} }, catalog }));
     const fallbackRow = html.slice(html.indexOf('data-id="fw"'));
     expect(fallbackRow.slice(0, fallbackRow.indexOf('</div></div>'))).not.toMatch(/rt-grip"|rt-more/);
     expect(html).not.toContain('Add to Fallback');

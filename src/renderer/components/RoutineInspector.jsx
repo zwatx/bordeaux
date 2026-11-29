@@ -519,7 +519,7 @@ export function RoutineTransport(props) {
       h('div', { className: 'rt-timeline-step', title: now ? stepName(now.step) : undefined },
         now ? h(React.Fragment, null, h('span', { className: 'rt-timeline-now' }, stepName(now.step)), h('small', null, now.ordinal + ' of ' + occurrences.length))
           : occurrences.length > 0 && h('small', null, plural(occurrences.length, 'step')))),
-    h('div', { className: 'rt-timeline-editor' + (dragging ? ' dragging' : ''), ref: editorRef, style: { '--routine-progress': pct, height: lane.height } },
+    h('div', { className: 'rt-timeline-editor' + (dragging ? ' dragging' : ''), ref: editorRef, style: { height: lane.height } },
       ticks.map((t, i) => h('span', { key: 'tick' + i, className: 'rt-timeline-tick' + (t / run.total > 0.97 ? ' end' : ''), style: { left: at(t) }, 'aria-hidden': true }, t === 0 ? '0' : t.toFixed(tickDigits))),
       h('span', { className: 'rt-timeline-track', style: { height: lane.rows * lane.rowH - 2 } }),
       lane.groups.map((group) => h('span', { key: 'g' + group.occurrenceId, className: 'rt-timeline-group', title: A.groupLabel(group.mode),
@@ -547,7 +547,8 @@ export function RoutineTransport(props) {
       }),
       !timedPlayable && h('span', { className: 'rt-timeline-empty' }, run.blocked ? 'Preview unavailable' : 'Nothing to scrub: no step in this preview has a duration'),
       timedPlayable && hover != null && !dragging && h('span', { className: 'rt-timeline-hover', style: { left: at(hover) }, 'aria-hidden': true }),
-      timedPlayable && h('span', { className: 'rt-timeline-playhead', 'aria-hidden': true }),
+      // Progress is set on the playhead alone, so each frame restyles it and not every span and chip in the editor.
+      timedPlayable && h('span', { className: 'rt-timeline-playhead', 'aria-hidden': true, style: { '--routine-progress': pct } }),
       timedPlayable && readoutTime != null && h('span', { className: 'rt-timeline-readout', style: { '--at': run.total ? readoutTime / run.total : 0 }, 'aria-hidden': true },
         h('b', null, fmt(readoutTime)), readout && h('span', null, stepName(readout.step))),
       h('div', { ref: scrubRef, className: 'rt-tp-scrub', role: 'slider', tabIndex: timedPlayable ? 0 : -1, 'aria-label': 'Routine playback position',

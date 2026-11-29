@@ -32,7 +32,8 @@
 .rt-panel.dragging,.rt-panel.dragging *{cursor:grabbing!important;user-select:none}
 .rt-scroll{flex:1;overflow:auto;padding:20px 24px 56px;scrollbar-width:thin}
 .rt-list{position:relative;display:flex;flex-direction:column;width:100%;max-width:760px;min-width:360px;margin:0 auto}
-.rt-list.playing::after{content:'';position:absolute;z-index:3;top:0;bottom:0;right:calc(104px + var(--tw) * (1 - var(--p)));width:1px;background:var(--txt);opacity:.7;pointer-events:none}
+/* The playhead line is its own element with its own --p, so moving it restyles no row. */
+.rt-playhead{position:absolute;z-index:3;top:0;bottom:0;right:calc(104px + var(--tw) * (1 - var(--p)));width:1px;background:var(--txt);opacity:.7;pointer-events:none}
 @media(max-width:1180px){.rt-scroll{padding:12px 14px 40px}}
 
 .rt-step-wrap{display:contents}

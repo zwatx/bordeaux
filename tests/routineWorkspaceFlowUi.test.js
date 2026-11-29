@@ -24,7 +24,7 @@ function panel(nodes, extra = {}, planning = { status: 'pending', values: {} }) 
   const routine = { id: 'r', name: 'R', nodes };
   const run = AUTO.buildRun(routine, [], {}, {}, 'profiledSpline', catalog, planning);
   const issues = AUTO.analyze(routine, paths, catalog);
-  const html = renderToStaticMarkup(React.createElement(RoutinePanel, { routine, run, issues, paths, time: 0, running: false, acq: { outcomes: {} }, catalog, ...extra }));
+  const html = renderToStaticMarkup(React.createElement(RoutinePanel, { routine, run, issues, paths, running: false, acq: { outcomes: {} }, catalog, ...extra }));
   const closings = [...html.matchAll(/<div class="rt-close[^"]*"[^>]*>([\s\S]*?)<\/span><\/div>/g)].map((match) => text(match[1]));
   return { html, closings, plain: text(html) };
 }
@@ -99,7 +99,7 @@ describe('routine flow insertion and empty states', () => {
 
   it('opens an empty routine on its first step’s slot, in place, without an empty-state explanation', () => {
     const empty = (paths_, catalog_) => renderToStaticMarkup(React.createElement(RoutinePanel, {
-      routine: { id: 'r', name: 'R', nodes: [] }, run: AUTO.buildRun({ nodes: [] }, [], {}, {}), paths: paths_, time: 0, running: false, acq: { outcomes: {} }, catalog: catalog_ }));
+      routine: { id: 'r', name: 'R', nodes: [] }, run: AUTO.buildRun({ nodes: [] }, [], {}, {}), paths: paths_, running: false, acq: { outcomes: {} }, catalog: catalog_ }));
     const ready = empty(paths, catalog);
     // The first step's slot sits where step 1 goes: Path and Command, then the routine's own steps, with no library open.
     expect(ready).toMatch(/<div class="rt-list rt-empty"[^>]*><div class="rt-addwrap empty open" data-list="\{&quot;kind&quot;:&quot;root&quot;\}"[^>]*><div class="rt-slot first" role="toolbar" aria-label="Add the first step"/);

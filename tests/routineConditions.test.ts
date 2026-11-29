@@ -42,7 +42,7 @@ describe("authoritative routine conditions", () => {
       const routine = { id: "r", name: "R", nodes: [node] };
       const inspector = renderToStaticMarkup(createElement(StepInspector, { node, routine, paths: [], acq: { outcomes: {} }, run: { segs: [] }, robotProject: { catalog } }));
       const run = AUTO.buildRun(routine, [], {}, {}, "profiledSpline", catalog);
-      const panel = renderToStaticMarkup(createElement(RoutinePanel, { routine, run, paths: [], time: 0, running: false, acq: { outcomes: {} }, catalog, issues: AUTO.analyze(routine, [], catalog) }));
+      const panel = renderToStaticMarkup(createElement(RoutinePanel, { routine, run, paths: [], running: false, acq: { outcomes: {} }, catalog, issues: AUTO.analyze(routine, [], catalog) }));
       return { inspector, panel };
     };
     const blank = render("");
