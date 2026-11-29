@@ -1,6 +1,6 @@
 import { PathLinks } from "../lib/pathLinks";
 import { inspectorCommandChoices } from "../lib/commandPick";
-import { rankCommandChoices } from "../lib/commandIndex";
+import { emptyCatalogFact, rankCommandChoices } from "../lib/commandIndex";
 import { SharedWaypointPosition } from "./SharedWaypointPosition";
 import * as React from "react";
 import { PM } from "../lib/pathMath";
@@ -493,13 +493,13 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         items: allowNone ? pickerItems : pickerItems.filter((item) => item.value !== ''),
         // Ranked like the routine pickers: name starts first, old copies and diagnostics last.
         search: (query) => rankCommandChoices(allowNone ? pickerItems : pickerItems.filter((item) => item.value !== ''), commands, query),
-        placeholder: 'Search commands or parameters', emptyText: catalog ? 'No commands found. Check the linked project.' : 'Link a LabVIEW project to discover commands.',
+        placeholder: 'Search commands or parameters', emptyText: catalog ? emptyCatalogFact(catalog, 'No commands found. Check the linked project.') : 'Link a LabVIEW project to discover commands.',
         icon: 'bolt',
         searchThreshold: 6,
         disabled: !catalog || robotProject.status === 'loading',
         onChange: (commandId) => onCommand(commands.find((candidate) => candidate.id === commandId) || null),
       }),
-      catalog && commands.length === 0 && h('div', { className: 'seg-hint', role: 'status' }, 'No command VIs found. Check the linked project or refresh commands.'),
+      catalog && commands.length === 0 && h('div', { className: 'seg-hint', role: 'status' }, emptyCatalogFact(catalog, 'No command VIs found. Check the linked project or refresh commands.')),
       unresolved && h('div', { className: 'cmd-project-error', role: 'status' }, 'Command missing. Saved arguments are kept.'),
       selectedCommand && !selectedCommand.labviewConnector && h('div', { className: 'cmd-project-error', role: 'status' }, 'Refresh commands to load this command’s inputs before exporting.'),
       selectedCommand && h('div', {
@@ -578,7 +578,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         } },
           h(ChoiceBrowser, { id: 'event-add-command', label: 'Add command', value: '', items: inspectorCommandChoices(commands, '', actionTag).filter((item) => item.value !== ''),
             search: (query) => rankCommandChoices(inspectorCommandChoices(commands, '', actionTag).filter((item) => item.value !== ''), commands, query),
-            placeholder: 'Search commands or parameters', emptyText: 'No commands found. Check the linked project.', onChange: (commandId) => add(commands.find((command) => command.id === commandId)) }),
+            placeholder: 'Search commands or parameters', emptyText: emptyCatalogFact(catalog, 'No commands found. Check the linked project.'), onChange: (commandId) => add(commands.find((command) => command.id === commandId)) }),
           h('button', { type: 'button', className: 'qbtn quiet', onClick: finishAdding }, 'Cancel'))
       : canAdd && h('button', { ref: addButton, type: 'button', className: 'qbtn wide cmd-group-add', onClick: () => setAdding(true) }, h(Icon, { name: 'plus', size: 14 }), 'Add command');
     React.useEffect(() => { if (adding) { const search = document.getElementById('event-add-command'); if (search) search.focus(); } }, [adding]);

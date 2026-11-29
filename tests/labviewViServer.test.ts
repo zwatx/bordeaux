@@ -48,3 +48,24 @@ it("accepts the VI Server handshake version and decodes a fragmented helper repl
     } finally { connection.close(); }
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+it("reports LabVIEW closing the connection mid-request as a connection reset", async () => {
+  const server = createServer(socket => {
+    socket.once("data", data => {
+      // Answer the handshake, then close instead of replying to the next request.
+      socket.write(words(0, 10, 0x26008000, 0));
+      socket.once("data", () => socket.end());
+      void data;
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing test listener.");
+  try {
+    const connection = await LabviewViServer.connect(address.port);
+    try {
+      await expect(connection.openVi("/robot code/helper.vi")).rejects.toMatchObject({ code: "ECONNRESET", message: "LabVIEW closed the VI Server connection." });
+    } finally { connection.close(); }
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});

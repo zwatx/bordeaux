@@ -224,6 +224,12 @@ export function commandChoiceRows(index, query, scope, usage) {
   }));
 }
 
+/** Why commands are missing from a linked catalog: LabVIEW's reason when it couldn't be read, so pickers name the fix the project menu names. */
+export function emptyCatalogFact(catalog, fallback) {
+  const inspection = catalog?.labviewDiscovery?.inspection;
+  return inspection?.status === 'unavailable' && inspection.reason ? inspection.reason : fallback;
+}
+
 const choiceItems = new WeakMap();
 /** One current-choice item per command: its name, and its subsystem with the meta line. */
 export function commandChoiceItems(commands) {

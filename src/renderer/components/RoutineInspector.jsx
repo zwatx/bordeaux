@@ -11,7 +11,7 @@ import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { continuityText, describeStop, stepTitle } from "./RoutinePanel";
 import { Glyph } from "./routineGlyphs";
 import { routinePathChoices, routinePathUses } from "../lib/routinePathChoices";
-import { commandChoiceItems, commandChoiceRows, commandIndex, commandUsage, openSubsystem } from "../lib/commandIndex";
+import { commandChoiceItems, commandChoiceRows, commandIndex, commandUsage, emptyCatalogFact, openSubsystem } from "../lib/commandIndex";
 import { labelWidth, layoutCommandLane, niceStep } from "./pathTimelineModel";
 import { ChipGlyph, LOOP_GLYPH } from "./PathTimeline";
 import { PointerDrag } from "../hooks/usePointerDrag";
@@ -335,7 +335,7 @@ export function StepInspector(props) {
     body = h(React.Fragment, null,
       catalog
         ? h(ChoiceBrowser, { id: 'routine-command', resetKey: node.id, label: 'Command', value: invocationId,
-            items: commandChoiceItems(commands), placeholder: 'Search commands', emptyText: 'No commands found in this project', icon: 'bolt',
+            items: commandChoiceItems(commands), placeholder: 'Search commands', emptyText: emptyCatalogFact(catalog, 'No commands found in this project'), icon: 'bolt',
             // The same subsystems, ranking and meta line as Add; Change opens on the current command's subsystem.
             search: (query, scope) => {
               const rows = commandChoiceRows(commandIndex(commands), query, scope, usage);
@@ -349,7 +349,8 @@ export function StepInspector(props) {
             Hint(invocationId ? 'Saved command “' + invocationId + '” is kept. Link robot code to change it.' : 'Commands come from linked robot code.'),
             h('button', { type: 'button', className: 'qbtn wide', disabled: !robotProject?.link || robotProject.status === 'loading', onClick: () => robotProject.link() },
               robotProject?.status === 'loading' ? 'Loading…' : 'Link robot code…')),
-      catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, 'This saved command is missing from the linked catalog.'),
+      // A catalog LabVIEW couldn't read hasn't lost the command; its reason names the fix.
+      catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, emptyCatalogFact(catalog, 'This saved command is missing from the linked catalog.')),
       selected && !selected.labviewConnector && h('div', { className: 'cmd-project-error', role: 'status' }, 'Refresh commands to load this command’s inputs before exporting.'),
       selected && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         parameters.length === 0 ? h('div', { className: 'cmd-empty-params' }, 'No parameters')

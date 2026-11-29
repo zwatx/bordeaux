@@ -36,4 +36,12 @@ describe('routine command step without linked robot code', () => {
     expect(html).toContain('This saved command is missing from the linked catalog.');
     expect(html).not.toContain('Link robot code…');
   });
+
+  it('names LabVIEW’s reason, not a lost command, when the catalog could not be read', () => {
+    const reason = 'Open the selected project in LabVIEW 2026, then refresh commands.';
+    const catalog = { commands: [{ id: 'declared', label: 'Declared', member: 'declared', parameters: [] }], labviewDiscovery: { inspection: { status: 'unavailable', commandCount: 0, unsupported: [], reason } } };
+    const html = render(command({ commandId: 'intake.run', arguments: {} }), { status: 'ready', catalog, link });
+    expect(html).toContain(reason);
+    expect(html).not.toContain('missing from the linked catalog');
+  });
 });
