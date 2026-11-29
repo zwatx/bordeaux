@@ -3,6 +3,7 @@ import type { AutonomousRoutine, CommandInvocation, CommandLoop, RobotCommandDes
 import { commandInvocationValueErrors, compareExactDecimals, robotParameterValueError, robotSchemaValueError } from './robotCommands';
 import { robotValueSchemasEqual } from './robotValueSchema';
 import { routineChildLists, routineGroupChildError } from './routineChildren';
+import { isRoutineMotion, ROUTINE_MOTION_EXPORT_ERROR } from './routineMotion';
 import { MAX_LOOP_SECONDS, MIN_LOOP_SECONDS } from './markerCommands';
 
 const numeric = (schema: RobotValueSchema) => ['number', 'integer', 'integerString', 'decimalString'].includes(schema.kind);
@@ -129,6 +130,8 @@ export function preflightRoutine(routine: AutonomousRoutine, commands: Map<strin
     for (const node of frame.nodes) {
       if (++count > 100000 || !node?.id?.trim() || ids.has(node.id)) throw new Error('Invalid routine node identity or budget');
       ids.add(node.id);
+      // A runtime that supports these instructions must also enforce parallelDriveConflict and pathsAfterRuntimeMotion.
+      if (isRoutineMotion(node) || (node.type === 'path' && node.startPoseCheck !== undefined)) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
       if (node.type === 'path') { if (!paths.has(node.ref)) throw new Error('Routine path is unavailable'); }
       else if (node.type === 'builtin') {
         if (node.builtinId !== 'bordeaux.wait' || !Number.isFinite(node.arguments?.durationS) || node.arguments.durationS < .02 || node.arguments.durationS > 15 || Object.keys(node.arguments).length !== 1 || node.ends !== undefined) throw new Error('Unsupported Wait instruction');

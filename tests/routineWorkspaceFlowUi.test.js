@@ -103,7 +103,7 @@ describe('routine flow insertion and empty states', () => {
     const ready = empty(paths, catalog);
     // The first step's slot sits where step 1 goes: Path and Command, then the routine's own steps, with no library open.
     expect(ready).toMatch(/<div class="rt-list rt-empty"[^>]*><div class="rt-addwrap empty open" data-list="\{&quot;kind&quot;:&quot;root&quot;\}"[^>]*><div class="rt-slot first" role="toolbar" aria-label="Add the first step"/);
-    expect([...ready.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1])).toEqual(['path', 'command', 'wait', 'repeat', 'group:parallel', 'group:sequential', 'end']);
+    expect([...ready.matchAll(/data-action="([^"]+)"/g)].map((match) => match[1])).toEqual(['path', 'command', 'driveCommand', 'generateAndFollow', 'wait', 'repeat', 'group:parallel', 'group:sequential', 'end']);
     expect(ready).toMatch(/data-action="path" tabindex="0" class="rt-slot-src" aria-pressed="false"/);
     expect(ready).not.toContain('rt-source');
     expect(text(ready)).not.toMatch(/No steps yet|Steps run top to bottom|Add first step/);

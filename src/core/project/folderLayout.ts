@@ -11,6 +11,7 @@ import type { BordeauxProject, PathDoc, RobotConfig } from "../types";
 import { MAX_FILE_NAME_BYTES, portableFileStem } from "../portableFileName";
 import { utf8ByteLength } from "../bytes";
 import { prepareProjectFile, storedProject } from "./fileFormat";
+import { routineUsesMotion } from "./routineSchema";
 import { projectRobots } from "./robots";
 import { robotFileContents, robotFileDetails } from "./robotFile";
 import { standalonePathEstimates } from "./commandPower";
@@ -98,7 +99,7 @@ export function projectDocuments(project: BordeauxProject, previousFiles?: Recor
     const file = prior && reusable && !used.has(prior.toLowerCase()) ? prior : "";
     if (file) used.add(file.toLowerCase());
     const contents = extension === "robot" ? robotFileContents(item.name, (item as { robot: RobotConfig }).robot)
-      : `${JSON.stringify(extension === "path" ? { version: "2.0", field: project.field, ...(project.fieldMigration && { fieldMigration: project.fieldMigration }), robot: robotFileDetails(project.robot), ...standalonePathEstimates(item as PathDoc, project.robot) } : { format: "bordeaux-routine/1", ...item }, null, 2)}\n`;
+      : `${JSON.stringify(extension === "path" ? { version: "2.0", field: project.field, ...(project.fieldMigration && { fieldMigration: project.fieldMigration }), robot: robotFileDetails(project.robot), ...standalonePathEstimates(item as PathDoc, project.robot) } : { format: routineUsesMotion(item) ? "bordeaux-routine/2" : "bordeaux-routine/1", ...item }, null, 2)}\n`;
     return { key, stem, extension, file, contents };
   });
   for (const document of documents) {

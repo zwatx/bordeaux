@@ -10,6 +10,7 @@ import type {
 } from "./types";
 import { activeRoutine } from "./project/routines";
 import { markerInvocations } from "./markerCommands";
+import { isRoutineMotion, ROUTINE_MOTION_EXPORT_ERROR } from "./routineMotion";
 
 const MAX_SCHEMA_DEPTH = 24;
 const MAX_ARRAY_ITEMS = 1_024;
@@ -337,6 +338,10 @@ export function validateProjectRobotInvocations(project: BordeauxProject, catalo
         return;
       }
       registerNodeId(node, base);
+      if (isRoutineMotion(node) || (node.type === "path" && node.startPoseCheck !== undefined)) {
+        issues.push({ path: base, message: ROUTINE_MOTION_EXPORT_ERROR, severity: "error" });
+        return;
+      }
       if (fallback) {
         fallback.count.value += 1;
         if (fallback.depth > 8) issues.push({ path: base, message: "Generated trajectory fallback cannot exceed 8 decision levels", severity: "error" });

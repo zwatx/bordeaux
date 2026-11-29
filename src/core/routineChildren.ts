@@ -21,6 +21,9 @@ export function routineChildLists(node: RoutineNode): RoutineChildList[] {
   if (node.type === 'generatedTrajectory' && node.fallback?.type === 'branch') return [
     { ref: { kind: 'fallback', nodeId: node.id }, nodes: node.fallback.nodes, label: 'Fallback', readOnly: true },
   ];
+  if (node.type === 'generateAndFollow' && node.fallback) return [
+    { ref: { kind: 'fallback', nodeId: node.id }, nodes: [node.fallback], label: 'If generation fails', readOnly: true },
+  ];
   return node.type === 'function' ? (node.outputBranch?.routes || []).map(route => ({
     ref: { kind: 'output', nodeId: node.id, routeId: route.id } as RoutineListRef, nodes: route.nodes, label: route.label,
   })) : [];
@@ -35,12 +38,13 @@ export const ROUTINE_GROUP_CHILD_RULE = 'Groups hold commands without branches, 
 export function routineGroupChildError(node: unknown): string | null {
   if (!node || typeof node !== 'object') return ROUTINE_GROUP_CHILD_RULE;
   const value = node as { type?: unknown; cat?: unknown; builtinId?: unknown; outputBranch?: unknown };
-  if (value.type === 'group') return null;
+  if (value.type === 'group' || value.type === 'driveCommand') return null;
   if (value.type === 'builtin' && value.builtinId === 'bordeaux.wait') return null;
   if (value.type === 'function' && value.cat === 'command') {
     return value.outputBranch === undefined ? null : 'A command in a group cannot branch on its output.';
   }
   if (value.type === 'path') return 'Paths cannot run inside a group.';
+  if (value.type === 'generateAndFollow') return 'Generate and follow cannot run inside a group.';
   if (value.type === 'repeat') return 'Repeats cannot go inside a group.';
   if (value.type === 'end') return 'End routine and Exit repeat cannot go inside a group.';
   return ROUTINE_GROUP_CHILD_RULE;

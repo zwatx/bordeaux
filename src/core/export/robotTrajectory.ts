@@ -3,6 +3,7 @@ import { buildBdxExport, buildBdxExportWithPlannerResults } from "./bdx";
 import { DEFAULT_SAMPLES_PER_SEGMENT } from "../planners/limits";
 import { robotInvocationErrors, validateProjectRobotInvocations } from "../robotCommands";
 import { activeRoutine } from "../project/routines";
+import { isRoutineMotion, ROUTINE_MOTION_EXPORT_ERROR } from "../routineMotion";
 import { orderedWaypointSampleIndices } from "../planners/waypointSamples";
 import { exportedInvocation, markerInvocations, type PathLoopUntil } from "../markerCommands";
 import type { BordeauxProject, CommandGroup, CommandInvocation, FollowMode, Marker, RobotCommandCatalog, PathDoc, RoutineFallbackNode, RoutineNode, TrajectorySample } from "../types";
@@ -189,6 +190,7 @@ function deployableRoutine(project: BordeauxProject, pathIds: Set<string>): Robo
       if ("outputBranch" in node && node.outputBranch !== undefined) {
         throw new Error(`Routine command ${node.id} branches on an output; robot execution support is not available yet`);
       }
+      if (isRoutineMotion(node) || (node.type === "path" && node.startPoseCheck !== undefined)) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
       if (node.type === "path") {
         if (!pathIds.has(node.ref)) throw new Error(`Routine path ${node.ref} is not exportable`);
         return { id: node.id, type: "path", ref: node.ref };

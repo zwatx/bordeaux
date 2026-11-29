@@ -4,6 +4,7 @@ import { robotParameterValueError, robotSchemaValueError } from "../../core/robo
 import { PM } from "./pathMath";
 import { createRoutineNodeId } from "../../core/project/ids";
 import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
+import { groupHasDrive, isRoutineMotion, parallelDriveConflict, pathsAfterRuntimeMotion } from "../../core/routineMotion";
 
 // Autonomous Routine — autonomous routine model + run engine (no React).
 // A routine is an ordered list of STEPS. Three step kinds: Path, Decision, Function.
@@ -20,6 +21,8 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
   const AUTHORABLE_STEPS = [
     { id: 'path', type: 'path', label: 'Path', description: 'Follow a planned trajectory', icon: 'route', color: 'var(--accent)' },
     { id: 'command', type: 'function', cat: 'command', label: 'Command', description: 'Run a generated robot command between paths', icon: 'bolt', color: '#4fbf78' },
+    { id: 'driveCommand', type: 'driveCommand', label: 'Drive with command', icon: 'handoff' },
+    { id: 'generateAndFollow', type: 'generateAndFollow', label: 'Generate and follow', icon: 'route' },
     { id: 'repeat', type: 'repeat', label: 'Repeat', icon: 'repeat' },
     { id: 'group', type: 'group', label: 'Group', icon: 'parallel' },
     { id: 'end', type: 'end', cat: 'routine', label: 'End routine', icon: 'stop' },
@@ -55,6 +58,7 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
 
   /** How well a group's preview time is known: one untimed step leaves the whole group untimed. */
   function groupTiming(node) {
+    if (groupHasDrive(node)) return 'unknown';
     let timing = 'exact';
     walk(node?.nodes, (child) => {
       if (child.type !== 'function') return;
@@ -210,6 +214,7 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
 
   function nodeDeploymentState(node, catalog) {
     if (!node || typeof node !== 'object') return { deployable: false, legacy: false, label: 'Unknown step' };
+    if (isRoutineMotion(node)) return { deployable: false, legacy: false, editable: true, dynamic: true, label: MOTION_LABELS[node.type] };
     if ((node.type === 'function' && node.cat === 'command' || node.type === 'builtin' && node.builtinId === 'bordeaux.wait') && node.ends !== undefined) return { deployable: false, legacy: false, editable: true, label: node.type === 'builtin' ? 'Wait' : 'Command' };
     if (node.type === 'repeat' || node.type === 'end') return { deployable: false, legacy: false, editable: true, label: node.type === 'repeat' ? 'Repeat' : 'End' };
     if (node.type === 'group') return { deployable: true, legacy: false, label: groupLabel(node.mode) };
@@ -223,6 +228,8 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
     if (node.type === 'function' && CATS[node.cat]) return { deployable: false, legacy: true, label: CATS[node.cat].label };
     return { deployable: false, legacy: false, label: 'Unknown step' };
   }
+
+  const MOTION_LABELS = Object.fromEntries(AUTHORABLE_STEPS.filter(isRoutineMotion).map(step => [step.type, step.label]));
 
   // ---- Sequence is a CORE Autonomous Routine feature: orchestration ops, robot-independent ----
   const SEQ_OPS = [
@@ -242,6 +249,8 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
     if (node.type === 'end') return node.scope === 'repeat' ? 'Exit repeat' : 'End routine';
     if (node.type === 'group') return (typeof node.title === 'string' && node.title.trim()) || groupLabel(node.mode);
     if (node.type === 'path') { const p = paths && paths.find((path) => path.id === node.ref); return p ? p.name : node.ref ? 'Unavailable path' : 'Choose a path'; }
+    if (isRoutineMotion(node)) return catalog?.commands?.find(command => command.id === node.invocation?.commandId)?.label
+      || node.title || node.invocation?.commandId || MOTION_LABELS[node.type];
     if (node.type === 'decision') return node.cond || 'Choose condition';
     if (node.type === 'builtin') return node.builtinId === 'bordeaux.wait' ? 'Wait' : 'Unsupported built-in';
     if (node.type === 'generatedTrajectory') {
@@ -257,6 +266,8 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
   // ---- node factory ----
   function newNode(type, cat, pathRef) {
     const id = createRoutineNodeId();
+    if (type === 'driveCommand') return { id, type, timeoutS: 2 };
+    if (type === 'generateAndFollow') return { id, type, timeoutS: 0.25, pathResult: 'Trajectory' };
     if (type === 'repeat') return { id, type: 'repeat', times: 2, nodes: [] };
     if (type === 'group') return { id, type: 'group', mode: cat === 'sequential' ? 'sequential' : 'parallel', nodes: [] };
     if (type === 'end') return { id, type: 'end', scope: cat === 'repeat' ? 'repeat' : 'routine' };
@@ -369,7 +380,7 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
     }
     // Independent authored-tree budget prevents malformed deep/cyclic input from
     // reaching recursive helpers or a planner before the display budget applies.
-    const tree = [{ nodes: routine?.nodes, depth: 0 }], ids = new Set(); let authored = 0;
+    const tree = [{ nodes: routine?.nodes, depth: 0 }], ids = new Set(), authoredPaths = []; let authored = 0;
     const pathsById = new Map(paths.map(path => [path.id, path]));
     while (tree.length) {
       const frame = tree.pop();
@@ -377,13 +388,14 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
       for (const node of frame.nodes) {
         if (++authored > 100000 || !node || typeof node !== 'object' || typeof node.id !== 'string' || ids.has(node.id)) { invalid('Routine node budget or identity is invalid.'); return result; }
         ids.add(node.id);
-        if (!['path', 'decision', 'builtin', 'function', 'generatedTrajectory', 'repeat', 'end', 'group'].includes(node.type)
+        if ((!isRoutineMotion(node) && !['path', 'decision', 'builtin', 'function', 'generatedTrajectory', 'repeat', 'end', 'group'].includes(node.type))
           || (node.type === 'end' && node.scope !== 'routine' && node.scope !== 'repeat')
           || ((node.type === 'repeat' || node.type === 'group') && !Array.isArray(node.nodes))
           || (node.type === 'group' && node.nodes.some((child) => routineGroupChildError(child)))
           || (node.type === 'decision' && (!Array.isArray(node.then) || !Array.isArray(node.else)))
           || (node.outputBranch && !Array.isArray(node.outputBranch.routes))) { invalid('Routine child shape or type is invalid.'); return result; }
         if (node.type === 'path' && !pathsById.has(node.ref)) { invalid(`Referenced path ${node.ref || '(unselected)'} is unavailable.`); return result; }
+        if (node.type === 'path') authoredPaths.push(node);
         if (node.type === 'repeat' && (node.times === undefined ? node.until?.source !== 'output' : !Number.isInteger(node.times) || node.times < 1 || node.times > 50)) { invalid('Repeat needs a count from 1 to 50 or a command output stop rule.'); return result; }
         for (const list of childLists(node)) tree.push({ nodes: list.nodes, depth: frame.depth + 1 });
       }
@@ -417,6 +429,17 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
         continue;
       }
       const node = frame.nodes[frame.index++], passStack = frame.passStack;
+      // A parallel sibling may begin motion at the group's start. Stop before the entire group.
+      if (isRoutineMotion(node) || (node.type === 'group' && node.mode === 'parallel' && groupHasDrive(node))) {
+        if (emit(node, 'runtime', passStack, { label: nodeTitle(node, paths, catalog) })) {
+          result.stopReason = 'runtime';
+          result.runtimeBoundary = flat.at(-1).label;
+          for (const pending of frames.slice().reverse()) {
+            if (pending.kind === 'groupEnd') groupMark(pending.node, 'groupEnd', pending.passStack);
+          }
+        }
+        break;
+      }
       if (node.type === 'group') {
         groupMark(node, 'groupStart', passStack);
         frames.push({ kind: 'groupEnd', node, depth: frame.depth, passStack });
@@ -456,7 +479,10 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
       if (it.kind === 'groupEnd') { clock.closeGroup(); continue; }
       const t = clock.startStep();
       let dur = 0, timing = 'instant', extras = { pose: lastPose ? { ...lastPose, speed: 0 } : null };
-      if (it.kind === 'path' || it.kind === 'gen') {
+      if (it.kind === 'runtime') {
+        timing = 'unknown';
+        extras = { pose: null };
+      } else if (it.kind === 'path' || it.kind === 'gen') {
         const dp = derivePathNode(it.node, pathsById, robot, plannerId, plannedValues, derivedPaths, derivePath);
         if (!dp || !Array.isArray(dp.pts) || dp.pts.length < 2 || !Number.isFinite(dp.total) || dp.total < 0) { invalid(`Path ${it.node.ref || it.node.id} has no usable authoritative plan.`); break; }
         dur = dp.total; timing = 'exact'; pIdx++;
@@ -499,6 +525,17 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
     result.duration.maxS = result.duration.unknownCount ? null : t;
     if (clock.parallel) result.steps = byEndTime(result.steps);
     result.total = t; result.timedPlayable = !result.blocked && t > 0;
+    if (result.runtimeBoundary) {
+      const previewed = new Set(result.segs.map(seg => seg.nodeId));
+      result.referencePaths = new Map();
+      for (const node of authoredPaths) {
+        if (previewed.has(node.id)) continue;
+        const path = derivePathNode(node, pathsById, robot, plannerId, plannedValues, derivedPaths, derivePath);
+        if (!path?.pts?.length || !Number.isFinite(path.total)) continue;
+        result.referencePaths.set(node.id, { nodeId: node.id, kind: 'path', label: path.doc.name, pts: path.pts,
+          t0: 0, t1: path.total, deriv: path.deriv, doc: path.doc });
+      }
+    }
     return result;
   }
 
@@ -586,7 +623,9 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
   // ---- field overlay descriptor for FieldView ----
   function fieldOverlay(run, opts) {
     opts = opts || {};
-    const { time, running, selectedId, selectedOccurrenceId } = opts;
+    const { time, running, playing = running, selectedId, selectedOccurrenceId } = opts;
+    const reference = !playing && run.referencePaths?.get(selectedId);
+    if (reference) return [{ ...reference, state: 'focus' }];
     const selHasSeg = !running && selectedId != null && run.segs.some((s) => s.nodeId === selectedId);
     return run.segs.map((seg) => {
       let state;
@@ -603,7 +642,7 @@ import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/co
     });
   }
 
-export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, groupTiming, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, newNode, walk, findNode, countSteps, branchCount,
+export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, groupTiming, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, newNode, walk, findNode, countSteps, branchCount, isRoutineMotion, groupHasDrive,
     planningPaths, buildRun, poseAt, stepAt, fieldOverlay,
     update, remove, insertAfter, prepend, appendBranch, append, move, siblingNodes, canReorderRelative, reorderRelative };
 
@@ -793,6 +832,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         if (node.type === 'group') {
           const blocked = node.nodes.map(child => routineGroupChildError(child)).find(Boolean);
           if (blocked) return fail(blocked);
+          if (parallelDriveConflict(node) === 'owners') return fail('Only one step can control the drivetrain at a time.');
         }
         for (const list of childLists(node)) pending.push({ nodes: list.nodes, depth: frame.depth + 1 });
       }
@@ -859,6 +899,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
     const locations = routineLocations(routine), flowCache = new WeakMap();
     const issues = [], conditions = new Set(authoritativeConditions(catalog).map(c => c.value));
     const add = (node, code, message, severity = 'error', details = {}) => issues.push({ nodeId: node.id, code, severity, message, ...details });
+    const startChecks = pathsAfterRuntimeMotion(routine);
     // Without a catalog nothing could be checked, so a saved reference is only described as kept.
     const unavailable = what => 'The saved ' + what + (catalog ? ' is unavailable in the linked catalog.' : ' is kept; no robot code is loaded.');
     const predicate = (node, value) => {
@@ -867,6 +908,13 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
     };
     walk(routine?.nodes, node => {
       if (node.type === 'path' && !paths.some(path => path.id === node.ref)) add(node, 'path-missing', 'The referenced path is unavailable.');
+      if (startChecks.has(node.id) && !node.startPoseCheck) add(node, 'start-pose-check', 'Add a start-pose check before following this path after runtime motion.');
+      if (isRoutineMotion(node)) {
+        if (node.type === 'generateAndFollow' && !node.pathResult?.trim()) add(node, 'path-result-missing', 'Enter the path result name.');
+        if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
+        else if (!catalog?.commands?.some(command => command.id === node.invocation.commandId)) add(node, 'command-unavailable', unavailable('command'));
+        return;
+      }
       if (node.type === 'decision') predicate(node, { conditionId: node.cond });
       if (node.type === 'end' && node.scope === 'repeat' && !locations.get(node.id)?.repeatIds.length) add(node, 'exit-orphan', 'Exit repeat needs an enclosing repeat.');
       if (node.ends?.endWhen) predicate(node, node.ends.endWhen);
@@ -902,6 +950,9 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       }
       if (node.type === 'group') {
         if (!node.nodes?.length) add(node, 'group-empty', 'Add steps to this group.');
+        const conflict = parallelDriveConflict(node);
+        if (conflict === 'owners') add(node, 'parallel-drive', 'Only one step can control the drivetrain at a time.');
+        if (conflict === 'undeclared') add(node, 'parallel-drive', 'Declare that the other commands leave the drivetrain free, or move them out of this parallel group.');
         for (const child of node.nodes || []) {
           const error = routineGroupChildError(child);
           if (error) add(child, 'group-child', error);

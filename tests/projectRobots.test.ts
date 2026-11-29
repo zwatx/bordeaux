@@ -149,7 +149,7 @@ describe("project robots", () => {
     expect(JSON.parse(encodeProjectFile(twoRobots()).contents).schemaVersion).toBe("1.3");
     const single = base();
     expect(JSON.parse(encodeProjectFile(single).contents).schemaVersion).toBe(single.schemaVersion);
-    expect(() => decodeProjectValue({ ...JSON.parse(encodeProjectFile(twoRobots()).contents), schemaVersion: "1.4" })).toThrow("Unsupported Bordeaux project schema version");
+    expect(() => decodeProjectValue({ ...JSON.parse(encodeProjectFile(twoRobots()).contents), schemaVersion: "1.5" })).toThrow("Unsupported Bordeaux project schema version");
   });
 
   it("undoes an agent's planning change only on the robot it was made on", () => {

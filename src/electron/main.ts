@@ -14,6 +14,8 @@ import { ProjectBdxChangedError, type ProjectBdxExportScope } from "./projectBdx
 import { commandListEvidence, prepareBdxBindings, prepareCommandListBindings, usedCommandEvidence } from "./bdxBindings";
 import { buildBdxBatchOffThread, buildBdxOffThread } from "./bdxWorkerClient";
 import { buildRoutineOffThread } from "./routineRuntimeWorkerClient";
+import { routineRequiresMotionRuntime } from "../core/project/routineSchema";
+import { ROUTINE_MOTION_EXPORT_ERROR } from "../core/routineMotion";
 import { buildLabviewCatalog, LABVIEW_CATALOG_SOURCE, resolveLabviewProject } from "./labviewProject";
 import { labviewScriptingUnavailable, withCachedLabviewCommands, withSessionLabviewCommands } from "./labviewNiInspection";
 import { projectCommandIds } from "./usedCommands";
@@ -1411,7 +1413,9 @@ handle("project:exportBdx", async (_event, rawProject, rawPathId) => {
 
 handle("project:exportRoutine", async (_event, rawProject, rawRoutineId) => {
   if (typeof rawRoutineId !== "string" || !rawRoutineId.trim()) throw new Error("Select a routine before exporting");
-  const project = rawProject as BordeauxProject, link = captureLinkedProject(project);
+  const project = rawProject as BordeauxProject;
+  if (routineRequiresMotionRuntime(project?.routines?.find(routine => routine.id === rawRoutineId))) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
+  const link = captureLinkedProject(project);
   const assertCurrent = () => { if (!link.isCurrent()) throw new Error("The selected project changed during routine export; export again"); };
   const bindingOptions = link.bindingOptions(projectCommandIds(project, { routineId: rawRoutineId })), bindings = await prepareBdxBindings(bindingOptions);
   const built = await buildRoutineOffThread({ project, routineId: rawRoutineId, bindings });
@@ -1774,6 +1778,7 @@ handle("robotFiles:prepareRoutine", async (_event, rawProject, routineId, option
   if (typeof routineId !== "string" || !routineId.trim()) throw new Error("Select one routine to push");
   const project = rawProject as BordeauxProject;
   if (!project || !Array.isArray(project.paths) || !Array.isArray(project.routines)) throw new Error("A valid Bordeaux project is required");
+  if (routineRequiresMotionRuntime(project.routines.find(routine => routine.id === routineId))) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
   const pairing = robotFileDelivery.current();
   if (!pairing) throw new Error("Connect a robot before preparing this transfer");
   const connectionProblem = pushConnectionProblem(project, pairing.endpoint);

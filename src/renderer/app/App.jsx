@@ -63,7 +63,8 @@ import {
   createRoutineId as routineId,
 } from "../../core/project/ids";
 import { normalizeProject as normalizeProjectData } from "../../core/project/normalize";
-import { promoteRoutineProjectSchema } from "../../core/project/routineSchema";
+import { promoteRoutineProjectSchema, routineRequiresMotionRuntime } from "../../core/project/routineSchema";
+import { ROUTINE_MOTION_EXPORT_ERROR } from "../../core/routineMotion";
 import { addRobot, asSelectedRobot, duplicateRobot, duplicateRobotProblem, projectRobots, removeRobot, renameRobot, replaceRobotDetails, robotDetailsOf, selectRobot, selectedRobotId, setRobotConnection } from "../../core/project/robots";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { markerInvocations } from "../../core/markerCommands";
@@ -392,8 +393,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const playback = usePlayback(store), running = playback.playing || playback.time > 0.001;
     // Playback moves the robot every frame; route layers change only with step state.
     const overlayRef = useRef(null);
-    const overlay = overlayRef.current = stableRoutineOverlay(overlayRef.current, AUTO.fieldOverlay(run, { time: playback.time, running, selectedId }));
-    const pose = AUTO.poseAt(run, playback.time, robot);
+    const overlay = overlayRef.current = stableRoutineOverlay(overlayRef.current, AUTO.fieldOverlay(run, { time: playback.time, running, playing: playback.playing, selectedId }));
+    const viewingReference = !playback.playing && run.referencePaths?.has(selectedId);
+    const pose = viewingReference ? null : AUTO.poseAt(run, playback.time, robot);
     return h(FieldView, { ...props, robot, playTime: 0, routine: overlay, routinePose: pose });
   }
   function RoutineTransportPlayback({ store, run }) {
@@ -1290,7 +1292,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const removed = current.paths.filter((path) => !applied.project.paths.some((candidate) => candidate.id === path.id));
       const referenced = removed.find((path) => referencingRoutines(routineState(current).routines, path.id).length);
       if (referenced) {
-        alert('“' + referenced.name + '” is used by ' + referencingRoutines(routineState(current).routines, referenced.id).map((item) => item.name).join(', ') + '. Remove those steps before deleting the path.');
+        alert('“' + referenced.name + '” is used by ' + referencingRoutines(routineState(current).routines, referenced.id).map((item) => item.name).join(', ') + '. Change or remove those references before deleting the path.');
         return null;
       }
       setProject(applied.project);
@@ -1938,7 +1940,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (!targets.length) return false;
       const routinesNow = routineState(before).routines;
       const used = targets.find((target) => referencingRoutines(routinesNow, target.id).length);
-      if (used) { alert('“' + used.name + '” is used by ' + referencingRoutines(routinesNow, used.id).map((candidate) => candidate.name).join(', ') + '. Remove those steps before deleting the path.'); return false; }
+      if (used) { alert('“' + used.name + '” is used by ' + referencingRoutines(routinesNow, used.id).map((candidate) => candidate.name).join(', ') + '. Change or remove those references before deleting the path.'); return false; }
       const pathLinks = (before.pathLinks || []).filter((link) => !removing.has(link.fromPathId) && !removing.has(link.toPathId));
       const paths = before.paths.filter((path) => !removing.has(path.id));
       if (!paths.length) paths.push({ ...blankPath('New path'), waypoints: [] });
@@ -2160,7 +2162,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const loop = next ? AUTO.carryLoop(node.invocation?.loop, next) : undefined;
         // Power estimates stay with the step; their settings no longer match, so they ask for review.
         const power = next && node.invocation?.power;
-        patch = { title: next ? next.label : 'Robot command', invocation: next ? { commandId: next.id, arguments: commandArguments(next), ...(loop ? { loop } : {}), ...(power ? { power } : {}) } : null, outputBranch: carried ? clone(carried) : undefined };
+        patch = { title: next ? next.label : 'Robot command', invocation: next ? { commandId: next.id, arguments: commandArguments(next), ...(loop ? { loop } : {}), ...(power ? { power } : {}) } : null, outputBranch: carried ? clone(carried) : undefined,
+          ...(node.driveUsage && { driveUsage: undefined }) };
       } else {
         result = AUTO.branchEdit(branch, outputs, intent);
         patch = { outputBranch: result.branch && clone(result.branch) };
@@ -2998,6 +3001,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (!window.bordeauxAPI?.exportRoutine) { setExportError('Routine export is available in the Bordeaux desktop app.'); return; }
       const snapshot = materializeProject();
       if (!snapshot.activeRoutineId) { setExportError('Select a routine before exporting.'); return; }
+      if (routineRequiresMotionRuntime(snapshot.routines.find(routine => routine.id === snapshot.activeRoutineId))) {
+        setExportError(ROUTINE_MOTION_EXPORT_ERROR); return;
+      }
       setExportError(''); setBdxNotice('');
       setRobotProjectState((current) => ({ ...current, operation: 'export' }));
       try {
@@ -3226,6 +3232,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A focused draft commits first, so Push (including ⇧⌘P from a field) sends what is shown. An invalid draft keeps focus instead.
     const pushActions = { ...pushController, requestPush: (scope) => { if (!flushProjectDraft()) return; flushSync(() => finishEdit());
       if (scope?.kind === 'paths' && scope.pathIds.some((id) => (projectRef.current.paths.find((path) => path.id === id)?.waypoints?.length || 0) < 2)) return;
+      if (scope?.kind === 'routine' && routineRequiresMotionRuntime(projectRef.current.routines.find(routine => routine.id === scope.routineId))) {
+        setExportError(ROUTINE_MOTION_EXPORT_ERROR); return;
+      }
       // Committing a field draft blurs it. Give the review a real origin, so cancelling returns to Push, not the page;
       // any other focused control (Push itself, a library row) stays the origin.
       if (!document.activeElement || document.activeElement === document.body) focusIfAvailable(document.querySelector('.push-button'));

@@ -139,10 +139,13 @@ export function groupClosing(node, after, paths, catalog) {
 }
 
 function stepKind(node) {
+  if (node.type === 'driveCommand') return 'cmd';
+  if (node.type === 'generateAndFollow') return 'path';
   return node.type === 'path' ? 'path' : node.type === 'decision' ? 'decision' : node.type === 'builtin' ? 'wait' : node.type === 'function' && node.cat === 'command' ? 'cmd' : node.type === 'group' ? 'grp' : 'control';
 }
 function glyphFor(node) {
-  if (node.type === 'path' || node.type === 'generatedTrajectory') return 'route';
+  if (node.type === 'path' || node.type === 'generatedTrajectory' || node.type === 'generateAndFollow') return 'route';
+  if (node.type === 'driveCommand') return 'handoff';
   if (node.type === 'builtin') return 'pause';
   if (node.type === 'decision' || node.outputBranch) return 'branch';
   if (node.type === 'repeat') return 'repeat';
@@ -218,6 +221,11 @@ export function addMenuSteps(routine, where, catalog) {
     // Without catalog commands, an unbound Command leads the steps: Add still opens on paths and commands first.
     if (commands.length) items.push(...catalogCommandItems(commands));
     else items.push({ key: 'command', kind: 'command', group: 'steps', label: 'Command', icon: 'bolt', tone: 'cmd', meta: catalog ? 'No commands in linked robot code' : 'Link robot code to list commands' });
+  }
+  for (const step of A.AUTHORABLE_STEPS) {
+    if (A.isRoutineMotion(step) && (!grouped || step.type === 'driveCommand')) {
+      items.push({ key: step.id, kind: step.type, group: 'motion', label: step.label, icon: step.icon });
+    }
   }
   // Wait is a native routine instruction; it never depends on linked robot code.
   if (kinds.has('wait')) items.push({ key: 'wait', kind: 'wait', group: 'steps', label: 'Wait', icon: 'pause', tone: 'wait' });
@@ -606,6 +614,14 @@ export function RoutinePanel(props) {
   };
   const nodeFor = (item) => {
     if (item.kind === 'path') return A.newNode('path', null, item.ref);
+    if (item.kind === 'driveCommand' || item.kind === 'generateAndFollow') {
+      const node = A.newNode(item.kind);
+      if (item.command) {
+        node.title = item.command.label;
+        node.invocation = { commandId: item.command.id, arguments: commandArguments(item.command) };
+      }
+      return node;
+    }
     // A catalog command lands bound, with its default arguments; without a catalog it stays a placeholder to bind later.
     if (item.kind === 'command') return item.command ? { ...A.newNode('function', 'command'), title: item.command.label,
       invocation: { commandId: item.command.id, arguments: commandArguments(item.command) } } : A.newNode('function', 'command');
@@ -638,7 +654,7 @@ export function RoutinePanel(props) {
     setAdd(null);
     const result = edit(insertOperation(routine, where, node));
     if (!result.changed) { if (adding.anchor?.isConnected) adding.anchor.focus(); else if (adding.navKey) refocusKey.current = adding.navKey; return; }
-    const inputs = item.kind === 'command' && (item.command?.parameters || []).some((parameter) => parameter.role === 'argument');
+    const inputs = (item.command?.parameters || []).some((parameter) => parameter.role === 'argument');
     if (inputs) focusFirstInput(result.focusId || node.id); else if (result.focusId) focusStep(result.focusId);
   };
   /** A path chosen for an existing step replaces its reference; the step keeps its place and identity. */
@@ -648,14 +664,18 @@ export function RoutinePanel(props) {
     if (node && node.ref !== item.ref) acq.set(nodeId, { ref: item.ref });
   };
   const changing = change ? A.locate(routine, change.nodeId)?.node : null;
+  const motionSource = stepItems.find((item) => item.group === 'motion' && item.kind === adding?.source);
   const library = changing
     ? h(SourceLibrary, { key: 'replace:' + change.nodeId, kind: 'path', mode: 'replace', title: 'Change path', autoFocus: true, current: changing.ref,
         dest: paths.some((path) => path.id === changing.ref) ? 'Replacing “' + stepTitle(changing, paths, catalog) + '”' : 'The saved path is unavailable',
         paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, onPick: replacePath, onClose: closeChange })
     : adding?.source
-      ? h(SourceLibrary, { key: 'insert:' + adding.source, kind: adding.source, mode: 'insert', title: adding.source === 'path' ? 'Add path' : 'Add command', dest: destination(adding.where),
+      ? h(SourceLibrary, { key: 'insert:' + adding.source, kind: motionSource ? 'command' : adding.source, mode: 'insert',
+          title: motionSource?.label || (adding.source === 'path' ? 'Add path' : 'Add command'), dest: destination(adding.where),
           autoFocus: Boolean(adding.focusSource), paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, catalog, usage,
-          onPick: pick, onCommandless: () => pick({ kind: 'command', label: 'Command' }),
+          onPick: motionSource ? (item, options) => pick({ ...item, kind: motionSource.kind }, options) : pick,
+          onCommandless: () => pick(motionSource || { kind: 'command', label: 'Command' }),
+          commandlessLabel: motionSource ? 'Add step to bind later' : undefined,
           onBack: () => focusSlot(adding.source),
           onClose: (refocus) => (adding.persistent ? setSource(null, { refocus }) : closeAdd(refocus)) })
       : null;
@@ -774,6 +794,8 @@ export function RoutinePanel(props) {
     // Legacy generation may carry a saved reference path; preserve that existing preview without claiming live generation.
     if (deployment.legacy) return { meta: 'Legacy ' + deployment.label.toLowerCase() + ' step · '
       + (node.cat === 'generate' && node.preview ? 'preview plays its saved reference path' : 'ignored by the preview'), problem: 'warn' };
+    if (A.isRoutineMotion(node)) return { dur: 'Runtime', meta: issue?.message || deployment.label,
+      problem: issue?.severity === 'error' ? 'bad' : issue?.severity === 'warning' ? 'warn' : undefined };
     if (issue?.severity === 'error') return { meta: issue.message, problem: 'bad', dur: durationOf(node, seg) };
     if (issue?.code === 'unreachable') return { meta: issue.message, problem: 'muted', dur: durationOf(node, seg) };
     // A saved runtime-generation definition: no desktop generation, no supported delivery.
@@ -786,6 +808,7 @@ export function RoutinePanel(props) {
       if (offPreview) return { meta: 'Skipped in this preview' };
       if (run.planningStatus === 'pending' || run.planningStatus === 'idle') return { meta: 'Preparing preview…' };
       if (run.planningStatus === 'error' || run.stopReason === 'invalid') return { meta: 'Preview unavailable' };
+      if (run.runtimeBoundary && run.referencePaths?.has(node.id)) return { meta: 'Static reference · outside playback' };
       if (!previewed.has(node.id)) return { meta: run.truncated ? 'Beyond the previewed steps' : 'Not reached in this preview' };
       return { meta: 'No trajectory available' };
     }
@@ -879,11 +902,11 @@ export function RoutinePanel(props) {
         node.type === 'group' && node.title?.trim() && h('span', { className: 'rt-step-kind' }, node.mode === 'sequential' ? 'In sequence' : 'In parallel'),
         // A warning is a mark beside the name; its sentence is the tooltip and stays in the accessible name.
         info.problem === 'warn' && h('span', { className: 'rt-step-flag', 'aria-hidden': true }),
-        h('span', { className: 'rt-step-meta' + (info.problem ? ' ' + info.problem : '') },
+        h('span', { className: 'rt-step-meta' + (A.isRoutineMotion(node) && node.invocation?.commandId ? ' motion' : '') + (info.problem ? ' ' + info.problem : '') },
           isCollapsed ? plural(nestedCount, 'step') + ' inside' + (chosen ? ' · previewing ' + (kids.find((list) => routeIdOf(list.ref) === chosen.id)?.label || chosen.label) : '') : info.meta)),
       h('span', { className: 'rt-step-time', 'aria-hidden': true }, (spans.get(node.id) || []).map((step) => h('i', { key: step.occurrenceId || step.t0,
         className: step.kind + (step.timing === 'upperBound' ? ' upper' : ''), style: { left: pct(step.t0), width: pct(step.t1 - step.t0) } }))),
-      h('span', { className: 'rt-step-dur' + (info.dur === 'Untimed' ? ' unknown' : '') }, live ? h('span', { className: 'rt-step-live' }, live) : (info.dur || '')),
+      h('span', { className: 'rt-step-dur' + (info.dur === 'Untimed' || info.dur === 'Runtime' ? ' unknown' : '') }, live ? h('span', { className: 'rt-step-live' }, live) : (info.dur || '')),
       h('span', { className: 'rt-step-tools' }, !readOnly && h('button', { className: 'rt-tool rt-more', type: 'button', tabIndex: -1, 'aria-haspopup': 'menu', 'aria-expanded': menu?.id === node.id, title: 'Step actions (⇧F10)',
         'aria-label': 'Actions for ' + title, ...deletionInput((e) => { if (acq.preflight?.() === false) return; setAdd(null); setMenu({ id: node.id, anchor: e.currentTarget }); }) }, h(Glyph, { name: 'more', size: 15 }))));
   }
@@ -891,6 +914,7 @@ export function RoutinePanel(props) {
   /** The slot's action strip. Paths stay outside groups, so a slot inside a group offers no Path. */
   function inserter() {
     return h(InsertStrip, { key: adding.slot || 'first', steps: stepItems.filter((item) => item.group === 'steps' && item.kind !== 'command'), allowPath: !addInGroup,
+      motionSources: stepItems.filter(item => item.group === 'motion').map(item => item.kind),
       source: adding.source, onSource: setSource, focusLibrary, onPick: pick, onClose: closeAdd,
       added: adding.added, label: adding.label, dest: destination(adding.where), persistent: adding.persistent });
   }
@@ -932,6 +956,11 @@ export function RoutinePanel(props) {
     const kids = A.childLists(node);
     const open = kids.length > 0 && !collapsed.has(node.id);
     const row = stepRow(node, ctx, numbered);
+    if (node.type === 'generateAndFollow') return h('div', { key: node.id, className: 'rt-step-wrap' }, row,
+      (!node.fallback || open) && h('div', { className: 'rt-motion-failure', style: { '--depth': depth } },
+        'If generation fails', node.fallback
+          ? renderList([node.fallback], kids[0].ref, { ...ctx, depth: depth + 1, offPreview: true, readOnly: true })
+          : h('strong', null, 'End routine')));
     if (!open) return h('div', { key: node.id, className: 'rt-step-wrap' }, row);
     const body = [];
     if (node.type === 'repeat') {
