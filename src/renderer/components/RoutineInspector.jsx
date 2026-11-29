@@ -349,7 +349,8 @@ export function StepInspector(props) {
             Hint(invocationId ? 'Saved command “' + invocationId + '” is kept. Link robot code to change it.' : 'Commands come from linked robot code.'),
             h('button', { type: 'button', className: 'qbtn wide', disabled: !robotProject?.link || robotProject.status === 'loading', onClick: () => robotProject.link() },
               robotProject?.status === 'loading' ? 'Loading…' : 'Link robot code…')),
-      catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, 'This saved command is missing from the linked catalog.'),
+      // A catalog LabVIEW couldn't read hasn't lost the command; its reason names the fix.
+      catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, emptyCatalogFact(catalog, 'This saved command is missing from the linked catalog.')),
       selected && !selected.labviewConnector && h('div', { className: 'cmd-project-error', role: 'status' }, 'Refresh commands to load this command’s inputs before exporting.'),
       selected && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         parameters.length === 0 ? h('div', { className: 'cmd-empty-params' }, 'No parameters')

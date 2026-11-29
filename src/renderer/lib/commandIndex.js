@@ -224,7 +224,7 @@ export function commandChoiceRows(index, query, scope, usage) {
   }));
 }
 
-/** Why a linked catalog lists no commands: LabVIEW's reason when it couldn't be read, so pickers name the fix the project menu names. */
+/** Why commands are missing from a linked catalog: LabVIEW's reason when it couldn't be read, so pickers name the fix the project menu names. */
 export function emptyCatalogFact(catalog, fallback) {
   const inspection = catalog?.labviewDiscovery?.inspection;
   return inspection?.status === 'unavailable' && inspection.reason ? inspection.reason : fallback;
