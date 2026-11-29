@@ -79,8 +79,10 @@
 .rt-step-flag{flex:none;width:6px;height:6px;border-radius:50%;background:var(--warn)}
 /* Explanations are tooltips and screen-reader text; errors and a collapsed group's contents stay visible. */
 .rt-step-meta,.rt-close.quiet{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.rt-step-meta.bad,.rt-collapse.on~.rt-step-body .rt-step-meta{position:static;flex-basis:100%;width:auto;height:auto;clip-path:none;white-space:normal;color:var(--txt-3);font-size:11px;line-height:15px;overflow-wrap:anywhere}
+.rt-step-meta.motion,.rt-step-meta.bad,.rt-collapse.on~.rt-step-body .rt-step-meta{position:static;flex-basis:100%;width:auto;height:auto;clip-path:none;white-space:normal;color:var(--txt-3);font-size:11px;line-height:15px;overflow-wrap:anywhere}
 .rt-step-meta.bad{color:var(--bad-txt)}
+.rt-motion-failure{margin:0 0 6px calc(36px + var(--depth) * 12px);padding:3px 8px 3px 10px;border-left:1px solid var(--line-2);color:var(--txt-3);font-size:11px}
+.rt-motion-failure>strong{margin-left:6px;color:var(--txt-2);font-weight:500}
 .rt-step-time{position:relative;height:6px}
 .rt-step-time:not(:empty){background:linear-gradient(var(--line-2),var(--line-2)) center/100% 1px no-repeat}
 .rt-step-time i{--c:var(--txt-2);position:absolute;top:0;bottom:0;min-width:2px;border-radius:2px;background:var(--c)}
@@ -165,14 +167,14 @@
 .rt-slot{position:relative;display:flex;align-items:center;gap:6px;min-height:42px;padding:6px 6px 6px 14px;border:1px solid var(--line-2);border-radius:var(--r-l);background:var(--bg-2)}
 .rt-slot-caret{position:absolute;left:5px;top:8px;bottom:8px;width:2px;border-radius:1px;background:var(--txt)}
 .rt-slot-actions{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
-.rt-slot-sources{display:flex;gap:4px;padding-right:9px;border-right:1px solid var(--line-2)}
+.rt-slot-sources{display:flex;flex-wrap:wrap;gap:4px;min-width:0;padding-right:9px;border-right:1px solid var(--line-2)}
 .rt-slot-steps{display:flex;flex-wrap:wrap;gap:2px}
 .rt-slot-src,.rt-slot-step{display:inline-flex;align-items:center;gap:6px;height:28px;border-radius:var(--r);white-space:nowrap}
 .rt-slot-src{padding:0 10px 0 8px;border:1px solid var(--line-2);background:var(--bg-1);color:var(--txt-2);font-size:12px;font-weight:500}
 .rt-slot-src.on{border-color:var(--line-3);background:var(--bg-4);color:var(--txt)}
 .rt-slot-step{padding:0 8px 0 7px;color:var(--txt-2);font-size:12px;font-weight:500}
 .rt-slot-ic{display:flex;justify-content:center;width:16px;color:var(--txt-3)}
-.rt-slot-src[data-action=command] .rt-slot-ic{color:var(--cmd)}
+.rt-slot-src:is([data-action=command],[data-action=driveCommand]) .rt-slot-ic{color:var(--cmd)}
 .rt-slot-step.wait .rt-slot-ic{color:var(--warn)}
 .rt-slot-src.on[data-action=path] .rt-slot-ic{color:var(--txt)}
 .rt-slot kbd{display:none;box-sizing:border-box;width:16px;height:16px;border:1px solid var(--line-3);border-radius:3px;color:var(--txt-2);font:10px/14px var(--mono);text-align:center}

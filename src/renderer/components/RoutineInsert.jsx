@@ -24,7 +24,12 @@ const STEP_KEYS = {
   end: { letter: 'E', short: 'End routine' },
   exit: { letter: 'X', short: 'Exit repeat' },
 };
-const SOURCES = { path: { letter: 'P', label: 'Path', icon: 'route' }, command: { letter: 'C', label: 'Command', icon: 'bolt' } };
+const SOURCES = {
+  path: { letter: 'P', label: 'Path', icon: 'route' },
+  command: { letter: 'C', label: 'Command', icon: 'bolt' },
+  driveCommand: { letter: 'D', label: 'Drive with command', icon: 'handoff' },
+  generateAndFollow: { letter: 'F', label: 'Generate and follow', icon: 'route' },
+};
 let lastSource = 'path';
 /** The source an insertion opens on: the one used last, when it is allowed there. */
 export function initialSource(allowPath) { return allowPath ? lastSource : 'command'; }
@@ -35,15 +40,19 @@ export function initialSource(allowPath) { return allowPath ? lastSource : 'comm
  * Escape (and Tab with no library open) closes a slot that was opened, returning focus to where it opened. The first
  * step's slot is always shown: it never takes focus by itself and Escape only closes its library.
  */
-export function InsertStrip({ steps, allowPath, source, onSource, onPick, onClose, label, dest, persistent, added, focusLibrary }) {
+export function InsertStrip({ steps, allowPath, motionSources = [], source, onSource, onPick, onClose, label, dest, persistent, added, focusLibrary }) {
   const ref = useRef(null);
-  const actions = [...(allowPath ? ['path'] : []), 'command', ...steps.map((item) => item.key)];
+  const actions = [...(allowPath ? ['path'] : []), 'command', ...motionSources, ...steps.map((item) => item.key)];
   const [current, setCurrent] = useState(() => (source && actions.includes(source) ? source : actions[0]));
   const itemFor = (key) => steps.find((item) => item.key === key);
   const focus = (key) => { setCurrent(key); ref.current?.querySelector('[data-action="' + key + '"]')?.focus(); };
   useEffect(() => { if (!persistent) focus(current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const act = (key, keep) => {
-    if (SOURCES[key]) { lastSource = key; if (source === key) focusLibrary(); else onSource(key, { focus: true }); return; }
+    if (SOURCES[key]) {
+      if (key === 'path' || key === 'command') lastSource = key;
+      if (source === key) focusLibrary(); else onSource(key, { focus: true });
+      return;
+    }
     const item = itemFor(key);
     if (item) onPick(item, keep ? { keep: true } : undefined);
   };
@@ -75,11 +84,12 @@ export function InsertStrip({ steps, allowPath, source, onSource, onPick, onClos
   const button = (key) => {
     const kind = SOURCES[key], step = STEP_KEYS[key], item = itemFor(key);
     const name = kind ? kind.label : step?.name || item.label;
+    const actionLabel = key === 'path' || key === 'command' ? 'Choose a ' + name.toLowerCase() : 'Add ' + name.toLowerCase();
     return h('button', { key, type: 'button', 'data-action': key, tabIndex: current === key ? 0 : -1,
       className: kind ? 'rt-slot-src' + (source === key ? ' on' : '') : 'rt-slot-step ' + (item.tone || ''),
       'aria-pressed': kind ? source === key : undefined, 'aria-controls': kind && source === key ? 'rt-source' : undefined,
-      'aria-label': kind ? (source === key ? name + ' library' : 'Choose a ' + name.toLowerCase()) : 'Add ' + name.charAt(0).toLowerCase() + name.slice(1),
-      'aria-keyshortcuts': (kind || step).letter, title: (kind ? 'Choose a ' + name.toLowerCase() : 'Add ' + name.toLowerCase()) + ' (' + (kind || step).letter + ')',
+      'aria-label': kind && source === key ? name + ' library' : actionLabel,
+      'aria-keyshortcuts': (kind || step).letter, title: actionLabel + ' (' + (kind || step).letter + ')',
       onFocus: () => setCurrent(key), onClick: (event) => act(key, !kind && (event.ctrlKey || event.metaKey)) },
       // From the keyboard, each glyph gives way to its key letter in the same box, so nothing moves.
       h('span', { className: 'rt-slot-ic' }, h(Glyph, { name: kind ? kind.icon : item.icon, size: 14 })),
@@ -108,7 +118,7 @@ const closedFolders = new Set();
  * Enter picks the top match. Escape clears the search, then closes. Tab leaves for the strip (or, replacing, closes).
  */
 export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], pathFolders, pathTimes, uses, catalog, usage, current, note, emptyNote,
-  onPick, onClose, onBack, autoFocus, added, onCommandless }) {
+  onPick, onClose, onBack, autoFocus, added, onCommandless, commandlessLabel = 'Add a command to bind later' }) {
   const ref = useRef(null), search = useRef(null);
   const [query, setQuery] = useState('');
   const [closed, setClosed] = useState(() => new Set(closedFolders));
@@ -255,7 +265,7 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
       ? h('div', { className: 'rt-src-none' },
           h('p', null, catalog ? 'The linked robot code has no commands.' : 'Commands come from linked robot code.'),
           h('button', { type: 'button', ref: search, className: 'qbtn wide', onClick: () => onCommandless?.(),
-            onKeyDown: (event) => { if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) leave(event); } }, 'Add a command to bind later'))
+            onKeyDown: (event) => { if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) leave(event); } }, commandlessLabel))
       : h('div', { className: 'rt-src-list', role: 'group', 'aria-label': kind === 'path' ? 'Paths' : 'Commands' },
           rows.length ? rows.map(row) : h('p', { className: 'rt-src-empty', role: 'status' }, empty)),
     mode === 'insert' && !commandless && h('footer', { className: 'rt-src-keys', 'aria-hidden': true },

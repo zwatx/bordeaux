@@ -89,6 +89,7 @@ const catalog = { runtime: 'labview', authoritative: true, generatedSchemaVersio
 ipcMain.handle('branches:restore', () => ({ project: saved }));
 let activeCatalog = catalog;
 ipcMain.handle('branches:catalog', () => ({ catalog: activeCatalog, bookmarkId: 'fixture' }));
+ipcMain.handle('branches:connection', () => null);
 ipcMain.on('branches:published', (_event, project) => { published = structuredClone(project); });
 ipcMain.on('branches:confirm', (_event, message) => confirms.push(message));
 ipcMain.handle('branches:robot-call', (_event, name, args) => { robotCalls.push({ name, args }); throw Error('Unexpected robot operation: ' + name); });
@@ -240,7 +241,7 @@ app.whenReady().then(async () => {
           stripFits: strip.right <= document.querySelector('.rt-scroll').getBoundingClientRect().right, old: Boolean(document.querySelector('.rt-add-menu, .rt-add-search')) };
       });
       assert.deepEqual(slot, { slots: 1, after: true, inRail: true, routinesHidden: true, beside: true, kind: 'Add path', stripFits: true, old: false,
-        actions: ['path', 'command', 'wait', 'repeat', 'group:parallel', 'group:sequential', 'end'] }, 'A opens one slot after the step and the path library beside the flow');
+        actions: ['path', 'command', 'driveCommand', 'generateAndFollow', 'wait', 'repeat', 'group:parallel', 'group:sequential', 'end'] }, 'A opens one slot after the step and the path library beside the flow');
       assert.deepEqual(await evaluate(() => [...document.querySelectorAll('#rt-source .rt-src-group, #rt-source .rt-src-label')].map(el => el.textContent)), ['Collection1', 'Not in a folder'], 'Paths are grouped by the project folders');
       await snapshot('insert-' + width);
       assert.ok(await evaluate(() => {
@@ -505,10 +506,67 @@ app.whenReady().then(async () => {
       await wait(async () => (await source())[0].nodes.length === 1, 'offline Wait inserted');
       assert.equal((await source())[0].nodes[0].builtinId, 'bordeaux.wait');
       await snapshot('native-wait-no-catalog-' + width);
+      // Author both motion draft kinds using the production slot, inspect, save and reopen.
+      activeCatalog = { ...catalog, commands: [
+        { id: 'track', label: 'Track the nearest game piece with vision', member: 'Track.vi',
+          parameters: [{ name: 'Speed', role: 'argument', schema: { kind: 'number', valueType: 'DBL' }, defaultValue: 1 }] },
+        { id: 'intake', label: 'Deploy intake', member: 'Intake.vi', parameters: [] },
+        { id: 'generate', label: 'Build pickup approach', member: 'Generate.vi', parameters: [] },
+      ] };
+      saved.routines = [{ ...routine, nodes: [
+        { id: 'motion-start', type: 'path', ref: route.id },
+        { id: 'motion-group', type: 'group', mode: 'parallel', title: 'Track and deploy intake', nodes: [
+          { id: 'motion-intake', type: 'function', cat: 'command', title: 'Deploy intake', invocation: { commandId: 'intake', arguments: {} } },
+        ] },
+        { id: 'motion-return', type: 'path', ref: spare.id },
+      ] }];
+      await load('motion-start'); await planned();
+      await click('[data-id="motion-intake"] .rt-step-body'); await key('A'); await key('D');
+      await wait(() => evaluate(() => document.activeElement?.matches('#rt-source input')), 'drive command picker focused');
+      await win.webContents.insertText('track');
+      await key('Enter');
+      await wait(() => evaluate(() => document.activeElement?.matches('input[id^="motion-param-"]')), 'drive argument focused');
+      await evaluate(() => document.activeElement.select());
+      await win.webContents.insertText('1.5'); await key('Enter');
+      await wait(async () => (await source())[0].nodes[1].nodes[1]?.invocation?.arguments.Speed === 1.5, 'drive command bound and edited');
+      assert.match(await evaluate(() => document.querySelector('[data-id="motion-group"] .rt-step-meta').textContent), /leave the drivetrain free/);
+      await snapshot('drive-with-command-' + width);
+      await click('[data-id="motion-intake"] .rt-step-body');
+      await click('[aria-label="Leaves the drivetrain free"]');
+      await wait(async () => (await source())[0].nodes[1].nodes[0].driveUsage === 'none', 'mechanism declaration saved');
+      await click('[data-id="motion-group"] .rt-step-body'); await key('A'); await key('F');
+      await wait(() => evaluate(() => document.activeElement?.matches('#rt-source input')), 'generator picker focused');
+      await win.webContents.insertText('pickup'); await key('Enter');
+      await wait(() => evaluate(() => Boolean(document.querySelector('input[id^="motion-result-"]'))), 'generator inspector');
+      await click('input[id^="motion-result-"]'); await evaluate(() => document.activeElement.select());
+      await key('Backspace'); await key('Enter');
+      await wait(() => evaluate(() => document.querySelector('.routine-insp').textContent.includes('Enter the path result name.')), 'empty result shown as a draft problem');
+      await win.webContents.insertText('PickupPath'); await key('Enter');
+      await click('button[id^="motion-fallback-"]');
+      await click('[role="option"][data-value="' + spare.id + '"]');
+      await wait(async () => (await source())[0].nodes[2]?.fallback?.ref === spare.id, 'guarded fallback saved');
+      assert.equal((await source())[0].nodes[2].pathResult, 'PickupPath');
+      assert.equal(await evaluate(() => document.querySelector('[aria-label="Position tolerance"]')?.textContent
+        || document.querySelector('.routine-insp .numunit')?.textContent), units === 'imperial' ? 'ft' : 'm');
+      await snapshot('generate-and-follow-' + width);
+      await click('[data-id="motion-return"] .rt-step-body');
+      await click('[aria-label="Require a start-pose check"]');
+      await wait(async () => (await source())[0].nodes[3].startPoseCheck?.distanceM === .1, 'fixed path pose check saved');
+      await click('button[aria-pressed]', 'Field preview');
+      await wait(() => evaluate(() => Boolean(document.querySelector('[data-role="rpath"][data-idx="motion-return"]'))), 'separate reference geometry');
+      assert.equal(await evaluate(() => Boolean(document.querySelector('[data-role="rpath"][data-idx="motion-start"]'))), false);
+      assert.match(await evaluate(() => document.querySelector('.routine-workspace-transport').textContent), /Preview ends at Track and deploy intake/);
+      await snapshot('motion-reference-' + width);
+      const savedBeforeMotion = saves, motionSource = await source();
+      await click('.project-chip'); await click('[role="menuitem"][data-action="save"]');
+      await wait(() => saves > savedBeforeMotion, 'motion draft saved');
+      assert.equal(saved.schemaVersion, '1.4');
+      await load('motion-start');
+      assert.deepEqual(await source(), motionSource, 'motion draft reopened exactly');
       activeCatalog = catalog;
       saved.routines = structuredClone(baseline);
       assert.equal(await evaluate(() => Boolean(document.querySelector('.push-button,.push-all'))), false, 'Routine has no robot Push');
-      scenarios.push({ width, height, units, passed: true, layout, checks: ['nested repeat and convergence', 'long labels', 'inspector open/closed', 'native arrow/Space', 'preview source isolation', 'slot and left-rail library', 'native insert/Escape/focus', 'Shift+A insert before', 'path folders and one-click insert', 'Change path from the library', 'command library search one-pick', 'strip letters', 'lane header route focus', 'preview radio keyboard', 'footer rules', 'step drag card, gap, Escape and one Undo', 'exact Undo', 'field view', 'local Save/reopen', 'no Push'] });
+      scenarios.push({ width, height, units, passed: true, layout, checks: ['nested repeat and convergence', 'long labels', 'inspector open/closed', 'native arrow/Space', 'preview source isolation', 'slot and left-rail library', 'native insert/Escape/focus', 'Shift+A insert before', 'path folders and one-click insert', 'Change path from the library', 'command library search one-pick', 'strip letters', 'lane header route focus', 'preview radio keyboard', 'footer rules', 'step drag card, gap, Escape and one Undo', 'exact Undo', 'field view', 'local Save/reopen', 'motion draft binding, fallback, pose guard and save/reopen', 'no Push'] });
     }
     assert.deepEqual(errors, []); assert.deepEqual(confirms, []); assert.deepEqual(robotCalls, []);
     await fs.writeFile(path.join(output, 'result.json'), JSON.stringify({ passed: true, scenarios, errors, confirms, robotCalls }, null, 2));

@@ -85,7 +85,8 @@ import path from "node:path";
 // Touch and gesture input on the field (finger reach and slop, two-finger pinch, pinch-rate Ctrl+wheel, the field
 // scrolling preference, long-press drags and the touch input marker) measures 1,015,843 B (2026-11-27); 994 KiB keeps
 // about 2 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 994 * 1024;
+// Routine drive handoff, generated path and start-pose authoring add about 10 KB of measured application JS.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1004 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
@@ -127,7 +128,8 @@ const WORKER_JAVASCRIPT_BUDGET_BYTES = 254 * 1024;
 // Robot tabs replacing the robot cards, the rail's robot name and connection, the power estimate on command uses with
 // the Robot page's list of uses, and the Max toggle on limits measure 198,328 B against 192,719 B before them
 // (2026-11-26); 196 KiB keeps about 2.3 KiB of headroom.
-const CSS_BUDGET_BYTES = 196 * 1024;
+// Routine motion rows and wrapping the extra insertion actions add about 0.3 KB.
+const CSS_BUDGET_BYTES = 197 * 1024;
 const rendererDirectory = path.resolve("dist-renderer");
 const renderer = path.join(rendererDirectory, "index.html");
 

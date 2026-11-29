@@ -13,6 +13,7 @@ const EXTRA_GLYPHS = {
   // Two lanes that start together, and one lane of steps in order.
   parallel: 'M4 6h3 M4 12h3 M4 18h3 M7 3v18 M11 6h9 M11 18h9 M17 3l3 3-3 3 M17 15l3 3-3 3',
   sequential: 'M5 5h8 M5 12h8 M5 19h8 M18 4v15 M15 16l3 3 3-3',
+  handoff: 'M4 8h16 M16 4l4 4-4 4 M20 16H4 M8 12l-4 4 4 4',
 };
 export function Glyph({ name, size = 15 }) {
   if (!EXTRA_GLYPHS[name]) return h(UI.Icon, { name, size });

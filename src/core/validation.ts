@@ -10,6 +10,7 @@ import { COMMAND_CURRENT_MAX_A, COMMAND_INPUT_KEY_MAX, COMMAND_POWER_ROBOTS_MAX,
 import { FOLLOWABLE_LIMITS } from "./robotLimits";
 import { CAMERA_LIMIT, CAMERA_NAME_MAX, CAMERA_RANGES } from "./robotCameras";
 import { ROBOT_LIMIT, ROBOT_NAME_MAX } from "./project/robots";
+import { ROUTINE_MOTION_TIMEOUT } from "./routineMotion";
 
 type RecordValue = Record<string, unknown>;
 
@@ -357,6 +358,13 @@ function validateRoutineEnds(issues: ValidationIssue[], node: RecordValue, base:
   if (ends.onTimeout !== undefined && (!command || ends.timeoutS === undefined || (typeof ends.onTimeout !== "string" || !["continue", "endRoutine"].includes(ends.onTimeout)))) issues.push(issue(`${base}.ends.onTimeout`, "Timeout policy requires a command timeout and must be Continue or End routine"));
 }
 
+function validateStartPoseCheck(issues: ValidationIssue[], value: unknown, path: string): void {
+  if (!isRecord(value) || !finite(value.distanceM) || value.distanceM <= 0
+    || !finite(value.headingRad) || value.headingRad <= 0 || value.headingRad > Math.PI) {
+    issues.push(issue(path, "A start-pose check needs a positive distance tolerance and a heading tolerance up to 180 degrees"));
+  }
+}
+
 function validateRoutineNodes(
   issues: ValidationIssue[],
   value: unknown,
@@ -394,6 +402,30 @@ function validateRoutineNodes(
       issues.push(issue(`${base}.outputBranch`, "Only a command can branch on an output"));
     }
     validateRoutineEnds(issues, node, base);
+    if (node.type === "driveCommand" || node.type === "generateAndFollow") {
+      if (node.title !== undefined && typeof node.title !== "string") issues.push(issue(`${base}.title`, "Command label must be text"));
+      const invocation = node.invocation;
+      if (invocation !== undefined) {
+        if (!isRecord(invocation) || typeof invocation.commandId !== "string" || !invocation.commandId.trim()
+          || !isRecord(invocation.arguments) || Object.keys(invocation).some(key => key !== "commandId" && key !== "arguments")) {
+          issues.push(issue(`${base}.invocation`, "Runtime motion needs a command ID and arguments for one invocation"));
+        } else validateCommandArgumentValue(issues, invocation.arguments, `${base}.invocation.arguments`);
+      }
+      if (!finite(node.timeoutS) || node.timeoutS < ROUTINE_MOTION_TIMEOUT.min || node.timeoutS > ROUTINE_MOTION_TIMEOUT.max) {
+        issues.push(issue(`${base}.timeoutS`, "Runtime motion time limit must be from 0.02 to 15 seconds"));
+      }
+      if (node.type === "generateAndFollow") {
+        if (typeof node.pathResult !== "string" || node.pathResult.length > 256 || node.pathResult.includes("\0")) {
+          issues.push(issue(`${base}.pathResult`, "The path result name must be text of at most 256 characters"));
+        }
+        if (node.fallback !== undefined) {
+          if (!isRecord(node.fallback) || node.fallback.type !== "path" || node.fallback.startPoseCheck === undefined) {
+            issues.push(issue(`${base}.fallback`, "A generation fallback must be a path with a start-pose check"));
+          } else validateRoutineNodes(issues, [node.fallback], `${base}.fallback`, pathIds, nodeIds, state, depth + 1);
+        }
+      }
+      continue;
+    }
     if (node.type === "repeat") {
       if (node.times === undefined) {
         if (!isRecord(node.until) || node.until.source !== 'output') issues.push(issue(`${base}.until`, "Dynamic repeats require a command output stop rule"));
@@ -420,6 +452,7 @@ function validateRoutineNodes(
 
     if (node.type === "path") {
       if (typeof node.ref !== "string" || !pathIds.has(node.ref)) issues.push(issue(`${base}.ref`, "Routine path reference must match a path ID"));
+      if (node.startPoseCheck !== undefined) validateStartPoseCheck(issues, node.startPoseCheck, `${base}.startPoseCheck`);
       continue;
     }
     if (node.type === "decision") {
@@ -452,6 +485,9 @@ function validateRoutineNodes(
       return;
     }
     if (!["command", "terminate", "sequence", "generate", "velocity"].includes(String(node.cat))) issues.push(issue(`${base}.cat`, "Routine function category is invalid"));
+    if (node.driveUsage !== undefined && (node.cat !== "command" || node.driveUsage !== "none")) {
+      issues.push(issue(`${base}.driveUsage`, "Only a command can declare that it leaves the drivetrain free"));
+    }
     if (isRecord(node.invocation)) validateCommandPower(issues, node.invocation.power, `${base}.invocation.power`);
     if (node.cat === "command" && isRecord(node.invocation) && node.invocation.loop !== undefined) {
       validateCommandLoop(issues, node.invocation.loop, `${base}.invocation.loop`, "routine");
@@ -655,7 +691,7 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
   const issues: ValidationIssue[] = [];
   if (!isRecord(project)) return { ok: false, issues: [issue("$", "Project must be a JSON object")] };
 
-  if (!["1.0", "1.1", "1.2", "1.3"].includes(String(project.schemaVersion))) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2 or 1.3"));
+  if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === project.schemaVersion)) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2, 1.3 or 1.4"));
   if (!isRecord(project.field)) issues.push(issue("$.field", "Field reference is required"));
   else {
     if (project.field.id !== ACTIVE_FIELD_REFERENCE.id) issues.push(issue("$.field.id", "Field ID is not supported"));

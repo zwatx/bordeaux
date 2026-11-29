@@ -78,7 +78,7 @@ function validatedProject(value: unknown, migrated: boolean): DecodedProjectFile
   const routinePromoted = isRecord(prepared) ? promoteRoutineProjectSchema(prepared) : prepared;
   // A robot list needs 1.3, so builds without robot lists refuse the file instead of saving it without them.
   const hasRobotList = isRecord(routinePromoted) && routinePromoted.robots !== undefined;
-  const promoted = hasRobotList && isRecord(routinePromoted) && routinePromoted.schemaVersion !== "1.3"
+  const promoted = hasRobotList && isRecord(routinePromoted) && routinePromoted.schemaVersion !== "1.3" && routinePromoted.schemaVersion !== "1.4"
     ? { ...routinePromoted, schemaVersion: "1.3" } : routinePromoted;
   const project = normalizeProject(promoted);
   const validation = validateProjectSource(project);
@@ -95,10 +95,10 @@ export function decodeProjectValue(value: unknown): DecodedProjectFile {
   assertSupportedFieldReference(value.field);
 
   if (value.schemaVersion !== undefined) {
-    if (value.schemaVersion !== "1.0" && value.schemaVersion !== "1.1" && value.schemaVersion !== "1.2" && value.schemaVersion !== "1.3") {
+    if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === value.schemaVersion)) {
       throw new Error(
         `Unsupported Bordeaux project schema version ${JSON.stringify(value.schemaVersion)}. ` +
-        `This version of Bordeaux supports 1.0, 1.1, 1.2 and 1.3.`,
+        `This version of Bordeaux supports 1.0, 1.1, 1.2, 1.3 and 1.4.`,
       );
     }
     return validatedProject(value, needsV1Migration(value));

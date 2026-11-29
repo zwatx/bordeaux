@@ -8,6 +8,7 @@ import { CommandParameterEditor, DeleteAction, InspectorShell, commandArguments,
 import { UI } from "./ui";
 import { CommandPowerEditor } from "./CommandPower";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
+import { DEFAULT_START_POSE_CHECK, ROUTINE_MOTION_TIMEOUT } from "../../core/routineMotion";
 import { continuityText, describeStop, stepTitle } from "./RoutinePanel";
 import { Glyph } from "./routineGlyphs";
 import { routinePathChoices, routinePathUses } from "../lib/routinePathChoices";
@@ -36,6 +37,67 @@ function outputValueDefault(schema) {
   if (schema.kind === 'boolean') return true;
   if (schema.kind === 'enum') return schema.enumValues[0];
   return schema.kind.endsWith('String') ? '0' : 0;
+}
+
+function StartPoseFields({ check, onChange }) {
+  return h(React.Fragment, null,
+    h(UI.Num, { label: 'Position tolerance', unit: 'm', value: check.distanceM, min: Math.min(check.distanceM, 0.001),
+      onChange: (distanceM) => onChange({ ...check, distanceM }) }),
+    h(UI.Num, { label: 'Heading tolerance', unit: '°', value: check.headingRad * 180 / Math.PI, min: Math.min(check.headingRad * 180 / Math.PI, 0.1), max: 180, step: 1,
+      onChange: (degrees) => onChange({ ...check, headingRad: degrees * Math.PI / 180 }) }),
+    Hint('End the routine if the measured pose is outside either tolerance.'));
+}
+
+function MotionInspector({ node, paths, robotProject, catalog, usage, set }) {
+  const driving = node.type === 'driveCommand';
+  const commands = catalog?.commands || [];
+  const commandId = node.invocation?.commandId || '';
+  const command = commands.find(item => item.id === commandId);
+  const parameters = command?.parameters?.filter(parameter => parameter.role === 'argument') || [];
+  const id = safeControlId(node.id);
+  const chooseCommand = (value) => {
+    const next = commands.find(item => item.id === value);
+    if (next && next.id !== commandId) {
+      set({ title: next.label, invocation: { commandId: next.id, arguments: commandArguments(next) } });
+    }
+  };
+  return h(React.Fragment, null,
+    catalog
+      ? h(ChoiceBrowser, { id: 'motion-command', resetKey: node.id, label: 'Command', value: commandId,
+          items: commandChoiceItems(commands), placeholder: 'Search commands', emptyText: emptyCatalogFact(catalog, 'No commands found in this project'), icon: 'bolt',
+          search: (query, scope) => commandChoiceRows(commandIndex(commands), query, scope, usage),
+          openScope: openSubsystem(commandIndex(commands), commandId), scopeName: (key) => commandIndex(commands).bySubsystem.get(key)?.name || key,
+          onChoose: chooseCommand })
+      : h('button', { type: 'button', className: 'qbtn wide', disabled: !robotProject?.link || robotProject.status === 'loading', onClick: () => robotProject.link() },
+          robotProject?.status === 'loading' ? 'Loading…' : 'Link robot code…'),
+    !command && commandId && Hint('Saved command: ' + (node.title || commandId)),
+    parameters.length > 0 && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
+      parameters.map(parameter => h(CommandParameterEditor, { key: commandId + ':' + parameter.name,
+        id: 'motion-param-' + id + '-' + safeControlId(parameter.name), label: parameter.label || parameter.name,
+        schema: parameter.schema, parameter, value: node.invocation.arguments[parameter.name],
+        onChange: (value) => set({ invocation: { commandId, arguments: { ...node.invocation.arguments, [parameter.name]: value } } }) }))),
+    driving
+      ? Section('Drive control',
+          Hint('This command controls translation and rotation. On completion, the routine waits for drive control to be released.'),
+          h(CommandParameterEditor, { id: 'motion-limit-' + id, label: 'Time limit in seconds', value: node.timeoutS,
+            schema: { kind: 'number' }, parameter: ROUTINE_MOTION_TIMEOUT, onChange: (timeoutS) => set({ timeoutS }) }),
+          Hint('Reaching the limit or losing drive control ends the routine.'))
+      : h(React.Fragment, null,
+          Section('Path result',
+            Hint('Generate, validate, then follow the path returned by this invocation.'),
+            h('label', { className: 'fieldlabel', htmlFor: 'motion-result-' + id }, 'Result name'),
+            h(DraftText, { id: 'motion-result-' + id, className: 'textinput', value: node.pathResult, owner: node.id, maxLength: 256, spellCheck: false,
+              onCommit: (value) => set({ pathResult: value.trim() }) }),
+            h(CommandParameterEditor, { id: 'motion-limit-' + id, label: 'Generation limit in seconds', value: node.timeoutS,
+              schema: { kind: 'number' }, parameter: ROUTINE_MOTION_TIMEOUT, onChange: (timeoutS) => set({ timeoutS }) })),
+          Section('If generation fails',
+            h(Dropdown, { id: 'motion-fallback-' + id, label: 'Recovery', value: node.fallback?.ref || '',
+              items: [{ value: '', label: 'End routine' }, ...paths.map(path => ({ value: path.id, label: path.name }))],
+              onChange: (ref) => set({ fallback: ref ? { ...(node.fallback || A.newNode('path', null, ref)), ref,
+                startPoseCheck: node.fallback?.startPoseCheck || DEFAULT_START_POSE_CHECK } : undefined }) }),
+            node.fallback && h(StartPoseFields, { check: node.fallback.startPoseCheck,
+              onChange: (startPoseCheck) => set({ fallback: { ...node.fallback, startPoseCheck } }) }))),
+    Hint('Robot runtime support is required before export.'));
 }
 
 /** Ends section of a command or wait. A result-consuming command must finish, so it only offers a limit that ends the routine. */
@@ -197,6 +259,8 @@ export function StepInspector(props) {
   const issues = (props.issues || []).filter((issue) => issue.nodeId === node.id && !OWNED.includes(issue.code));
   const set = (patch) => acq.set(node.id, patch);
   const seg = (run?.segs || []).find((s) => s.nodeId === node.id);
+  const reference = run?.referencePaths?.get(node.id);
+  const location = A.locate(routine, node.id);
   // Each branch names its removal with remove(label); the shell shows it in the footer. A path step is removed from the
   // routine (the path stays in the library); every other step is deleted.
   let removal = null;
@@ -205,9 +269,11 @@ export function StepInspector(props) {
   // The local-only boundary and preview assumptions are stated once, in the workspace header, not per step.
   let title = 'Step', body = null, tag = null;
   // Steps inside a generated trajectory's fallback are retained as authored and cannot be edited or removed here.
-  if (A.locate(routine, node.id)?.readOnly) {
+  if (location?.readOnly) {
+    const fallback = location.parent?.type === 'generateAndFollow';
     return h(InspectorShell, { className: 'routine-insp', attrs: { 'data-step-id': node.id }, title: stepTitle(node, paths, catalog), kind: 'Read-only',
-      closeLabel: 'Close step inspector', closeTitle: 'Close', onClose: () => acq.select(null), bodyKey: node.id }, Hint('Saved fallback. Read-only here.'));
+      closeLabel: 'Close step inspector', closeTitle: 'Close', onClose: () => acq.select(null), bodyKey: node.id },
+      fallback ? h('button', { type: 'button', className: 'qbtn wide', onClick: () => acq.select(location.parent.id) }, 'Edit generation fallback') : Hint('Saved fallback. Read-only here.'));
   }
 
   if (node.type === 'path') {
@@ -230,6 +296,11 @@ export function StepInspector(props) {
         h('div', { className: 'rt-stat-i' }, h('span', { className: 'rt-stat-v' }, fmt(seg.t1 - seg.t0)), h('span', { className: 'rt-stat-k' }, 'Duration')),
         h('div', { className: 'rt-stat-i' }, h('span', { className: 'rt-stat-v' }, UnitPrefs.format(seg.deriv.sample.length, 'm', 2)), h('span', { className: 'rt-stat-k' }, 'Distance')),
         h('div', { className: 'rt-stat-i' }, h('span', { className: 'rt-stat-v' }, '#' + seg.idxLabel), h('span', { className: 'rt-stat-k' }, 'Run order'))),
+      reference && Hint('Static path reference. Playback ends before this step.'),
+      (node.startPoseCheck || issues.some(issue => issue.code === 'start-pose-check')) && Section('Start pose',
+        h(Toggle, { label: 'Require a start-pose check', on: Boolean(node.startPoseCheck),
+          onChange: (enabled) => set({ startPoseCheck: enabled ? DEFAULT_START_POSE_CHECK : undefined }) }),
+        node.startPoseCheck && h(StartPoseFields, { check: node.startPoseCheck, onChange: (startPoseCheck) => set({ startPoseCheck }) })),
       paths.some((path) => path.id === node.ref) && h('button', { className: 'rt-openbtn', type: 'button', onClick: () => acq.openInEditor(node.ref) }, h(Icon, { name: 'route', size: 14 }), 'Open in path editor'),
       remove('Remove from routine'));
 
@@ -315,6 +386,9 @@ export function StepInspector(props) {
       Hint('Saved fallback: ' + (node.fallback && node.fallback.type === 'branch' ? 'static steps, kept as saved and not checked (read-only)' : 'safe stop')),
       remove('Remove generated trajectory'));
 
+  } else if (node.type === 'driveCommand' || node.type === 'generateAndFollow') {
+    title = deployment.label;
+    body = h(React.Fragment, null, h(MotionInspector, { node, paths, robotProject, catalog, usage, set }), remove('Delete step'));
   } else if (node.type === 'function' && node.cat === 'command') {
     title = 'Command';
     const commands = catalog ? catalog.commands || [] : [];
@@ -365,6 +439,12 @@ export function StepInspector(props) {
             }))),
       node.invocation?.commandId && h(CommandPowerEditor, { key: node.id, place: 'step', power: props.power,
         invocation: node.invocation, onInvocation: (invocation) => set({ invocation }) }),
+      selected && (node.driveUsage === 'none' || location?.groupIds?.some(id => {
+        const group = A.locate(routine, id)?.node;
+        return group?.mode === 'parallel' && A.groupHasDrive(group);
+      })) && Section('Drive control',
+        h(Toggle, { label: 'Leaves the drivetrain free', on: node.driveUsage === 'none',
+          onChange: (enabled) => set({ driveUsage: enabled ? 'none' : undefined }) })),
       selected && h(LoopSection, { node, command: selected, set }),
       h(EndsSection, { node, routine, catalog, set }),
       (selected || node.outputBranch) && h(CommandBranches, { node, command: selected, acq, ...(branchBlocked ? { blocked: branchBlocked } : {}) }),
@@ -436,9 +516,10 @@ export function RoutineTransport(props) {
   const jumps = (run.issues || []).filter((issue) => issue.code === 'reference-discontinuity').length;
   const totalLabel = duration.maxS !== null && duration.usesLimits ? '≤ ' + fmt(run.total) : fmt(run.total);
   const summary = [
+    run.runtimeBoundary && 'Preview ends at ' + run.runtimeBoundary,
     duration.usesLimits && 'Using time limits',
     // Untimed steps add no preview time; that is not a claim that they take none.
-    duration.unknownCount > 0 && plural(duration.unknownCount, 'untimed step') + ' not counted',
+    !run.runtimeBoundary && duration.unknownCount > 0 && plural(duration.unknownCount, 'untimed step') + ' not counted',
     jumps > 0 && plural(jumps, 'pose jump'),
     run.truncated && 'Preview stops at 2,000 steps',
     !timedPlayable && occurrences.length > 0 && !run.blocked && 'Untimed preview',

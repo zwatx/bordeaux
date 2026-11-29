@@ -696,12 +696,39 @@ export interface RoutineFunctionNode {
   /** Completed-command output routes; local preview does not invoke commands. */
   outputBranch?: RoutineCommandOutputBranch;
   ends?: RoutineCommandEnds;
+  /** Author declaration for a mechanism command sharing a parallel group with a drive command. */
+  driveUsage?: "none";
 }
 
 export interface RoutinePathNode {
   id: string;
   type: "path";
   ref: string;
+  startPoseCheck?: RoutineStartPoseCheck;
+}
+
+export interface RoutineStartPoseCheck {
+  distanceM: number;
+  headingRad: number;
+}
+
+export interface RoutineMotionInvocation {
+  id: string;
+  title?: string;
+  invocation?: Pick<CommandInvocation, "commandId" | "arguments">;
+  timeoutS: number;
+}
+
+export interface RoutineDriveCommandNode extends RoutineMotionInvocation {
+  type: "driveCommand";
+}
+
+export interface RoutineGenerateAndFollowNode extends RoutineMotionInvocation {
+  type: "generateAndFollow";
+  /** Robot-side result key for the trajectory returned by this invocation. */
+  pathResult: string;
+  /** Omission ends the routine on generation or validation failure. */
+  fallback?: RoutinePathNode & { startPoseCheck: RoutineStartPoseCheck };
 }
 
 export interface RoutineDecisionNode {
@@ -739,7 +766,7 @@ export interface RoutineGeneratedTrajectoryNode {
     | { type: "branch"; nodes: RoutineFallbackNode[] };
 }
 
-export type RoutineNode = RoutineFunctionNode | RoutinePathNode | RoutineDecisionNode | RoutineBuiltInNode | RoutineGeneratedTrajectoryNode | RoutineRepeatNode | RoutineEndNode | RoutineGroupNode;
+export type RoutineNode = RoutineFunctionNode | RoutinePathNode | RoutineDecisionNode | RoutineBuiltInNode | RoutineGeneratedTrajectoryNode | RoutineRepeatNode | RoutineEndNode | RoutineGroupNode | RoutineDriveCommandNode | RoutineGenerateAndFollowNode;
 
 export interface AutonomousRoutine {
   /** Stable project-local identity. */
