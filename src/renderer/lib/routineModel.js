@@ -4,7 +4,7 @@ import { robotParameterValueError, robotSchemaValueError } from "../../core/robo
 import { PM } from "./pathMath";
 import { createRoutineNodeId } from "../../core/project/ids";
 import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
-import { groupHasDrive, isRoutineMotion, parallelDriveConflict, pathsAfterRuntimeMotion } from "../../core/routineMotion";
+import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict, PARALLEL_DRIVE_ERRORS, pathsAfterRuntimeMotion } from "../../core/routineMotion";
 
 // Autonomous Routine — autonomous routine model + run engine (no React).
 // A routine is an ordered list of STEPS. Three step kinds: Path, Decision, Function.
@@ -832,7 +832,14 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         if (node.type === 'group') {
           const blocked = node.nodes.map(child => routineGroupChildError(child)).find(Boolean);
           if (blocked) return fail(blocked);
-          if (parallelDriveConflict(node) === 'owners') return fail('Only one step can control the drivetrain at a time.');
+          if (parallelDriveConflict(node) === 'owners') {
+            // Older drafts can already contain this conflict. Keep edits available so the group can be repaired.
+            const previous = locate(routine, node.id)?.node;
+            if (previous?.type !== 'group' || previous.mode !== 'parallel'
+              || groupDriveUsage(node).drives > groupDriveUsage(previous).drives) {
+              return fail(PARALLEL_DRIVE_ERRORS.owners);
+            }
+          }
         }
         for (const list of childLists(node)) pending.push({ nodes: list.nodes, depth: frame.depth + 1 });
       }
@@ -951,8 +958,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       if (node.type === 'group') {
         if (!node.nodes?.length) add(node, 'group-empty', 'Add steps to this group.');
         const conflict = parallelDriveConflict(node);
-        if (conflict === 'owners') add(node, 'parallel-drive', 'Only one step can control the drivetrain at a time.');
-        if (conflict === 'undeclared') add(node, 'parallel-drive', 'Declare that the other commands leave the drivetrain free, or move them out of this parallel group.');
+        if (conflict) add(node, 'parallel-drive', PARALLEL_DRIVE_ERRORS[conflict]);
         for (const child of node.nodes || []) {
           const error = routineGroupChildError(child);
           if (error) add(child, 'group-child', error);

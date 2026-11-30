@@ -8,27 +8,36 @@ export function isRoutineMotion(node: { type?: unknown }): node is RoutineDriveC
   return node.type === "driveCommand" || node.type === "generateAndFollow";
 }
 
-const DRIVE = 1;
-const UNDECLARED = 2;
+export const PARALLEL_DRIVE_ERRORS = {
+  owners: "A parallel group may contain at most one drive command, including inside sequential groups.",
+  undeclared: "Other commands in a parallel group with a drive command must explicitly declare that they do not use the drivetrain.",
+} as const;
 
-function driveUse(node: RoutineNode, depth = 0): number {
-  if (node.type === "driveCommand") return DRIVE;
-  if (node.type === "function" && node.cat === "command") return node.driveUsage === "none" ? 0 : UNDECLARED;
-  if (node.type !== "group" || !Array.isArray(node.nodes) || depth >= 64) return 0;
-  return node.nodes.reduce((use, child) => use | driveUse(child, depth + 1), 0);
+export function groupDriveUsage(group: RoutineGroupNode) {
+  let drives = 0;
+  let undeclared = false;
+  function visit(node: RoutineNode, depth: number) {
+    if (!node) return;
+    if (node.type === "driveCommand") drives++;
+    else if (node.type === "function" && node.cat === "command") undeclared ||= node.driveUsage !== "none";
+    else if (node.type === "group" && Array.isArray(node.nodes) && depth < 64) {
+      for (const child of node.nodes) visit(child, depth + 1);
+    }
+  }
+  visit(group, 0);
+  return { drives, undeclared };
 }
 
 export function groupHasDrive(group: RoutineGroupNode): boolean {
-  return Boolean(driveUse(group) & DRIVE);
+  return groupDriveUsage(group).drives > 0;
 }
 
-/** A group in sequence can contain several drive commands; parallel siblings cannot share drive authority. */
-export function parallelDriveConflict(group: RoutineGroupNode): "owners" | "undeclared" | null {
-  if (group.mode !== "parallel" || !Array.isArray(group.nodes)) return null;
-  const uses = group.nodes.map(child => driveUse(child));
-  const owners = uses.filter(use => use & DRIVE);
-  if (owners.length > 1) return "owners";
-  return owners.length === 1 && uses.some(use => !(use & DRIVE) && (use & UNDECLARED)) ? "undeclared" : null;
+/** A parallel group counts every drive command in its subtree, including in nested sequences. */
+export function parallelDriveConflict(group: RoutineGroupNode): keyof typeof PARALLEL_DRIVE_ERRORS | null {
+  if (group.mode !== "parallel") return null;
+  const { drives, undeclared } = groupDriveUsage(group);
+  if (drives > 1) return "owners";
+  return drives === 1 && undeclared ? "undeclared" : null;
 }
 
 /** Find fixed paths that can be reached with an unknown pose, including through a branch or the next repeat pass. */

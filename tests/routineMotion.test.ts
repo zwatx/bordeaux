@@ -5,7 +5,7 @@ import { buildRobotTrajectory } from "../src/core/export/robotTrajectory";
 import { decodeProjectFile, encodeProjectFile } from "../src/core/project/fileFormat";
 import { projectDocuments } from "../src/core/project/folderLayout";
 import { DEFAULT_START_POSE_CHECK, parallelDriveConflict, pathsAfterRuntimeMotion } from "../src/core/routineMotion";
-import type { AutonomousRoutine, RoutineNode } from "../src/core/types";
+import type { AutonomousRoutine, RoutineGroupNode, RoutineNode } from "../src/core/types";
 // @ts-expect-error Renderer model is JavaScript.
 import { AUTO } from "../src/renderer/lib/routineModel";
 // @ts-expect-error Renderer component is JavaScript.
@@ -39,15 +39,15 @@ describe("runtime motion authoring", () => {
     expect(referencingRoutines(reopened.routines, ref)).toEqual([reopened.routines[0]]);
   });
 
-  it("refuses unsupported routine instructions in both robot exporters while preserving path export", () => {
+  it("requires capabilities for BDR motion, refuses it in the legacy exporter, and still exports a path", () => {
     const { project, binary, bindings } = routineRuntimeFixture();
     const ref = project.paths[0].id;
     project.routines = [routine([drive])];
-    expect(() => buildRoutineRuntime(project, "routine", bindings)).toThrow(/Save it as a draft/);
+    expect(() => buildRoutineRuntime(project, "routine", bindings)).toThrow(/Place Bordeaux Routine Capabilities\.json beside the linked LabVIEW project/);
     expect(() => buildRobotTrajectory(project, binary.catalog)).toThrow(/Save it as a draft/);
     expect(() => buildRobotBinary(project, { kind: "path", id: ref }, binary)).not.toThrow();
     project.routines[0].nodes = [{ id: "path", type: "path", ref, startPoseCheck: DEFAULT_START_POSE_CHECK }];
-    expect(() => buildRoutineRuntime(project, "routine", bindings)).toThrow(/start-pose check/);
+    expect(() => buildRoutineRuntime(project, "routine", bindings)).toThrow(/Place Bordeaux Routine Capabilities\.json beside the linked LabVIEW project/);
     expect(() => buildRobotTrajectory(project, binary.catalog)).toThrow(/start-pose check/);
   });
 
@@ -69,16 +69,37 @@ describe("runtime motion authoring", () => {
     expect([...pathsAfterRuntimeMotion(source)]).toEqual(["entry", "return"]);
   });
 
-  it("detects drive ownership across nested parallel siblings", () => {
-    const intake = { id: "intake", type: "function", cat: "command" } as const;
-    const group = { id: "parallel", type: "group", mode: "parallel", nodes: [drive, intake] } as const;
-    expect(parallelDriveConflict({ ...group, nodes: [...group.nodes] })).toBe("undeclared");
-    const declared = { ...group, nodes: [drive, { ...intake, driveUsage: "none" as const }] };
+  it("checks every command inside the same sequential branch of a parallel group", () => {
+    const { invocation } = routineRuntimeFixture();
+    const driving = { ...drive, invocation: invocation() };
+    const intake = { id: "intake", type: "function", cat: "command", invocation: invocation() } as const;
+    const sequence: RoutineGroupNode = { id: "sequence", type: "group", mode: "sequential", nodes: [driving, intake] };
+    const group: RoutineGroupNode = { id: "parallel", type: "group", mode: "parallel", nodes: [sequence] };
+    expect(parallelDriveConflict(group)).toBe("undeclared");
+    expect(AUTO.analyze(routine([group])).filter(({ code }: { code: string }) => code === "parallel-drive"))
+      .toEqual([expect.objectContaining({ nodeId: "parallel", message: expect.stringContaining("must explicitly declare") })]);
+
+    const declared = { ...group, nodes: [{ ...sequence, nodes: [driving, { ...intake, driveUsage: "none" as const }] }] };
     expect(parallelDriveConflict(declared)).toBeNull();
-    const result = AUTO.editRoutine(routine([declared]), {
-      kind: "insert", listRef: { kind: "group", nodeId: "parallel" }, index: 1, node: { ...drive, id: "second-owner" },
+    const second = { ...driving, id: "second-owner" };
+    expect(AUTO.editRoutine(routine([declared]), {
+      kind: "insert", listRef: { kind: "group", nodeId: "sequence" }, index: 1, node: second,
+    })).toMatchObject({ changed: false, reason: "A parallel group may contain at most one drive command, including inside sequential groups." });
+
+    const olderDraft = routine([{ ...group, nodes: [{ ...sequence, nodes: [driving, second] }] }]);
+    expect(AUTO.analyze(olderDraft)).toContainEqual(expect.objectContaining({ nodeId: "parallel", code: "parallel-drive" }));
+    const unrelated = AUTO.editRoutine(olderDraft, {
+      kind: "insert", listRef: { kind: "root" }, index: 1, node: { id: "next", type: "builtin", builtinId: "bordeaux.wait", arguments: { durationS: 1 } },
     });
-    expect(result).toMatchObject({ changed: false, reason: "Only one step can control the drivetrain at a time." });
+    expect(unrelated.changed).toBe(true);
+    expect(AUTO.editRoutine(olderDraft, {
+      kind: "insert", listRef: { kind: "group", nodeId: "sequence" }, index: 2, node: { ...driving, id: "third-owner" },
+    }).changed).toBe(false);
+    const repaired = AUTO.editRoutine(olderDraft, {
+      kind: "move", nodeId: second.id, listRef: { kind: "root" }, index: 1,
+    });
+    expect(repaired.changed).toBe(true);
+    expect(AUTO.analyze(repaired.routine)).not.toContainEqual(expect.objectContaining({ code: "parallel-drive" }));
   });
 
   it("stops the trace before motion and only draws a later path as a selected reference", () => {

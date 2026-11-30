@@ -14,6 +14,7 @@ export interface RobotFileConnection { endpoint: RobotFileEndpoint; hostKeyFinge
 export interface RobotFilePreview {
   operationId: string;
   connection: RobotFileConnection;
+  routineRuntimeVersion?: 3;
   files: Array<{ pathId: string; name: string; fileName: string; size: number; sha256: string }>;
 }
 /**

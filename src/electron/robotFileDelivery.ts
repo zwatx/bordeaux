@@ -323,7 +323,7 @@ export class RobotFileDelivery {
     this.generation++;
     this.observed = null; this.observedPassword = null;
   }
-  prepare(files: PreparedRobotFile[], validate: () => Promise<void>): RobotFilePreview {
+  prepare(files: PreparedRobotFile[], validate: () => Promise<void>, routineRuntimeVersion?: 3): RobotFilePreview {
     if (!this.trusted || this.busy) throw new Error("Connect a robot before preparing this transfer");
     // A SystemCore push adds the LabVIEW command list, and any push may add the robot's .robot file; neither counts
     // toward the 64 paths.
@@ -334,7 +334,7 @@ export class RobotFileDelivery {
     if (new Set(files.map(file => file.fileName.toLowerCase())).size !== files.length) throw new Error("Selected paths have matching BDX filenames. Rename them before pushing together");
     if (files.some(file => !file.contents.length) || files.reduce((sum, file) => sum + file.contents.length, 0) > 24 * 1024 * 1024) throw new Error("Selected BDX files exceed the 24 MB transfer limit");
     const frozen = files.map(file => ({ ...file, contents: Buffer.from(file.contents) }));
-    const preview: RobotFilePreview = { operationId: randomUUID(), connection: structuredClone(this.trusted), files: frozen.map(({ contents, ...file }) => ({ ...file, size: contents.length, sha256: createHash("sha256").update(contents).digest("hex") })) };
+    const preview: RobotFilePreview = { ...(routineRuntimeVersion ? { routineRuntimeVersion } : {}), operationId: randomUUID(), connection: structuredClone(this.trusted), files: frozen.map(({ contents, ...file }) => ({ ...file, size: contents.length, sha256: createHash("sha256").update(contents).digest("hex") })) };
     this.pending = { preview, files: frozen, validate };
     return structuredClone(preview);
   }

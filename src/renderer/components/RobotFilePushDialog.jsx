@@ -377,6 +377,8 @@ export function RobotFilePushDialog({ controller: c }) {
         onToggleRobotFile: c.phase === 'review' ? (included) => { robotFocus.current = true; c.includeRobotFile(c.preview.operationId, included); } : undefined }),
       c.phase === 'review' && c.preview.linked?.length > 0 && h(Linked, { key: 'linked', linked: c.preview.linked, count: files.filter((file) => !isRobotFileName(file.fileName) && !isCommandsFile(file.fileName)).length, onInclude: () => c.includeLinked(c.preview.operationId), disabled: c.busy }),
       !failed && alert,
+      !failed && c.preview.routineRuntimeVersion === 3 && h('p', { key: 'runtime', className: 'rfp-note' },
+        'Before uploading, confirm the robot has runtime version 3, the matching Bordeaux Routine Capabilities.json, and the command wrappers required by this routine.'),
       !failed && h('p', { key: 'note', className: 'rfp-note' }, 'Replaces only these files. Uploading does not run anything.')];
     // Upload is never focused automatically: a held Enter from Push or Trust must not confirm a review.
     actions = failed

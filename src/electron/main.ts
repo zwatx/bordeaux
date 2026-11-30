@@ -15,7 +15,7 @@ import { commandListEvidence, prepareBdxBindings, prepareCommandListBindings, us
 import { buildBdxBatchOffThread, buildBdxOffThread } from "./bdxWorkerClient";
 import { buildRoutineOffThread } from "./routineRuntimeWorkerClient";
 import { routineRequiresMotionRuntime } from "../core/project/routineSchema";
-import { ROUTINE_MOTION_EXPORT_ERROR } from "../core/routineMotion";
+import { readRoutineCapabilities } from "./routineCapabilitiesFile";
 import { buildLabviewCatalog, LABVIEW_CATALOG_SOURCE, resolveLabviewProject } from "./labviewProject";
 import { labviewScriptingUnavailable, withCachedLabviewCommands, withSessionLabviewCommands } from "./labviewNiInspection";
 import { projectCommandIds } from "./usedCommands";
@@ -595,6 +595,7 @@ function captureLinkedProject(project: BordeauxProject) {
   const projectFile = linkedLabviewProjectFile, bookmark = linkedRobotProjectBookmarkId;
   if (projectFile && !linkedProjectMatches(project)) throw new Error("The linked LabVIEW project does not match this Bordeaux project");
   return {
+    readRoutineCapabilities: () => readRoutineCapabilities(projectFile),
     // Only the commands this export uses are checked; a changed one is read again from LabVIEW when it is open.
     bindingOptions: (commandIds: Set<string>) => ({ projectFile: commandIds.size ? projectFile : null, inspectionCacheDirectory: labviewDiscoveryCacheDirectory(),
       activeCatalog: linkedRobotCatalog, commandIds, refresh: refreshLinkedCommands }),
@@ -1411,15 +1412,34 @@ handle("project:exportBdx", async (_event, rawProject, rawPathId) => {
     pathCount: built.pathCount, eventCount: built.eventCount, sampleCount: built.sampleCount };
 });
 
+async function prepareRoutineArtifact(project: BordeauxProject, routineId: string, link: ReturnType<typeof captureLinkedProject>, assertCurrent: () => void) {
+  const motionRuntime = routineRequiresMotionRuntime(project.routines?.find(routine => routine.id === routineId));
+  const capabilities = motionRuntime ? await link.readRoutineCapabilities() : undefined;
+  const options = link.bindingOptions(projectCommandIds(project, { routineId }));
+  const bindings = await prepareBdxBindings(options);
+  assertCurrent();
+  const built = await buildRoutineOffThread({ project, routineId, bindings, capabilities: capabilities?.manifest });
+  assertCurrent();
+  return { built, motionRuntime, check: async (commandChangeMessage: string) => {
+    const current = await prepareBdxBindings(options);
+    assertCurrent();
+    if (usedCommandEvidence(current, options.commandIds) !== usedCommandEvidence(bindings, options.commandIds)) {
+      throw new Error(commandChangeMessage);
+    }
+    if (capabilities && (await link.readRoutineCapabilities()).hash !== capabilities.hash) {
+      throw new Error("The Bordeaux routine capabilities manifest changed after preparation. Prepare the routine again.");
+    }
+    assertCurrent();
+  } };
+}
+
 handle("project:exportRoutine", async (_event, rawProject, rawRoutineId) => {
   if (typeof rawRoutineId !== "string" || !rawRoutineId.trim()) throw new Error("Select a routine before exporting");
   const project = rawProject as BordeauxProject;
-  if (routineRequiresMotionRuntime(project?.routines?.find(routine => routine.id === rawRoutineId))) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
+  if (!project || !Array.isArray(project.routines)) throw new Error("A valid Bordeaux project is required");
   const link = captureLinkedProject(project);
   const assertCurrent = () => { if (!link.isCurrent()) throw new Error("The selected project changed during routine export; export again"); };
-  const bindingOptions = link.bindingOptions(projectCommandIds(project, { routineId: rawRoutineId })), bindings = await prepareBdxBindings(bindingOptions);
-  const built = await buildRoutineOffThread({ project, routineId: rawRoutineId, bindings });
-  assertCurrent();
+  const { built, check } = await prepareRoutineArtifact(project, rawRoutineId, link, assertCurrent);
   const result = await dialog.showSaveDialog(mainWindow!, { title: "Export active routine", defaultPath: built.fileName,
     filters: [{ name: "Bordeaux runtime routine", extensions: ["bdr"] }] });
   if (result.canceled || !result.filePath) return { canceled: true };
@@ -1431,9 +1451,7 @@ handle("project:exportRoutine", async (_event, rawProject, rawRoutineId) => {
       buttons: ["Cancel", "Replace"], defaultId: 0, cancelId: 0 });
     if (review.response !== 1) return { canceled: true };
   }
-  const currentBindings = await prepareBdxBindings(bindingOptions);
-  assertCurrent();
-  if (usedCommandEvidence(currentBindings, bindingOptions.commandIds) !== usedCommandEvidence(bindings, bindingOptions.commandIds)) throw new Error("A command’s inputs changed in LabVIEW during export. Export again.");
+  await check("A command’s inputs changed in LabVIEW during export. Export again.");
   await writeSelectedProjectBdx(target, built.bytes, before, assertCurrent);
   return { exported: true, relativePath: path.basename(target), sha256: built.sha256, pathCount: built.pathCount, nodeCount: built.nodeCount, commandCount: built.commandCount };
 });
@@ -1778,7 +1796,6 @@ handle("robotFiles:prepareRoutine", async (_event, rawProject, routineId, option
   if (typeof routineId !== "string" || !routineId.trim()) throw new Error("Select one routine to push");
   const project = rawProject as BordeauxProject;
   if (!project || !Array.isArray(project.paths) || !Array.isArray(project.routines)) throw new Error("A valid Bordeaux project is required");
-  if (routineRequiresMotionRuntime(project.routines.find(routine => routine.id === routineId))) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
   const pairing = robotFileDelivery.current();
   if (!pairing) throw new Error("Connect a robot before preparing this transfer");
   const connectionProblem = pushConnectionProblem(project, pairing.endpoint);
@@ -1787,19 +1804,15 @@ handle("robotFiles:prepareRoutine", async (_event, rawProject, routineId, option
   const assertCurrent = () => {
     if (!link.isCurrent() || JSON.stringify(pairing) !== JSON.stringify(robotFileDelivery.current())) throw new Error("The project or robot connection changed; review this transfer again");
   };
-  const bindingOptions = link.bindingOptions(projectCommandIds(project, { routineId })), bindings = await prepareBdxBindings(bindingOptions);
-  assertCurrent();
-  const built = await buildRoutineOffThread({ project, routineId, bindings });
-  assertCurrent();
+  const routine = await prepareRoutineArtifact(project, routineId, link, assertCurrent);
+  const { built } = routine;
   const { files, check } = await withRobotCommands(withRobotFile([{ pathId: routineId, name: built.name, fileName: built.fileName, contents: Buffer.from(built.bytes) }], project, options), pairing, link);
   assertCurrent();
   return robotFileDelivery.prepare(files, async () => {
     assertCurrent();
-    const current = await prepareBdxBindings(bindingOptions);
-    assertCurrent();
-    if (usedCommandEvidence(current, bindingOptions.commandIds) !== usedCommandEvidence(bindings, bindingOptions.commandIds)) throw new Error("A command’s inputs changed in LabVIEW after this review. Review the transfer again.");
-    await check(); assertCurrent();
-  });
+    await check();
+    await routine.check("A command’s inputs changed in LabVIEW after this review. Review the transfer again.");
+  }, routine.motionRuntime ? 3 : undefined);
 });
 handle("robotFiles:confirm", (_event, operationId) => {
   if (typeof operationId !== "string") throw new Error("Review the files before pushing");

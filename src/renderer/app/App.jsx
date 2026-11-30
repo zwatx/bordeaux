@@ -63,8 +63,7 @@ import {
   createRoutineId as routineId,
 } from "../../core/project/ids";
 import { normalizeProject as normalizeProjectData } from "../../core/project/normalize";
-import { promoteRoutineProjectSchema, routineRequiresMotionRuntime } from "../../core/project/routineSchema";
-import { ROUTINE_MOTION_EXPORT_ERROR } from "../../core/routineMotion";
+import { promoteRoutineProjectSchema } from "../../core/project/routineSchema";
 import { addRobot, asSelectedRobot, duplicateRobot, duplicateRobotProblem, projectRobots, removeRobot, renameRobot, replaceRobotDetails, robotDetailsOf, selectRobot, selectedRobotId, setRobotConnection } from "../../core/project/robots";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { markerInvocations } from "../../core/markerCommands";
@@ -3001,9 +3000,6 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (!window.bordeauxAPI?.exportRoutine) { setExportError('Routine export is available in the Bordeaux desktop app.'); return; }
       const snapshot = materializeProject();
       if (!snapshot.activeRoutineId) { setExportError('Select a routine before exporting.'); return; }
-      if (routineRequiresMotionRuntime(snapshot.routines.find(routine => routine.id === snapshot.activeRoutineId))) {
-        setExportError(ROUTINE_MOTION_EXPORT_ERROR); return;
-      }
       setExportError(''); setBdxNotice('');
       setRobotProjectState((current) => ({ ...current, operation: 'export' }));
       try {
@@ -3232,9 +3228,6 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A focused draft commits first, so Push (including ⇧⌘P from a field) sends what is shown. An invalid draft keeps focus instead.
     const pushActions = { ...pushController, requestPush: (scope) => { if (!flushProjectDraft()) return; flushSync(() => finishEdit());
       if (scope?.kind === 'paths' && scope.pathIds.some((id) => (projectRef.current.paths.find((path) => path.id === id)?.waypoints?.length || 0) < 2)) return;
-      if (scope?.kind === 'routine' && routineRequiresMotionRuntime(projectRef.current.routines.find(routine => routine.id === scope.routineId))) {
-        setExportError(ROUTINE_MOTION_EXPORT_ERROR); return;
-      }
       // Committing a field draft blurs it. Give the review a real origin, so cancelling returns to Push, not the page;
       // any other focused control (Push itself, a library row) stays the origin.
       if (!document.activeElement || document.activeElement === document.body) focusIfAvailable(document.querySelector('.push-button'));

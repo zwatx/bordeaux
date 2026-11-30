@@ -24,6 +24,17 @@ describe("reviewed robot file delivery", () => {
     await expect(delivery.confirm(changed.operationId)).rejects.toThrow('NI command evidence changed');
     expect(transport.upload).toHaveBeenCalledOnce();
   });
+  it('shows runtime version 3 and stops before upload when the manifest changes', async () => {
+    const { delivery, transport } = setup();
+    const routine = { ...file(), pathId: 'routine-1', fileName: 'Opening.bdr' };
+    const preview = delivery.prepare([routine], async () => {
+      throw new Error('The Bordeaux routine capabilities manifest changed after preparation.');
+    }, 3);
+    expect(preview.routineRuntimeVersion).toBe(3);
+    await expect(delivery.confirm(preview.operationId)).rejects.toThrow(/manifest changed/);
+    expect(transport.probe).not.toHaveBeenCalled();
+    expect(transport.upload).not.toHaveBeenCalled();
+  });
   it("checks the pinned robot without invalidating a reviewed upload or changing trust", async () => {
     const { delivery, transport, persist } = setup();
     const preview = delivery.prepare([file()], async () => undefined);
