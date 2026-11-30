@@ -516,7 +516,9 @@ app.whenReady().then(async () => {
       saved.routines = [{ ...routine, nodes: [
         { id: 'motion-start', type: 'path', ref: route.id },
         { id: 'motion-group', type: 'group', mode: 'parallel', title: 'Track and deploy intake', nodes: [
-          { id: 'motion-intake', type: 'function', cat: 'command', title: 'Deploy intake', invocation: { commandId: 'intake', arguments: {} } },
+          { id: 'motion-sequence', type: 'group', mode: 'sequential', nodes: [
+            { id: 'motion-intake', type: 'function', cat: 'command', title: 'Deploy intake', invocation: { commandId: 'intake', arguments: {} } },
+          ] },
         ] },
         { id: 'motion-return', type: 'path', ref: spare.id },
       ] }];
@@ -528,12 +530,13 @@ app.whenReady().then(async () => {
       await wait(() => evaluate(() => document.activeElement?.matches('input[id^="motion-param-"]')), 'drive argument focused');
       await evaluate(() => document.activeElement.select());
       await win.webContents.insertText('1.5'); await key('Enter');
-      await wait(async () => (await source())[0].nodes[1].nodes[1]?.invocation?.arguments.Speed === 1.5, 'drive command bound and edited');
-      assert.match(await evaluate(() => document.querySelector('[data-id="motion-group"] .rt-step-meta').textContent), /leave the drivetrain free/);
+      await wait(async () => (await source())[0].nodes[1].nodes[0].nodes[1]?.invocation?.arguments.Speed === 1.5, 'drive command bound and edited');
+      assert.match(await evaluate(() => document.querySelector('[data-id="motion-group"] .rt-step-meta').textContent), /must explicitly declare that they do not use the drivetrain/);
       await snapshot('drive-with-command-' + width);
       await click('[data-id="motion-intake"] .rt-step-body');
       await click('[aria-label="Leaves the drivetrain free"]');
-      await wait(async () => (await source())[0].nodes[1].nodes[0].driveUsage === 'none', 'mechanism declaration saved');
+      await wait(async () => (await source())[0].nodes[1].nodes[0].nodes[0].driveUsage === 'none', 'mechanism declaration saved');
+      await wait(() => evaluate(() => !document.querySelector('[data-id="motion-group"] .rt-step-meta').textContent.includes('must explicitly declare')), 'nested drive conflict clears');
       await click('[data-id="motion-group"] .rt-step-body'); await key('A'); await key('F');
       await wait(() => evaluate(() => document.activeElement?.matches('#rt-source input')), 'generator picker focused');
       await win.webContents.insertText('pickup'); await key('Enter');

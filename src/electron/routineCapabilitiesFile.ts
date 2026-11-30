@@ -1,14 +1,19 @@
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import { parseRoutineCapabilities, ROUTINE_CAPABILITIES_FILE, ROUTINE_CAPABILITIES_MAX_BYTES } from '../core/routineCapabilities';
-import { ROUTINE_MOTION_EXPORT_ERROR } from '../core/routineMotion';
-import { parseLabviewJson } from './labviewProject';
+import { parseRoutineCapabilities, ROUTINE_CAPABILITIES_FILE, ROUTINE_CAPABILITIES_MAX_BYTES, ROUTINE_CAPABILITIES_REQUIRED } from '../core/routineCapabilities';
+import { parseLabviewJson, safeLabviewPath } from './labviewProject';
 
 export async function readRoutineCapabilities(projectFile: string | null) {
-  if (!projectFile || path.extname(projectFile).toLowerCase() !== '.lvproj') throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
-  const file = await open(path.join(path.dirname(projectFile), ROUTINE_CAPABILITIES_FILE), 'r').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
+  if (!projectFile || path.extname(projectFile).toLowerCase() !== '.lvproj') {
+    throw new Error(`Link a LabVIEW project and place ${ROUTINE_CAPABILITIES_FILE} beside its .lvproj file.`);
+  }
+  const target = await safeLabviewPath(path.dirname(projectFile), ROUTINE_CAPABILITIES_FILE);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const file = await open(target, flags).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') throw new Error(ROUTINE_CAPABILITIES_REQUIRED);
+    if (error.code === 'ELOOP') throw new Error(`${ROUTINE_CAPABILITIES_FILE} must be a regular file beside the linked LabVIEW project.`);
     throw error;
   });
   try {

@@ -301,8 +301,8 @@ await test('Runtime v3 routine review shows the installed robot requirements', a
     files: [{ pathId: 'R', name: 'Pickup and return', fileName: 'Pickup-and-return.bdr', size: 25214, sha256: 'd'.repeat(64) }],
   });
   const review = document.querySelector('dialog');
-  assert(review.textContent.includes('runtime version 3') && review.textContent.includes('Bordeaux Routine Capabilities.json'),
-    'Review shows the runtime and capability file required on the robot');
+  assert(review.textContent.includes('runtime version 3') && review.textContent.includes('Bordeaux Routine Capabilities.json')
+    && review.textContent.includes('command wrappers'), 'Review shows the runtime, capability file and wrappers required on the robot');
   assert(button('Upload 1 routine') && !mock.confirms.length, 'Upload requires a separate confirmation');
   await native({ capture: 'runtime-v3-routine-review' });
 }, fixtureConnection);

@@ -4,8 +4,8 @@ import { commandInvocationValueErrors, robotParameterValueError } from '../robot
 import { preflightRoutine } from '../routineExecution';
 import { routineChildLists, routineGroupChildError } from '../routineChildren';
 import { routineRequiresMotionRuntime } from '../project/routineSchema';
-import { isRoutineMotion, pathsAfterRuntimeMotion, ROUTINE_MOTION_EXPORT_ERROR, ROUTINE_MOTION_TIMEOUT } from '../routineMotion';
-import { parseRoutineCapabilities, type RoutineCapabilities } from '../routineCapabilities';
+import { isRoutineMotion, parallelDriveConflict, PARALLEL_DRIVE_ERRORS, pathsAfterRuntimeMotion, ROUTINE_MOTION_TIMEOUT } from '../routineMotion';
+import { parseRoutineCapabilities, ROUTINE_CAPABILITIES_REQUIRED, type RoutineCapabilities } from '../routineCapabilities';
 import { exportedInvocation } from '../markerCommands';
 import { binaryFileName, buildRobotBinary, encodeBdxArgument, type BinaryBindings } from './robotBinary';
 
@@ -64,7 +64,7 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
   if (matches.length !== 1) throw new Error('Selected routine is missing or ambiguous');
   const routine = matches[0]; boundedText(routine.name, 'Routine name');
   const motionRuntime = routineRequiresMotionRuntime(routine);
-  if (motionRuntime && !capabilities) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
+  if (motionRuntime && !capabilities) throw new Error(ROUTINE_CAPABILITIES_REQUIRED);
   const registrations = new Map(motionRuntime ? parseRoutineCapabilities(capabilities).commands.map(command => [command.id, command]) : []);
   const registeredMotionVis = new Set([...registrations.values()].filter(command => command.kind !== 0).map(command => command.vi.toLowerCase()));
   const requiredGuards = motionRuntime ? pathsAfterRuntimeMotion(routine) : new Set<string>();
@@ -109,9 +109,7 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
     else usedOutputs.set(nodeId, new Set([output]));
   };
   const pathIds = new Set(project.paths.filter(item => item.exportable !== false).map(item => item.id));
-  type ParallelUsage = { drives: number; undeclared: boolean };
-  const parallelGroups: ParallelUsage[] = [];
-  const pending: Array<{ nodes: RoutineNode[]; depth: number; parallel: ParallelUsage[] }> = [{ nodes: routine.nodes, depth: 0, parallel: [] }];
+  const pending = [{ nodes: routine.nodes, depth: 0 }];
   let budget = 0, extended = motionRuntime;
   while (pending.length) {
     const frame = pending.pop()!;
@@ -119,24 +117,16 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
     for (const [position, sourceNode] of frame.nodes.entries()) {
       if (++budget > 4096) throw new Error('Routine exceeds 4096 nodes');
       let node = sourceNode;
-      let parallel = frame.parallel;
       if (motionRuntime && node.type === 'group') {
         // Validate authored children before lowering motion commands to ordinary command nodes.
         for (const child of Array.isArray(node.nodes) ? node.nodes : []) {
           const error = routineGroupChildError(child);
           if (error) throw new Error(error);
         }
-        if (node.mode === 'parallel') {
-          const usage = { drives: 0, undeclared: false };
-          parallelGroups.push(usage);
-          parallel = [...parallel, usage];
-        }
+        const conflict = parallelDriveConflict(node);
+        if (conflict) throw new Error(PARALLEL_DRIVE_ERRORS[conflict]);
       }
       if (isRoutineMotion(node)) {
-        // /3 admits one drive leaf across the entire subtree of each parallel group.
-        for (const group of parallel) {
-          if (++group.drives > 1) throw new Error('A parallel group may contain at most one drive command, including inside sequential groups.');
-        }
         const invocation = node.invocation;
         if (!invocation || typeof invocation.commandId !== 'string' || !invocation.commandId.trim()
           || Object.keys(invocation).some(key => key !== 'commandId' && key !== 'arguments')
@@ -173,7 +163,7 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
           motionById.set(node.id, { kind: 0, commandId, timeoutS: 0, pathResult: '', distanceM: 0, headingRad: 0 });
         } else if ((registrations.get(commandId)?.kind ?? 0) > 0 || registeredMotionVis.has(bindings.commands[commandId]?.vi.toLowerCase())) {
           throw new Error(`Command ${commandId} is registered for runtime motion and must be used in its registered motion step.`);
-        } else for (const group of parallel) group.undeclared = true;
+        }
       }
       if (node.type === 'path') {
         selectedPaths.add(node.ref);
@@ -192,11 +182,8 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
         if (until?.kind === 'output') useOutput(node.id, until.output);
       }
       if (node.type === 'repeat' && node.until?.source === 'output') useOutput(node.until.nodeId, node.until.output);
-      for (const child of routineChildLists(node)) pending.push({ nodes: child.nodes, depth: frame.depth + 1, parallel });
+      for (const child of routineChildLists(node)) pending.push({ nodes: child.nodes, depth: frame.depth + 1 });
     }
-  }
-  if (parallelGroups.some(group => group.drives && group.undeclared)) {
-    throw new Error('Commands inside a parallel group with a drive command must explicitly declare that they do not use the drivetrain, including inside sequential groups.');
   }
   for (const id of usedOutputs.keys()) {
     const kind = motionById.get(id)?.kind;

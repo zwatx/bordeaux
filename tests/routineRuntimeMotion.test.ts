@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -143,7 +143,7 @@ describe('BDR runtime motion', () => {
 
   it('requires exact installed VI and key matches, explicit drive-free registrations and a bounded timeout', () => {
     const f = fixture();
-    expect(() => buildRoutineRuntime(f.project, 'routine', f.bindings)).toThrow(/Save it as a draft/);
+    expect(() => buildRoutineRuntime(f.project, 'routine', f.bindings)).toThrow(/Place Bordeaux Routine Capabilities\.json beside the linked LabVIEW project/);
     f.manifest.commands[0].vi = 'inspect.vi';
     expect(f.build).toThrow(/does not match/);
     f.manifest.commands[0].vi = 'Inspect.vi';
@@ -164,7 +164,7 @@ describe('linked NI routine capabilities evidence', () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'bordeaux-routine-capabilities-'));
     const project = path.join(dir, 'Robot.lvproj'), file = path.join(dir, ROUTINE_CAPABILITIES_FILE);
     try {
-      await expect(readRoutineCapabilities(project)).rejects.toThrow(/Save it as a draft/);
+      await expect(readRoutineCapabilities(project)).rejects.toThrow(/Place Bordeaux Routine Capabilities\.json beside the linked LabVIEW project/);
       await writeFile(file, JSON.stringify(manifest));
       const initial = await readRoutineCapabilities(project);
       expect(initial.manifest).toEqual(manifest);
@@ -191,4 +191,22 @@ describe('linked NI routine capabilities evidence', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('names the required linked project and refuses a symlinked or non-file manifest', async () => {
+  await expect(readRoutineCapabilities(null)).rejects.toThrow(/Link a LabVIEW project and place Bordeaux Routine Capabilities\.json/);
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'bordeaux-routine-capabilities-path-'));
+  try {
+    const linked = path.join(dir, 'linked'), outside = path.join(dir, 'outside.json');
+    await mkdir(linked);
+    const project = path.join(linked, 'Robot.lvproj'), file = path.join(linked, ROUTINE_CAPABILITIES_FILE);
+    await writeFile(outside, JSON.stringify(fixture().manifest));
+    await symlink(outside, file, 'file');
+    await expect(readRoutineCapabilities(project)).rejects.toThrow(/must use regular files/);
+    await rm(file);
+    await mkdir(file);
+    await expect(readRoutineCapabilities(project)).rejects.toThrow(/must use regular files/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

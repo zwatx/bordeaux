@@ -1,6 +1,7 @@
 import { utf8ByteLength } from './bytes';
 
 export const ROUTINE_CAPABILITIES_FILE = 'Bordeaux Routine Capabilities.json';
+export const ROUTINE_CAPABILITIES_REQUIRED = `Place ${ROUTINE_CAPABILITIES_FILE} beside the linked LabVIEW project (.lvproj), then try again.`;
 export const ROUTINE_CAPABILITIES_MAX_BYTES = 1024 * 1024;
 export interface RoutineCapabilityCommand {
   id: string;
