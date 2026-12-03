@@ -70,6 +70,8 @@
 .robot-connection{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .robot-connection-status{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;color:var(--txt-3);font:11px var(--mono);text-overflow:ellipsis;white-space:nowrap}
 .robot-connection .qbtn{flex:none;min-height:24px;height:24px;padding:0 8px;font-size:12px}
+.robot-deploy-target{min-width:0;overflow:hidden;color:var(--txt-3);font:11px var(--mono);text-overflow:ellipsis;white-space:nowrap}
+.robot-deploy-target[data-elsewhere]{color:var(--warn-txt)}
 /* Pull sits under the connection it reads through, its label aligned with the status text. */
 .rp-identity .rp-pull{align-self:flex-start;min-height:24px;height:24px;margin-left:-8px;padding:0 8px;font-size:12px}
 .robot-card-name{display:flex;flex-direction:column;gap:8px;padding:8px;font-size:12px}

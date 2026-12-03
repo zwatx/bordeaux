@@ -67,6 +67,10 @@ try {
   const robotRoot = path.join(smokeDirectory, "robot-project");
   await fs.mkdir(robotRoot, { recursive: true });
   await fs.writeFile(path.join(robotRoot, "SmokeRobot.lvproj"), "<Project/>");
+  // LabVIEW's Systemcore deploy settings, as systemcore-deploy init writes them. The local file starts with only this
+  // computer's SSH key (CRLF, as Windows editors save it); switching robots must add the target and keep the key.
+  await fs.writeFile(path.join(smokeDirectory, "systemcore.ini"), "[project]\nentry=robot-project/Robot Main.vi\n\n[robot]\n; Default deploy target\ntarget = robot.local\n");
+  await fs.writeFile(path.join(smokeDirectory, "systemcore.local.ini"), "[auth]\r\nkey = C:\\Users\\me\\.ssh\\robot_key\r\n");
   const declaration = {
     schemaVersion: "bordeaux-labview-catalog/1", catalogId: "SmokeRobot",
     commands: [{ id: "frc.robot.SmokeCommand", label: "Smoke Command", vi: "SmokeCommand.vi", parameters: [
@@ -147,6 +151,17 @@ try {
   assert.deepEqual(result.keyRulesSaved, savedRules, "Saving drops a second File menu command on one key");
   assert.deepEqual(result.keyRulesFile, savedRules, "keybindings.json holds the saved rules");
   assert.deepEqual(result.keyRulesSavedMenu, { save: "CmdOrCtrl+S", export: "CmdOrCtrl+Shift+E" }, "The File menu follows saved rules");
+  // Each robot tab moved LabVIEW's deploy target; the roboRIO left it. Kept as evidence in .ui-artifacts/.
+  const localIni = await fs.readFile(path.join(smokeDirectory, "systemcore.local.ini"), "utf8");
+  await fs.mkdir(".ui-artifacts", { recursive: true });
+  await fs.writeFile(path.join(".ui-artifacts", "systemcore-deploy-target.json"), JSON.stringify({ steps: result.deployTargetSteps, localIni }, null, 2) + "\n");
+  assert.deepEqual(result.deployTargetSteps.map(({ step, target }) => [step, target]), [
+    ["Practice bot address saved", "10.24.68.2"], ["Comp bot address saved", "robot-b.local"], ["switched to Practice bot", "10.24.68.2"],
+    ["Old roboRIO address saved", "10.24.68.2"], ["switched to Comp bot", "robot-b.local"],
+  ], "Robot tabs move LabVIEW's Systemcore deploy target");
+  assert.equal(localIni, "[auth]\r\nkey = C:\\Users\\me\\.ssh\\robot_key\r\n\r\n[robot]\r\ntarget = robot-b.local\r\n",
+    "systemcore.local.ini keeps its SSH key and line endings");
+  assert.match(await fs.readFile(path.join(smokeDirectory, "systemcore.ini"), "utf8"), /^target = robot\.local$/m, "The team's systemcore.ini stays as committed");
   const generatedPaths = await fs.readdir(path.join(smokeDirectory, "Paths"));
   assert.ok(generatedPaths.some(name => name.endsWith(".bdx")), "Save writes BDX into Paths");
   // Keep payload/feature assertions distinguishable from a platform shutdown failure. Both remain required.
