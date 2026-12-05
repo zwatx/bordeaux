@@ -164,3 +164,21 @@ Picomatch version, or an audit service error fail verification. Remove this
 patch and restore the plain audit command once a fixed upstream version is
 available and has passed the regression tests. Do not skip install scripts for
 release builds.
+
+## Temporary tar audit exception
+
+As of 2026-12-02, eighteen high tar advisories, including symlink escapes from the
+extraction folder, are fixed only in tar 8. tar 8 is a new API, and node-gyp and
+app-builder-lib still require tar 7. node-gyp pipes the Node headers download
+through `tar.extract()` as a stream, and app-builder-lib calls the v7
+`create(options, files)`. Overriding tar to 8 breaks both.
+
+In this repository tar only unpacks build-time downloads (Node headers, Electron)
+fetched over HTTPS and checked against their checksums, and archives our own
+build. It is absent from production dependencies.
+
+`npm run audit:dependencies` accepts exactly the advisories listed in
+`scripts/build-only-tar.mjs`, and only while every locked tar is 7.5.24 and
+dev-only. Any other tar advisory, a new tar version, or tar in production
+dependencies fails CI again. Remove the exception once node-gyp and
+app-builder-lib accept tar 8.
