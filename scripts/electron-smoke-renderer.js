@@ -397,6 +397,65 @@
   // Exercise real unsaved renderer state. A raw setDirty(true) is overwritten
   // legitimately when an earlier autosave finishes, making the close probe race.
   document.querySelector('button[aria-label="Close robot files"]').click();
+
+  // Robot switcher and LabVIEW's Systemcore deploy. The linked robot code has systemcore.ini, and a systemcore.local.ini
+  // holding only an SSH key. Two new robots get Systemcore addresses through the dialog's offline Save, a third gets a
+  // roboRIO address. Each tab click must move [robot] target in systemcore.local.ini to that robot, except the roboRIO.
+  [...document.querySelectorAll('.places .place')].find(button => button.textContent.trim() === 'Robot').click();
+  await waitFor(() => document.querySelector('.robot-tab-add') && !document.querySelector('[aria-labelledby="robot-file-title"]')?.open, 'robot tabs');
+  const deployTargetSteps = [];
+  const shownDeployTarget = () => document.querySelector('.robot-deploy-target')?.textContent ?? null;
+  const expectDeployTarget = async (step, host) => {
+    const shown = 'LabVIEW deploys to ' + host;
+    await waitFor(() => shownDeployTarget() === shown, step + ': Robot page shows ' + shown);
+    const read = await window.bordeauxAPI.getSystemcoreDeployTarget();
+    deployTargetSteps.push({ step, expected: host, target: read?.target ?? null, file: read?.file ?? null, shown: shownDeployTarget() });
+    if (read?.target !== host || !/systemcore\.local\.ini$/.test(read.file)) throw new Error(step + ': LabVIEW deploy target is ' + JSON.stringify(read));
+  };
+  const robotTab = (name) => [...document.querySelectorAll('.robot-tab')].find((tab) => tab.querySelector('.robot-tab-name')?.textContent === name);
+  const addRobotTab = async (name) => {
+    document.querySelector('.robot-tab-add').click();
+    await waitFor(() => document.querySelector('.robot-tab.editing input'), 'new robot name for ' + name);
+    const input = document.querySelector('.robot-tab.editing input');
+    setInputValue.call(input, name); input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await waitFor(() => robotTab(name)?.getAttribute('aria-selected') === 'true', name + ' selected');
+  };
+  const saveAddress = async (robotLabel, host) => {
+    const dialog = () => document.querySelector('[aria-labelledby="robot-file-title"]');
+    await waitFor(() => document.querySelector('.rp-identity .library-connection')?.textContent === 'Set up', 'Set up for ' + host);
+    document.querySelector('.rp-identity .library-connection').click();
+    const robotType = () => [...dialog()?.querySelectorAll('.seg-i') ?? []].find((button) => button.textContent === robotLabel);
+    await waitFor(() => dialog()?.open && robotType(), 'connection setup for ' + host);
+    robotType().click();
+    await waitFor(() => robotType().getAttribute('aria-pressed') === 'true', robotLabel + ' chosen');
+    const hostInput = [...dialog().querySelectorAll('label')].find((label) => label.firstChild?.textContent === 'Host').querySelector('input');
+    setInputValue.call(hostInput, host); hostInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const save = () => [...dialog().querySelectorAll('button')].find((button) => button.textContent === 'Save');
+    await waitFor(() => save() && !save().disabled, 'Save enabled for ' + host);
+    save().click();
+    await waitFor(() => !save(), 'address saved for ' + host);
+    document.querySelector('button[aria-label="Close robot files"]').click();
+    await waitFor(() => !dialog()?.open, 'connection dialog closed for ' + host);
+  };
+  const selectRobotTab = async (name) => {
+    robotTab(name).click();
+    await waitFor(() => robotTab(name)?.getAttribute('aria-selected') === 'true', name + ' selected');
+  };
+  await addRobotTab('Practice bot');
+  await saveAddress('Systemcore', '10.24.68.2');
+  await expectDeployTarget('Practice bot address saved', '10.24.68.2');
+  await addRobotTab('Comp bot');
+  await saveAddress('Systemcore', 'robot-b.local');
+  await expectDeployTarget('Comp bot address saved', 'robot-b.local');
+  await selectRobotTab('Practice bot');
+  await expectDeployTarget('switched to Practice bot', '10.24.68.2');
+  await addRobotTab('Old roboRIO');
+  await saveAddress('roboRIO', 'roborio-2468-frc.local');
+  await expectDeployTarget('Old roboRIO address saved', '10.24.68.2');
+  await selectRobotTab('Comp bot');
+  await expectDeployTarget('switched to Comp bot', 'robot-b.local');
+
   [...document.querySelectorAll('.places .place')].find(button => button.textContent.trim() === 'Robot').click();
   await waitFor(() => document.querySelector('input[aria-label="Drive reduction"]'), 'unsaved draft input');
   await new Promise(resolve => setTimeout(resolve, 1100));
@@ -418,5 +477,5 @@
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const updateDialog = document.querySelector('.app-update-dialog');
   const updaterPopoverVisible = updateDialog.open && !updateDialog.matches(':modal') && updateDialog.getBoundingClientRect().width > 0;
-  return { startupAdopted, updaterIntegration, updaterPopoverVisible, unsavedDraftRetained, title: document.title, api: typeof window.bordeauxAPI?.saveProject === "function", root: Boolean(document.getElementById("root")?.children.length), fatalError: document.querySelector('.fatal-error')?.textContent || '', unnamed, main: document.querySelectorAll('main').length, nav: document.querySelectorAll('nav').length, validation: validation.ok, motorPreset, motorPresetRobot, eventMarkerAutosave, multiRoutineUi, routineUiDetails, routineExportApi, routinePushUi, robotPushUi, robotDiscovery: robotConnection.catalog.projectName === 'SmokeRobot' && robotConnection.catalog.commands.some((command) => command.id === 'frc.robot.SmokeCommand'), robotBuilt: builtRobotConnection.catalog.authoritative === true && builtRobotConnection.catalog.catalogHash === reopenedRobotConnection.catalog.catalogHash, robotRecent: recentRobotProjects.length === 1 && reopenedRobotConnection.catalog.projectName === 'SmokeRobot', robotUi, missingTypeEvidenceRejected, folderBdxSaved: generated.saved && generated.bdxCount === eventless.paths.length && !generated.exportError, sourceSavedOnBdxFailure: saved.saved && Boolean(saved.exportError), eventlessBdxExported: exportedBdx.exported && exportedBdx.eventCount === 0, restored: restored.project.name === savedFolderName, roundTrip: saved.saved && opened.project.name === savedFolderName && opened.project.routines.find((routine) => routine.id === opened.project.activeRoutineId)?.nodes[0]?.ref === 'path_smoke' && !('routine' in opened.project), editorRestored, nodeGlobalsBlocked: typeof require === 'undefined', popupBlocked, inlineScriptBlocked: !window.__bordeauxInlineScriptRan };
+  return { deployTargetSteps, startupAdopted, updaterIntegration, updaterPopoverVisible, unsavedDraftRetained, title: document.title, api: typeof window.bordeauxAPI?.saveProject === "function", root: Boolean(document.getElementById("root")?.children.length), fatalError: document.querySelector('.fatal-error')?.textContent || '', unnamed, main: document.querySelectorAll('main').length, nav: document.querySelectorAll('nav').length, validation: validation.ok, motorPreset, motorPresetRobot, eventMarkerAutosave, multiRoutineUi, routineUiDetails, routineExportApi, routinePushUi, robotPushUi, robotDiscovery: robotConnection.catalog.projectName === 'SmokeRobot' && robotConnection.catalog.commands.some((command) => command.id === 'frc.robot.SmokeCommand'), robotBuilt: builtRobotConnection.catalog.authoritative === true && builtRobotConnection.catalog.catalogHash === reopenedRobotConnection.catalog.catalogHash, robotRecent: recentRobotProjects.length === 1 && reopenedRobotConnection.catalog.projectName === 'SmokeRobot', robotUi, missingTypeEvidenceRejected, folderBdxSaved: generated.saved && generated.bdxCount === eventless.paths.length && !generated.exportError, sourceSavedOnBdxFailure: saved.saved && Boolean(saved.exportError), eventlessBdxExported: exportedBdx.exported && exportedBdx.eventCount === 0, restored: restored.project.name === savedFolderName, roundTrip: saved.saved && opened.project.name === savedFolderName && opened.project.routines.find((routine) => routine.id === opened.project.activeRoutineId)?.nodes[0]?.ref === 'path_smoke' && !('routine' in opened.project), editorRestored, nodeGlobalsBlocked: typeof require === 'undefined', popupBlocked, inlineScriptBlocked: !window.__bordeauxInlineScriptRan };
 })();
