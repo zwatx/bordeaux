@@ -20,6 +20,7 @@ import { statLabviewLocalPath } from "./labviewProjectDiscovery";
 import { labviewLinkMatches, relativeLabviewLink, rebaseProjectLabviewLink, resolveProjectLabviewLink, suggestProjectLabviewLink } from "./projectLabviewLink";
 import { inspectLabviewCommandsQueued, refreshLabviewCommandsQueued, syncLabviewCommands, queueLabviewOperation } from "./labviewProjectSync";
 import { ensureLabviewCommandWrapper } from "./labviewWrappers";
+import { ensureLabviewCommandReferences } from "./labviewCommandReferences";
 import { discoverRobotProject, type RobotProjectRuntime } from "./robotProjectRuntime";
 import {
   type RobotProjectBookmark,
@@ -1593,7 +1594,10 @@ handle("robotProject:ensureWrappers", async (_event, context, rawIds) => {
       guard();
       results.push(await ensureLabviewCommandWrapper(selection, command, labviewDiscoveryCacheDirectory(), guard, undefined, validateSnapshot));
     }
-    guard(); return { created: results.filter(result => result.created).length };
+    guard();
+    // Keep the build-inclusion VI current; it is skipped when its native helper is not shipped.
+    const references = await ensureLabviewCommandReferences(selection, results.map(result => result.file), labviewDiscoveryCacheDirectory(), guard);
+    guard(); return { created: results.filter(result => result.created).length, references: references.status };
   });
 });
 handle("robotProject:buildCatalog", async (_event, context) => {

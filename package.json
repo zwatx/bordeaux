@@ -109,7 +109,8 @@
         "to": "labview-inspection",
         "filter": [
           "*.ps1",
-          "CreateCommandWrapper.vi"
+          "CreateCommandWrapper.vi",
+          "CreateCommandReferences.vi"
         ]
       },
       {

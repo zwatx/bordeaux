@@ -83,6 +83,7 @@ export function eligibleLabviewLegacySource(item: LabviewProjectDiscovery["items
     && !item.projectPath.split("/").some((part) => /^(?:Support Code|Framework)$/i.test(part))
     && !/Command Helper\.vi/i.test(item.name)
     && !/_wrapper\.vi$/i.test(item.name)
+    && item.name.toLowerCase() !== "bordeaux command references.vi"
     && !["prep command info for wait.vi", "wait for command.vi", "should abort operation.vi", "subsystems.vi"].includes(item.name.toLowerCase());
 }
 
@@ -273,11 +274,16 @@ export async function labviewCommandSourceChanges(selection: string, catalog: Ro
   return { changed: order(changed), missing: order(missing) };
 }
 
+/** A file shipped beside the NI adapter: the development checkout first, otherwise the packaged resources. */
+export async function labviewInspectionResource(name: string): Promise<string> {
+  const development = path.resolve(__dirname, "../../resources/labview-inspection", name);
+  return fs.access(development).then(() => development,
+    () => path.join((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "", "labview-inspection", name));
+}
+
 export async function runLabviewNiAdapter(requestFile: string, responseFile: string): Promise<void> {
   if (process.platform !== "win32") throw new Error("NI inspection is available on Windows with LabVIEW installed. Existing cached and declared catalogs remain available.");
-  const developmentScript = path.resolve(__dirname, "../../resources/labview-inspection/InspectCommands.ps1");
-  const script = await fs.access(developmentScript).then(() => developmentScript,
-    () => path.join((process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ?? "", "labview-inspection", "InspectCommands.ps1"));
+  const script = await labviewInspectionResource("InspectCommands.ps1");
   await fs.access(script);
   const windows = process.env.SystemRoot ?? "C:\\Windows";
   const powershell32 = path.join(windows, "SysWOW64", "WindowsPowerShell", "v1.0", "powershell.exe");

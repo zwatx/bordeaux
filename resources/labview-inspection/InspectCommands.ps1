@@ -4,6 +4,8 @@ Set-StrictMode -Version Latest
 # Bordeaux's inspection adapter uses NI's installed COM API. It never executes
 # team VIs or accesses remote target instances. The separate wrapper request runs
 # only Bordeaux's local scripting helper and saves a new, caller-owned temporary VI.
+# The references request likewise runs only Bordeaux's helper; static references
+# load wrappers into memory for linking and never run them.
 Add-Type @'
 using System;
 using System.Reflection;
@@ -63,7 +65,7 @@ $context = $null
 $heldVIs = New-Object 'System.Collections.Generic.Queue[object]'
 try {
   $request = Get-Content -LiteralPath $RequestFile -Raw | ConvertFrom-Json
-  if ($request.schemaVersion -notin @('bordeaux-ni-inspection/1', 'bordeaux-ni-wrapper/1') -or @($request.sources).Count -gt 1000) { throw 'Invalid Bordeaux NI request.' }
+  if ($request.schemaVersion -notin @('bordeaux-ni-inspection/1', 'bordeaux-ni-wrapper/1', 'bordeaux-ni-references/1') -or @($request.sources).Count -gt 1000) { throw 'Invalid Bordeaux NI request.' }
   $projectFile = Assert-LocalFile ([string]$request.projectFile)
   $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
   $registryView = if ([IntPtr]::Size -eq 4) { [Microsoft.Win32.RegistryView]::Registry32 } else { [Microsoft.Win32.RegistryView]::Registry64 }
@@ -116,6 +118,36 @@ try {
       foreach ($failure in $terminalErrors) { if ($failure[0]) { throw ('Wrapper terminal wiring failed: ' + $failure[1] + ' ' + $failure[2]) } }
       [void](Assert-LocalFile $wrapperFile)
       $response = @{ schemaVersion = 'bordeaux-ni-wrapper/1'; wrapperFile = $wrapperFile; terminalCount = $terminalErrors.Count }
+      [IO.File]::WriteAllText($ResponseFile, ($response | ConvertTo-Json -Depth 8 -Compress), (New-Object Text.UTF8Encoding($false)))
+    } finally { [BordeauxNiInspection]::Release($generator) }
+    exit 0
+  }
+  if ($request.schemaVersion -eq 'bordeaux-ni-references/1') {
+    $referencesFile = [IO.Path]::GetFullPath([string]$request.referencesFile)
+    $stagedFile = [IO.Path]::GetFullPath([string]$request.stagedFile)
+    if ([IO.Path]::GetDirectoryName($referencesFile) -ne [IO.Path]::GetDirectoryName($projectFile) -or [IO.Path]::GetFileName($referencesFile) -ne 'Bordeaux Command References.vi') { throw 'Command references must be the Bordeaux references VI beside the project.' }
+    if ([IO.Path]::GetDirectoryName($stagedFile) -ne [IO.Path]::GetDirectoryName($referencesFile) -or [IO.Path]::GetFileName($stagedFile) -notmatch '^\.bordeaux-references-[a-f0-9-]+\.vi$') { throw 'References output must be a Bordeaux temporary VI beside the project.' }
+    if (Test-Path -LiteralPath $stagedFile) { throw 'The temporary references VI already exists.' }
+    $wrapperFiles = @($request.wrapperFiles | ForEach-Object { Assert-LocalFile ([string]$_) })
+    if ($wrapperFiles.Count -lt 1 -or $wrapperFiles.Count -gt 1000 -or @($wrapperFiles | Where-Object { $_ -notmatch '_wrapper\.vi$' }).Count -gt 0) { throw 'References may only name command wrapper VIs.' }
+    # A copy already loaded (for example through the team's top-level VI) would keep its old references in builds.
+    # Fail closed when memory cannot be read; the caller replaces the file on disk only after this check.
+    $loaded = @([BordeauxNiInspection]::Get($context, 'ExportedVIs')) | Where-Object { [string]$_ -eq 'Bordeaux Command References.vi' }
+    if (@($loaded).Count -gt 0) { throw 'Bordeaux Command References.vi is open in LabVIEW. Close the VIs that use it, then refresh commands so Bordeaux can add the new wrappers.' }
+    $helper = Assert-LocalFile (Join-Path $PSScriptRoot 'CreateCommandReferences.vi')
+    $generator = $null
+    try {
+      $generator = [BordeauxNiInspection]::Call($context, 'GetVIReference', @([string]$helper, [string]'', $false, 32))
+      [void][BordeauxNiInspection]::Call($generator, 'SetControlValue', @('wrapper paths', [string[]]$wrapperFiles))
+      [void][BordeauxNiInspection]::Call($generator, 'SetControlValue', @('references path', $stagedFile))
+      [void][BordeauxNiInspection]::Call($generator, 'Run', @($false))
+      $failure = [BordeauxNiInspection]::Call($generator, 'GetControlValue', @('error out'))
+      $referenceErrors = @([BordeauxNiInspection]::Call($generator, 'GetControlValue', @('reference errors')))
+      if ($failure[0]) { throw ('Command references scripting failed: ' + $failure[1] + ' ' + $failure[2]) }
+      if ($referenceErrors.Count -ne $wrapperFiles.Count) { throw 'Command references scripting did not reference every wrapper.' }
+      foreach ($failure in $referenceErrors) { if ($failure[0]) { throw ('Static wrapper reference failed: ' + $failure[1] + ' ' + $failure[2]) } }
+      [void](Assert-LocalFile $stagedFile)
+      $response = @{ schemaVersion = 'bordeaux-ni-references/1'; stagedFile = $stagedFile; referenceCount = $referenceErrors.Count }
       [IO.File]::WriteAllText($ResponseFile, ($response | ConvertTo-Json -Depth 8 -Compress), (New-Object Text.UTF8Encoding($false)))
     } finally { [BordeauxNiInspection]::Release($generator) }
     exit 0

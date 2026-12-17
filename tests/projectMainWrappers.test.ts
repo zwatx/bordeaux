@@ -13,7 +13,8 @@ function fixture() {
     handle: (name: string, fn: unknown) => handlers.set(name, fn),
     queueLabviewOperation: (fn: () => Promise<unknown>) => fn(),
     prepareBdxBindings: vi.fn(async () => ({ catalog: { commands: [fresh] }, definitionJson: "validated" })),
-    ensureLabviewCommandWrapper: vi.fn(async () => ({ created: true })), labviewDiscoveryCacheDirectory: () => "cache",
+    ensureLabviewCommandWrapper: vi.fn(async () => ({ file: "Start_wrapper.vi", created: true })), labviewDiscoveryCacheDirectory: () => "cache",
+    ensureLabviewCommandReferences: vi.fn(async () => ({ status: "skipped", reason: "helper" })),
     // Changed commands are read before entering the LabVIEW queue; the comparison covers only the used commands.
     refreshLinkedCommands: vi.fn(async () => null), usedCommandEvidence,
   };
@@ -24,8 +25,18 @@ function fixture() {
   return { sandbox, fresh, run: (ids: unknown = ["start"]) => handlers.get("robotProject:ensureWrappers")(null, {}, ids) };
 }
 it("uses only freshly validated connectors and deduplicates requested command IDs", async () => {
-  const f = fixture(); expect(await f.run(["start", "start"])).toEqual({ created: 1 });
+  const f = fixture(); expect(await f.run(["start", "start"])).toEqual({ created: 1, references: "skipped" });
   expect(f.sandbox.ensureLabviewCommandWrapper).toHaveBeenCalledExactlyOnceWith("Robot.lvproj", f.fresh, "cache", expect.any(Function), undefined, expect.any(Function));
+});
+it("keeps the references VI current with every prepared wrapper after the wrappers exist", async () => {
+  const f = fixture(); f.sandbox.ensureLabviewCommandReferences.mockResolvedValue({ status: "updated", file: "References.vi", references: 2 } as never);
+  expect(await f.run()).toEqual({ created: 1, references: "updated" });
+  expect(f.sandbox.ensureLabviewCommandReferences).toHaveBeenCalledExactlyOnceWith("Robot.lvproj", ["Start_wrapper.vi"], "cache", expect.any(Function));
+  expect(f.sandbox.ensureLabviewCommandWrapper.mock.invocationCallOrder[0]).toBeLessThan(f.sandbox.ensureLabviewCommandReferences.mock.invocationCallOrder[0]);
+});
+it("does not touch the references VI when a wrapper cannot be prepared", async () => {
+  const f = fixture(); f.sandbox.ensureLabviewCommandWrapper.mockRejectedValue(new Error("wrapper failed"));
+  await expect(f.run()).rejects.toThrow("wrapper failed"); expect(f.sandbox.ensureLabviewCommandReferences).not.toHaveBeenCalled();
 });
 it("rejects a cached command whose source no longer validates before invoking NI", async () => {
   const f = fixture(); f.sandbox.prepareBdxBindings.mockResolvedValue({ catalog: { commands: [] }, definitionJson: "empty" });
