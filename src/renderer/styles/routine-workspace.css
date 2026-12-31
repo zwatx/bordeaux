@@ -72,6 +72,10 @@
 .rt-step-title{min-width:0;color:var(--txt);font-size:13px;font-weight:500;line-height:17px;overflow-wrap:anywhere}
 .rt-step-flag{flex:none;width:6px;height:6px;border-radius:50%;background:var(--warn)}
 .rt-step-body .rt-step-flag{order:1}
+/* The mark stays beside a wrapped name, and quiet text that wraps under the name starts at its left edge. */
+.rt-step-title:has(~.rt-step-flag){max-width:calc(100% - 16px)}
+.rt-step-body:has(>:is(.rt-step-kind,.rt-step-meta.motion)):not(:has(>.rt-step-flag))>.rt-step-title{flex-grow:1}
+.rt-step-body:not(:has(>.rt-step-flag))>:is(.rt-step-kind,.rt-step-meta.motion){margin-left:0}
 /* Pose jumps by size: a small one is a quiet gray dot, a large one a red dot with a ring. */
 .rt-step-flag[data-jump="small"]{background:var(--txt-3)}
 .rt-step-flag[data-jump="large"]{width:8px;height:8px;background:var(--bad);box-shadow:0 0 0 2px var(--bad-soft)}

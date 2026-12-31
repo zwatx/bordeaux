@@ -370,8 +370,8 @@ export function StepInspector(props) {
   // Change command ranks and groups commands exactly like Add, including use in this routine and project.
   const usage = React.useMemo(() => commandUsage(props.routines, paths, routine), [props.routines, paths, routine]);
   if (!node) return null;
-  // Command and output problems are explained once, beside their recovery control (picker or branch editor).
-  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only', 'command-arguments'] : node.type === 'repeat' ? ['stop-schema-changed'] : A.isRoutineMotion(node) ? ['command-arguments'] : [];
+  // Command, output and missing-path problems are explained once, beside their recovery control (picker, branch editor or Choose a path).
+  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only', 'command-arguments'] : node.type === 'repeat' ? ['stop-schema-changed'] : A.isRoutineMotion(node) ? ['command-arguments'] : node.type === 'path' ? ['path-missing'] : [];
   const issues = (props.issues || []).filter((issue) => issue.nodeId === node.id && !OWNED.includes(issue.code));
   const set = (patch) => acq.set(node.id, patch);
   const seg = (run?.segs || []).find((s) => s.nodeId === node.id);

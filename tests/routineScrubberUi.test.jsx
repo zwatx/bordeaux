@@ -114,7 +114,9 @@ describe('routine path choices', () => {
     expect(chosen).not.toContain('role="listbox"');
     const missing = render('gone');
     expect(missing).not.toContain('rt-kv'); expect(missing).not.toContain('Open in Paths');
-    expect(missing).toContain('The referenced path is unavailable.');
+    // The step's own problem list has the same fact; the inspector states it once.
+    const listed = render('gone', { issues: [{ nodeId: 'a', code: 'path-missing', severity: 'error', message: 'The referenced path is unavailable.' }] });
+    for (const html of [missing, listed]) expect(html.split('The referenced path is unavailable.')).toHaveLength(2);
     expect(missing).toMatch(/class="qbtn wide routine-change-path"[^>]*>Choose a path</);
     expect(render('gone', { paths: [] })).toContain('No paths yet. Create one in Paths.');
   });
