@@ -1,7 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { commandInputKey, routineCommandStepRunS } from '../src/core/commandLoads';
+import { validateProject } from '../src/core/validation';
+import { commandInputKey, routineCommandStepRunS, routineCommandWindows } from '../src/core/commandLoads';
 import { buildWaypoints, createDemoProject } from '../src/core/project/defaults';
 import { getPlanner } from '../src/core/planners';
 import { analyzeRoutinePower } from '../src/core/planners/trajectoryPower';
@@ -104,6 +105,42 @@ describe('routine Power report timing', () => {
     expect(timed.untimed).toEqual([]);
   });
 
+  it('keeps a validated tiny legacy run time finite on every loop clock', () => {
+    const r = robot(), project = { ...createDemoProject(), robot: r };
+    const invocation = use('spin', undefined, undefined, { loop: { until: { kind: 'time', seconds: 5 } } });
+    r.driveModel!.commandLoads = [{ commandId: 'spin', currentA: 10, runTimeS: 1e-308 }];
+    const routine = { id: 'auto', name: 'Auto', nodes: [cmd('loop', invocation), wait('after', 1)] };
+    project.routines = [routine]; project.activeRoutineId = routine.id;
+    expect(validateProject(project).ok).toBe(true);
+    const run = AUTO.buildRun(routine, project.paths, r, {});
+    expect(run.total).toBe(6);
+    const timed = routinePowerRun(run, r);
+    expect(timed).toMatchObject({ run: { total: 6 }, untimed: [] });
+    expect(routineCommandWindows(r, [{ invocation, t0: 0, t1: 5 }], 6)).toMatchObject([{ startTimeS: 0, endTimeS: 5 }]);
+  });
+
+  it('omits an unestimated time loop from both preview clocks', () => {
+    const loop = { loop: { until: { kind: 'time' as const, seconds: 5 } } };
+    const { r, run } = preview([cmd('spin', use('spin', 10, undefined, loop)), wait('after', 1)]);
+    expect(run).toMatchObject({ total: 1, steps: [{ dur: 0, timing: 'unknown' }, { t0: 0, t1: 1 }] });
+    expect(AUTO.durationNotes(run)).toContain('1 untimed step not counted');
+    expect(routinePowerRun(run, r)).toMatchObject({ run: { total: 1 }, untimed: [{ nodeId: 'spin' }] });
+  });
+
+  it('bounds a group with a conditional wait', () => {
+    const conditional = { ...wait('stop', 2), ends: { endWhen: { source: 'condition', conditionId: 'ready' } } } as RoutineNode;
+    const { run } = preview([group('g', 'sequential', [conditional, wait('after', 1)])]);
+    expect(run.groupSpans[0]).toMatchObject({ timing: 'upperBound', t1: 3 });
+    expect(run.steps[0].timing).toBe('upperBound');
+    expect(AUTO.previewTotalLabel(run)).toBe('≤ 3.00 s');
+  });
+
+  it('shows an exact total when a longer parallel wait ends the group', () => {
+    const conditional = { ...wait('stop', 2), ends: { endWhen: { source: 'condition', conditionId: 'ready' } } } as RoutineNode;
+    const { run } = preview([group('g', 'parallel', [conditional, wait('longer', 3)])]);
+    expect(run.duration).toMatchObject({ minS: 3, maxS: 3, usesLimits: true });
+    expect(AUTO.previewTotalLabel(run)).toBe('3.00 s');
+  });
   it('times parallel and sequential groups on the preview\'s clock', () => {
     const nodes = (mode: 'parallel' | 'sequential') => [wait('before', 0.5), group('g', mode, [cmd('spin', use('spinUp', 60, 2)), wait('w', 1)]), wait('after', 0.5)];
     const parallel = preview(nodes('parallel')), sequential = preview(nodes('sequential'));
@@ -132,11 +169,12 @@ describe('routine Power report timing', () => {
     const nodes = [
       wait('w', 1), cmd('Spin shooter', use('spinUp', 60)),
       group('g', 'parallel', [cmd('Feed', use('feed')), wait('w2', 1)]),
+      cmd('Intake', use('intake')),
     ];
     const missing = preview(nodes), timed = routinePowerRun(missing.run, missing.r);
-    expect(timed.untimed.map((step: { nodeId: string; runTimeHelps: boolean }) => [step.nodeId, step.runTimeHelps])).toEqual([['Spin shooter', true], ['Feed', true]]);
+    expect(timed.untimed.map((step: { nodeId: string; runTimeHelps: boolean }) => [step.nodeId, step.runTimeHelps])).toEqual([['Spin shooter', true], ['Feed', true], ['Intake', true]]);
     expect(untimedRoutineMessage(timed.untimed, missing.routine)).toBe(
-      'A whole-routine estimate needs every step\'s duration. Add a Runs for to Spin shooter (step 2) and Feed (in step 3), or analyze the routine’s paths individually.');
+      'A whole-routine estimate needs every step\'s duration. Add a Runs for to Spin shooter (step 2), Feed (step 4) and Intake (step 6), or analyze the routine’s paths individually.');
     // A step that ends on a condition (an output loop) is named with that reason; a Runs for can't time it.
     const outputLoop = { loop: { until: { kind: 'output', output: 'done', schema: { kind: 'boolean' }, operator: 'eq', value: true } } } as unknown as Partial<CommandInvocation>;
     const other = preview([cmd('Aim', use('aim', 10, 1, outputLoop))]);
@@ -218,12 +256,13 @@ describe('routine Power report timing', () => {
     expect(report.peakMechanismCurrentA).toBe(85);
   });
 
-  it('counts a step that ends on a condition as unknown, even with a Runs for, and says why', () => {
+  it('leaves a conditional command untimed, even with a Runs for, and says why', () => {
     const ready = { endWhen: { source: 'condition', conditionId: 'ready' } };
     const { r, run, routine } = preview([cmd('Feed', use('feed', 20, 3), { ends: ready }), wait('after', 1)]);
     const timed = routinePowerRun(run, r);
     expect(timed.untimed).toEqual([expect.objectContaining({ nodeId: 'Feed', runTimeHelps: false, condition: true })]);
-    expect(timed.run.steps.find((step: Step) => step.nodeId === 'Feed')).toMatchObject({ timing: 'unknown' });
+    expect(run.steps[0]).toMatchObject({ timing: 'unknown', dur: 0 });
+    expect(timed.run.steps[0]).toMatchObject({ timing: 'unknown', dur: 0 });
     expect(untimedRoutineMessage(timed.untimed, routine)).toBe(
       'A whole-routine estimate needs every step\'s duration. Feed (step 1) can’t be timed: its end depends on a condition. Analyze the routine’s paths individually instead.');
     // A wait that ends on a condition is named the same way.

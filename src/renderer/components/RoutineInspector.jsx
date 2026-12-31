@@ -263,6 +263,7 @@ function PreviewTime({ node, robot }) {
   const value = timing === 'estimate' || timing === 'upperBound' ? A.timingPrefix(timing) + fmt(durS)
     : until?.kind === 'output' ? 'Until result' : 'Untimed';
   const hint = timing === 'estimate' ? 'Estimated from its ' + fmt(runTimeS) + ' Runs for. Preview only; the robot does not use it.'
+    : node.ends?.endWhen ? 'The command can stop early on its end condition, so its duration is unknown.'
     : timing === 'upperBound' ? (runTimeS !== undefined ? 'Its Runs for reaches the time limit, so the preview uses the limit.' : 'Up to its time limit. A Runs for in its power estimate would estimate it.')
     : until?.kind === 'output' ? 'Runs until its result matches, so the preview cannot time it.'
     : until?.kind === 'time' ? 'The last run may finish after the loop time, so it is not counted. A Runs for in its power estimate would estimate it.'

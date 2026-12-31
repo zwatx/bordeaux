@@ -112,7 +112,7 @@ describe("runtime motion authoring", () => {
     expect(run.total).toBeGreaterThan(0);
     expect(AUTO.poseAt(run, run.total, project.robot)).toBeNull();
     expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: true, selectedId: "after" }).map((seg: { nodeId: string }) => seg.nodeId)).toEqual(["before"]);
-    expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: false, selectedId: "after" })).toMatchObject([{ nodeId: "after", state: "focus" }]);
+    expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: false, selectedId: "after" })).toMatchObject([{ nodeId: "after", step: 3, state: "focus" }]);
   });
 
   it("closes the preview span when runtime motion starts inside a sequential group", () => {

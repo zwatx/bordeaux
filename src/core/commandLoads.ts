@@ -203,7 +203,9 @@ function timeAfterDistance(samples: readonly TrajectorySample[], timeS: number, 
  * uses this for its run time estimates, so a loop is timed the same way there and in command load windows.
  */
 export function loopRunsSpanS(limitSpanS: number, runTimeS: number): number {
-  return Math.max(1, Math.ceil(limitSpanS / runTimeS - 1e-9)) * runTimeS;
+  const runs = limitSpanS / runTimeS;
+  // At this scale one more run cannot change the span reliably, and the quotient can overflow.
+  return runs >= 2 ** 53 ? limitSpanS : Math.max(1, Math.ceil(runs - 1e-9)) * runTimeS;
 }
 
 /**

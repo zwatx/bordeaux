@@ -902,13 +902,11 @@ export function RoutinePanel(props) {
       return { meta: exitTo ? plainText(['Leaves the repeat and ', ...continuePhrase(exitTo, paths, catalog, false)]) : 'Leaves the repeat' };
     }
     if (node.type === 'function' && node.cat === 'command') {
-      const command = catalog?.commands?.find((item) => item.id === node.invocation?.commandId);
-      const output = node.outputBranch && A.branchOutputs(command).find((item) => item.name === node.outputBranch.output);
       const timing = A.commandTiming(node, robot).timing;
       // The row's tooltip says where an estimate comes from, or where an untimed command could get one.
       const time = timing === 'estimate' ? 'Preview estimate from its Runs for'
-        : timing === 'unknown' && node.invocation?.commandId && node.invocation.loop?.until?.kind !== 'output' ? 'Untimed: add a Runs for to its power estimate' : '';
-      return { meta: [(node.outputBranch ? 'Then branch on ' + (output?.label || node.outputBranch.output) + ' · ' : '') + endsPhrase(node, routine, catalog), time].filter(Boolean).join(' · '), dur: durationOf(node) };
+        : timing === 'unknown' && !node.ends?.endWhen && node.invocation?.commandId && node.invocation.loop?.until?.kind !== 'output' ? 'Untimed: add a Runs for to its power estimate' : '';
+      return { meta: [endsPhrase(node, routine, catalog), time].filter(Boolean).join(' · '), dur: durationOf(node) };
     }
     return { meta: 'Unsupported step · ignored by the preview', problem: 'warn' };
   }
@@ -930,7 +928,6 @@ export function RoutinePanel(props) {
     if (node.type === 'function' && node.cat === 'command') {
       const until = node.invocation?.loop?.until, { durS, timing } = A.commandTiming(node, robot);
       if (timing === 'estimate' || timing === 'upperBound') return A.timingPrefix(timing) + fmt(durS);
-      if (until?.kind === 'time' && Number.isFinite(until.seconds)) return fmt(until.seconds);
       if (until?.kind === 'output') return 'Until result';
       return 'Untimed';
     }

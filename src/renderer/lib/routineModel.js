@@ -63,20 +63,20 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
    * runs (Runs for), its own or the one `robot` inherits. With one, the step is an estimate: one run, or for a time
    * loop the whole runs that start before its limit, counted as command load windows count them (loopRunsSpanS). A
    * time limit still wins: when the estimate reaches it or the run time is unknown, the step uses the upper bound.
-   * Without a run time or time limit, a time loop draws its limit but stays untimed (its last run may finish later). Anything
-   * else is untimed. An output loop's run count is unknown, so a run time never estimates it. Estimates are preview
-   * only: they never reach the robot.
+   * Without a usable estimate or time limit the step is untimed. Estimates are preview only.
    */
   function commandTiming(node, robot) {
     const until = node?.invocation?.loop?.until;
     const limitS = Number.isFinite(node?.ends?.timeoutS) ? node.ends.timeoutS : undefined;
+    if (node?.ends?.endWhen) return limitS === undefined ? { durS: 0, timing: 'unknown' } : { durS: limitS, timing: 'upperBound' };
     const loopS = until?.kind === 'time' && Number.isFinite(until.seconds) && until.seconds > 0 ? until.seconds : undefined;
     const saved = node?.invocation?.commandId && robot ? commandUseEstimate(node.invocation, robot)?.runTimeS : undefined;
     const runTimeS = Number.isFinite(saved) && saved > 0 ? saved : undefined;
     const estimateS = runTimeS === undefined ? undefined : !until ? runTimeS : loopS !== undefined ? loopRunsSpanS(loopS, runTimeS) : undefined;
-    if (estimateS !== undefined) return limitS !== undefined && limitS <= estimateS ? { durS: limitS, timing: 'upperBound', runTimeS } : { durS: estimateS, timing: 'estimate', runTimeS };
-    if (limitS !== undefined) return { durS: limitS, timing: 'upperBound' };
-    if (loopS !== undefined) return { durS: loopS, timing: 'unknown' };
+    if (limitS !== undefined && (estimateS === undefined || limitS <= estimateS)) {
+      return estimateS === undefined ? { durS: limitS, timing: 'upperBound' } : { durS: limitS, timing: 'upperBound', runTimeS };
+    }
+    if (estimateS !== undefined) return { durS: estimateS, timing: 'estimate', runTimeS };
     return { durS: 0, timing: 'unknown' };
   }
 
@@ -87,8 +87,8 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     if (groupHasDrive(node)) return 'unknown';
     let timing = 'exact';
     walk(node?.nodes, (child) => {
-      if (child.type !== 'function') return;
-      const next = commandTiming(child, robot).timing;
+      const next = child.type === 'builtin' && child.ends?.endWhen ? 'upperBound'
+        : child.type === 'function' ? commandTiming(child, robot).timing : 'exact';
       if (TIMING_RANK[next] > TIMING_RANK[timing]) timing = next;
     });
     return timing;
@@ -101,7 +101,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   /** A trace's total time as the transport and the routine library show it: any estimate makes it "≈", else a limit "≤". */
   function previewTotalLabel(run) {
     const duration = run.duration || { maxS: run.total, unknownCount: 0, estimateCount: 0, usesLimits: false };
-    const prefix = duration.estimateCount > 0 ? '≈ ' : duration.maxS !== null && duration.usesLimits ? '≤ ' : '';
+    const prefix = duration.estimateCount > 0 ? '≈ ' : duration.maxS !== null && duration.minS < duration.maxS ? '≤ ' : '';
     return prefix + UnitPrefs.format(run.total || 0, 's', 2);
   }
   /**
@@ -623,7 +623,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
         if (previewed.has(node.id)) continue;
         const path = derivePathNode(node, pathsById, robot, plannerId, plannedValues, derivedPaths, derivePath);
         if (!path?.pts?.length || !Number.isFinite(path.total)) continue;
-        result.referencePaths.set(node.id, { nodeId: node.id, kind: 'path', label: path.doc.name, pts: path.pts,
+        result.referencePaths.set(node.id, { nodeId: node.id, kind: 'path', step: numbers.get(node.id), label: path.doc.name, pts: path.pts,
           t0: 0, t1: path.total, deriv: path.deriv, doc: path.doc });
       }
     }
@@ -1182,7 +1182,7 @@ export function routinePowerRun(run, robot) {
       const before = ends.timeoutS < loopS - TIME_EPS, atLoop = !before && ends.timeoutS <= loopS + TIME_EPS;
       if (before || (atLoop && ends.onTimeout !== 'endRoutine')) { runS = ends.timeoutS; timedOut = before; }
     }
-    const dur = runS ?? step.dur, timing = condition && invocation ? 'unknown' : runS !== undefined ? 'exact' : step.timing;
+    const dur = runS ?? step.dur, timing = runS !== undefined ? 'exact' : step.timing;
     // The limit stops a run that would outlast it; with End routine, nothing after that moment runs.
     if (timedOut && ends?.onTimeout === 'endRoutine') endS = Math.min(endS, t0 + runS);
     timedSteps.push({ ...step, t0, t1: t0 + dur, dur, timing, condition, runTimeHelps: Boolean(invocation && !condition && routineStepTimedByRunTime(invocation)) });

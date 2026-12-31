@@ -96,17 +96,17 @@ describe('routine group model operations', () => {
   it('previews a parallel group as long as its longest step and a sequence as their sum', () => {
     const run = (mode: 'parallel' | 'sequential') => AUTO.buildRun({ nodes: [wait('before', .5), group('g', mode, [wait('w1', 1), cmd('c', timeLoop(3)), wait('w2', 2)]), wait('after', .5)] }, [], {}, {}, 'profiledSpline', null, {});
     const parallel = run('parallel'), sequence = run('sequential');
-    expect(parallel.total).toBeCloseTo(4);
-    expect(sequence.total).toBeCloseTo(7);
-    expect(parallel.groupSpans).toEqual([expect.objectContaining({ nodeId: 'g', mode: 'parallel', t0: .5, t1: 3.5 })]);
+    expect(parallel.total).toBeCloseTo(3);
+    expect(sequence.total).toBeCloseTo(4);
+    expect(parallel.groupSpans).toEqual([expect.objectContaining({ nodeId: 'g', mode: 'parallel', t0: .5, t1: 2.5 })]);
     const starts = Object.fromEntries(parallel.steps.map((step: Step) => [step.nodeId, [step.t0, step.t1]]));
-    expect(starts).toMatchObject({ w1: [.5, 1.5], c: [.5, 3.5], w2: [.5, 2.5], after: [3.5, 4] });
+    expect(starts).toMatchObject({ w1: [.5, 1.5], c: [.5, .5], w2: [.5, 2.5], after: [2.5, 3] });
     // Steps stay ordered by end time so the playhead lookup remains exact.
     expect(parallel.steps.map((step: Step) => step.t1)).toEqual([...parallel.steps.map((step: Step) => step.t1)].sort((a, b) => a - b));
     expect(AUTO.stepAt(parallel, 2) >= 0 && parallel.steps[AUTO.stepAt(parallel, 2)].nodeId).toBe('w2');
-    // The time loop is drawn for its limit, but its last run finishes on its own, so the total isn't claimed as known.
+    // The last run can finish after the loop time. Without an estimate its time is omitted.
     expect(parallel.duration).toMatchObject({ unknownCount: 1, maxS: null });
-    expect(run('parallel').steps.find((step: Step) => step.nodeId === 'c')).toMatchObject({ timing: 'unknown', dur: 3 });
+    expect(run('parallel').steps.find((step: Step) => step.nodeId === 'c')).toMatchObject({ timing: 'unknown', dur: 0 });
   });
   it('keeps a time loop across a command change and an output loop only on a matching output', () => {
     const command = { id: 'next', outputs: [{ name: 'finished', schema: boolean }] };

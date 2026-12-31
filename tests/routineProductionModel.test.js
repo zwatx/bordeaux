@@ -135,13 +135,16 @@ describe('bounded chosen preview and freshness intent', () => {
     expect(trace.duration).toMatchObject({ minS: 1, maxS: null, unknownCount: 2, estimateCount: 5, usesLimits: true });
     expect(trace.total).toBeCloseTo(1 + 0.3 + 0.3 + 2 + 1.2 + 0.6, 9);
     // A time loop counts the runs that start before its limit, as command load windows do.
-    expect(AUTO.commandTiming({ invocation: { commandId: 'Acquire', loop: { until: { kind: 'time', seconds: 0.9 } } } }, robot.driveModel).durS).toBeCloseTo(0.9, 9);
+    expect(AUTO.commandTiming({ invocation: { commandId: 'Acquire', loop: { until: { kind: 'time', seconds: 0.9 } } } }, robot)).toMatchObject({ durS: expect.closeTo(0.9, 9), timing: 'estimate', runTimeS: 0.3 });
+    const override = command('use', { invocation: { commandId: 'Acquire', arguments: {},
+      power: { robot: { currentA: 5, runTimeS: 0.6, inputKey: 'saved' } } } });
+    expect(AUTO.commandTiming(override, { ...robot, id: 'robot' })).toEqual({ durS: 0.6, timing: 'estimate', runTimeS: 0.6 });
     expect(AUTO.commandTiming(command('x'), undefined)).toEqual({ durS: 0, timing: 'unknown' });
     const loopWithTimeout = command('bounded', {
       invocation: { commandId: 'Unset', arguments: {}, loop: { until: { kind: 'time', seconds: 4 } } },
       ends: { timeoutS: 2, onTimeout: 'continue' },
     });
-    expect(AUTO.commandTiming(loopWithTimeout, robot.driveModel)).toEqual({ durS: 2, timing: 'upperBound' });
+    expect(AUTO.commandTiming(loopWithTimeout, robot)).toEqual({ durS: 2, timing: 'upperBound' });
     const group = (nodes) => estimate([{ id: 'g', type: 'group', mode: 'parallel', nodes }]);
     expect(group([command('a'), slow('b')])).toMatchObject({ total: 3, groupSpans: [{ timing: 'estimate', t0: 0, t1: 3 }], duration: { maxS: null, unknownCount: 0 } });
     expect(group([command('a'), command('b', { invocation: { commandId: 'Unset', arguments: {} } })]).groupSpans[0].timing).toBe('unknown');
