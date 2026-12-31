@@ -4,7 +4,7 @@ import { PointerDrag } from '../hooks/usePointerDrag';
 import { PathLinks } from '../lib/pathLinks';
 import { PM } from '../lib/pathMath';
 import { UnitPrefs } from '../lib/unitPreferences';
-import { commandExtent, fAtT, featureFraction, featurePositionPatch, labelWidth as textWidth, layoutCommandLane, niceStep, tAtF, vAtT, waypointInsertionAt, zoneFractions } from './pathTimelineModel';
+import { commandExtent, fAtT, featureFraction, featurePositionPatch, labelWidth as textWidth, layoutCommandLane, niceStep, stepFraction, tAtF, vAtT, waypointInsertionAt, zoneFractions } from './pathTimelineModel';
 import { displayedPoseAtTime } from '../lib/pathHover';
 import { TAGS_SEEN_FULL, tagsSeenAt } from '../lib/tagCoverage';
 import { isWholeIssue } from './planProblems';
@@ -697,10 +697,9 @@ export function PathTimeline({ doc, derived, tl, robot, sel, select, edit, actio
         onKeyDown: (event) => {
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault(); event.stopPropagation();
-            const next = clamp(chip.t + (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 0.5 : 0.05), 0, T);
-            const f = fAtT(tl, next);
-            // At either end, or inside a stop's wait, time moves but the command's place does not.
-            if (changed(f, featureFraction(chip.marker, derived), 1e-6)) actions.setMarker(chip.index, featurePositionPatch(chip.marker, f, derived));
+            const here = featureFraction(chip.marker, derived);
+            const f = stepFraction(tl, here, (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 0.5 : 0.05));
+            if (changed(f, here, 1e-6)) actions.setMarker(chip.index, featurePositionPatch(chip.marker, f, derived));
           } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); select('em', chip.index); }
         } },
         h('span', { className: 'pt-diamond', 'aria-hidden': true }),

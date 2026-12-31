@@ -775,7 +775,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
 
         h('div', { className: 'cgroup-h' }, 'Endpoints'),
         h('div', { className: 'grid2' },
-          endpointSpeed(0), endpointSpeed(n - 1)),
+          endpointSpeed(0), n > 1 && endpointSpeed(n - 1)),
         h(ConstraintsBody, {
           c: doc.constraints,
           ceilings: PM.limitCeilings(robot, doc),
@@ -843,7 +843,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
           : waypointHeadingMode === 'tangent'
             ? h(React.Fragment, null,
                 h('div', { className: 'hint' }, h(Icon, { name: 'compass', size: 14 }), 'Follows the path tangent. A manual heading overrides this segment.'),
-                h('button', { className: 'qbtn wide', type: 'button', style: { marginTop: '4px' }, onClick: () => { actions.setSegmentHeadingMode(headingSegment, 'manual'); actions.faceWaypoint(i, 'tangent'); } }, h(Icon, { name: 'compass', size: 14 }), 'Set manual heading on segment'))
+                h('button', { className: 'qbtn wide', type: 'button', style: { marginTop: '4px' }, onClick: () => actions.faceWaypoint(i, 'tangent', headingSegment) }, h(Icon, { name: 'compass', size: 14 }), 'Set manual heading on segment'))
             : isAnchor
               ? h(React.Fragment, null,
                   h(Num, { label: isStart ? 'Initial robot facing' : 'Final robot facing', value: wrapDegrees((w.theta || 0) + facingOffset), unit: '\u00b0', step: 1, precision: 1, onChange: (v) => actions.setWp(i, { theta: onTurnOf((w.theta || 0) + facingOffset, v) - facingOffset }) }),

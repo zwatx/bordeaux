@@ -69,7 +69,7 @@ import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { markerInvocations } from "../../core/markerCommands";
 import { blankPath, buildWaypoints as buildWps, clampWorldPoint as clampWorld, clone, createStarterProject } from "../../core/project/defaults";
 import { blankProject, blankRoutine, routineState, uniqueItemName, withRoutineState } from "../lib/editorProject";
-import { alignWaypointHandles, duplicateWaypoint, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
+import { alignWaypointHandles, duplicateWaypoint, facingOffsetDeg, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
 import { createPlaybackStore } from "../lib/playbackStore";
 import { createPathHoverStore } from "../lib/pathHoverStore";
 import { useRoutinePlanning } from "../hooks/useRoutinePlanning";
@@ -1265,6 +1265,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const path = current.paths.find((candidate) => candidate.id === entry.path.id);
         if (!path) return null;
         writeDoc(withLibraryFields(entry.path, path));
+        // Selection is by position, so when this step adds or removes items of that kind it would point at another one.
+        const list = { wp: 'waypoints', seg: 'waypoints', rt: 'targets', em: 'markers', cr: 'ranges' }[sel.kind];
+        if (list && path.id === docRef.current?.id && (path[list] || []).length !== (entry.path[list] || []).length) setSel({ kind: null, idx: -1 });
         return { ...entry, path: editablePath(path) };
       }
       if (entry.kind === 'routines') {
@@ -1843,14 +1846,16 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       return d;
     }), [commit, derived]);
     const setWaypointHeading = useCallback((i, deg) => mutate((d) => setWaypointFacing(d, i, deg)), [mutate]);
-    const faceWaypoint = useCallback((i, mode) => {
+    // `manualSegment` also takes that segment's heading by hand, in the same edit.
+    const faceWaypoint = useCallback((i, mode, manualSegment) => {
       if (!docRef.current.waypoints[i]) return;
       return commit((d) => {
         const w = d.waypoints[i]; let deg = w.theta || 0;
         if (mode === 'next' && d.waypoints[i + 1]) { const t = d.waypoints[i + 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
         else if (mode === 'prev' && d.waypoints[i - 1]) { const t = d.waypoints[i - 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
         else if (mode === 'tangent') { const idx = (derived.wpIdx && derived.wpIdx[i]) || 0; const p = derived.sample.pts[idx]; if (p) deg = (p.heading || 0) * 180 / Math.PI; }
-        return setWaypointFacing(d, i, deg - (i === 0 && d.driveBackward ? 180 : 0));
+        if (d.waypoints[manualSegment]) d.waypoints[manualSegment].segmentHeadingMode = 'manual';
+        return setWaypointFacing(d, i, deg - facingOffsetDeg(d, i));
       });
     }, [commit, derived]);
     const headingMenu = useCallback((i, x, y, returnFocus) => {
