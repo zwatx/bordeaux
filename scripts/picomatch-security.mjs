@@ -67,7 +67,7 @@ export function auditFailures(report, copies, tarCopies = []) {
       // No package-wide exemption: only reviewed advisories on the verified copies.
       if (["info", "low", "moderate"].includes(via.severity)) return false;
       const on = (verified) => entry.nodes?.length && entry.nodes.every(node => verified.includes(node));
-      if (name === "tar" && via.severity === "high" && tarAdvisories.has(via.url) && on(tarCopies)) return false;
+      if (name === "tar" && entry.severity === "high" && via.severity === "high" && tarAdvisories.has(via.url) && on(tarCopies)) return false;
       return !(name === "picomatch" && via.url === advisory && on(copies));
     });
   };

@@ -167,15 +167,17 @@ release builds.
 
 ## Temporary tar audit exception
 
-As of 2026-12-02, eighteen high tar advisories, including symlink escapes from the
+As of 2026-12-31, twenty-one high tar advisories, including symlink escapes from the
 extraction folder, are fixed only in tar 8. tar 8 is a new API, and node-gyp and
-app-builder-lib still require tar 7. node-gyp pipes the Node headers download
+app-builder-lib still require tar 7 here. node-gyp pipes the Node headers download
 through `tar.extract()` as a stream, and app-builder-lib calls the v7
 `create(options, files)`. Overriding tar to 8 breaks both.
 
-In this repository tar only unpacks build-time downloads (Node headers, Electron)
-fetched over HTTPS and checked against their checksums, and archives our own
-build. It is absent from production dependencies.
+In this repository tar only unpacks build-time downloads fetched over HTTPS and
+archives our own build. It is absent from production dependencies. node-gyp
+extracts the Node headers into a temporary folder before it compares their
+checksum, so a tampered download could act during a build; that step trusts
+nodejs.org over HTTPS.
 
 `npm run audit:dependencies` accepts exactly the advisories listed in
 `scripts/build-only-tar.mjs`, and only while every locked tar is 7.5.24 and
