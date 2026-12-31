@@ -14,6 +14,9 @@
 // - Hover-only row controls stay hidden after a touch press.
 // - A long press beside a waypoint (not on it) cannot grab it; Undo leaves a long-press drag behind.
 // - Chromium's own trackpad pinch (synthesized as a mouse-source pinch gesture) zooms the wrong way or not at all.
+// - On a touchscreen Mac, which sends a dragging finger as scrolling after jumping the cursor to it, a finger on or
+//   beside a waypoint pans instead of dragging it, a finger on empty field zooms, or a trackpad scroll with the cursor
+//   over a waypoint drags it instead of panning. A tap there beside a waypoint does not select it.
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -81,6 +84,24 @@ const toField = (p) => evaluate((p) => {
 }, p);
 const lastWheel = () => evaluate(() => window.__lastFieldWheel);
 const near = (a, b, tolerance, label) => assert.ok(Math.abs(a - b) <= tolerance, `${label}: ${a} vs ${b}`);
+// DevTools mouse moves carry movement, as a mouse or trackpad does. A touchscreen Mac first jumps the cursor to the
+// finger with no movement; neither injection path reliably reports a zero-movement jump, so that one move is a DOM
+// event (the unit tests check the recorded hardware shapes). The finger's press or scroll then goes through Chromium.
+const cursorTo = async (p) => { await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y }); await delay(30); };
+const fingerJump = async (p) => { await evaluate((p) => document.dispatchEvent(new MouseEvent('mousemove', { clientX: p.x, clientY: p.y, movementX: 0, movementY: 0, bubbles: true })), p); await delay(5); };
+async function mouseClick(p) {
+  await cursorTo(p);
+  for (const type of ['mousePressed', 'mouseReleased']) await dbg.sendCommand('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: 1 });
+  await delay(200);
+}
+async function macFingerDrag(from, by, home, steps = 10) {
+  await cursorTo(home);
+  await fingerJump(from);
+  for (let i = 0; i < steps; i++) { await wheel(from, -by.x / steps, -by.y / steps); await delay(12); }
+  await delay(80);
+  await cursorTo(home); // The Mac puts the cursor back once the finger lifts.
+  await delay(150);
+}
 const fit = async () => { await press(await centerOf('[aria-label="Fit field to view"]')); await delay(200); };
 
 app.whenReady().then(async () => {
@@ -97,6 +118,8 @@ app.whenReady().then(async () => {
       saved = structuredClone(original);
       win.setContentSize(width, height);
       await win.loadFile(path.resolve('dist-renderer/index.html'));
+      // A run that failed midway can leave "Scrolling on the field" set to Zooms; start from the default.
+      if (await evaluate(() => localStorage.getItem('bordeaux.fieldScroll'))) { await evaluate(() => localStorage.removeItem('bordeaux.fieldScroll')); await win.loadFile(path.resolve('dist-renderer/index.html')); }
       await focusWindow();
       await wait(() => evaluate(() => document.querySelectorAll('.pt-wp').length > 2 && document.querySelector('.fieldcol')?.dataset.planningReady === 'true'), 'editable path');
       if (process.env.FIELD_TOUCH_DEBUG) await evaluate(() => { window.__ptrLog = []; for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousedown', 'mousemove']) window.addEventListener(t, (e) => window.__ptrLog.push([t, e.pointerType, Math.round(e.clientX), Math.round(e.clientY), e.button, e.target.getAttribute?.('data-role')]), true); });
@@ -208,15 +231,26 @@ app.whenReady().then(async () => {
       await wait(async () => (await viewBox()).w !== vb3.w, 'plain scroll zooms when chosen');
       assert.ok((await viewBox()).w > vb3.w, 'Scrolling down zooms out');
       assert.equal(await evaluate(() => localStorage.getItem('bordeaux.fieldScroll')), 'zoom', 'The preference is kept on this computer');
-      await evaluate(() => localStorage.removeItem('bordeaux.fieldScroll'));
-      checks.push(`${width}: plain scroll pans by default and zooms when chosen`);
+      // A touchscreen Mac finger on empty field still pans with the finger when scrolling zooms.
+      await fit();
+      const vbZ = await viewBox(), fingerField = await toField(empty);
+      await macFingerDrag(empty, { x: 50, y: -40 }, { x: Math.round(field.x + 30), y: Math.round(field.y + 30) });
+      assert.equal((await viewBox()).w, vbZ.w, 'A Mac finger on empty field keeps the zoom');
+      const fingerFollowed = await toField({ x: empty.x + 50, y: empty.y - 40 });
+      near(fingerFollowed.x, fingerField.x, 1, 'A Mac finger pans with the finger (x)'); near(fingerFollowed.y, fingerField.y, 1, 'A Mac finger pans with the finger (y)');
+      await press(await centerOf('.app-settings-trigger'));
+      await wait(() => evaluate(() => document.querySelector('.app-settings')?.open), 'global settings again');
+      await press(await centerOf('.app-settings [aria-label="Scrolling on the field"] button', 'Pans'));
+      await key('Escape');
+      await wait(() => evaluate(() => !document.querySelector('.app-settings')?.open && localStorage.getItem('bordeaux.fieldScroll') === 'pan'), 'scrolling pans again');
+      checks.push(`${width}: plain scroll pans by default and zooms when chosen; a Mac finger still pans`);
 
       // Long press then drag (a right-button drag on a touchscreen Mac) beside a waypoint grabs it, keeps the grab offset,
       // moves it and opens no menu; one Undo puts it back.
       await fit();
       const right = (await waypoints())[1];
       const start = { x: Math.round(right.x + 16), y: Math.round(right.y - 6) }, end = { x: start.x - 50, y: start.y + 35 };
-      win.webContents.sendInputEvent({ type: 'mouseMove', ...start });
+      await fingerJump(start);
       win.webContents.sendInputEvent({ type: 'mouseDown', button: 'right', clickCount: 1, ...start });
       for (let i = 1; i <= 6; i++) { win.webContents.sendInputEvent({ type: 'mouseMove', button: 'right', x: Math.round(start.x + (end.x - start.x) * i / 6), y: Math.round(start.y + (end.y - start.y) * i / 6), modifiers: ['rightButtonDown'] }); await delay(20); }
       win.webContents.sendInputEvent({ type: 'mouseUp', button: 'right', clickCount: 1, ...end });
@@ -224,10 +258,66 @@ app.whenReady().then(async () => {
       const dragged = (await waypoints())[1];
       near(dragged.x, start.x + (end.x - start.x) + (right.x - start.x), 2, 'Right-button drag moves x'); near(dragged.y, start.y + (end.y - start.y) + (right.y - start.y), 2, 'Right-button drag moves y');
       assert.equal(await evaluate(() => !!document.querySelector('[role="menu"]')), false, 'No menu opens for a long-press drag');
-      assert.equal(await evaluate(() => document.documentElement.dataset.input), 'mouse', 'A mouse press marks mouse input');
+      assert.equal(await evaluate(() => document.documentElement.dataset.input), 'touch', 'A Mac long press marks touch input');
       await key('z', ['meta']);
       await wait(async () => { const now = (await waypoints())[1]; return Math.hypot(now.x - right.x, now.y - right.y) < 0.5; }, 'one Undo restores the long-press drag');
       checks.push(`${width}: right-button (long-press) drag beside a waypoint moves it without a menu; one Undo`);
+
+      // Touchscreen Mac: a finger beside waypoint 2 drags it as scrolling, keeping its grab offset; one Undo puts it back.
+      await fit();
+      const home = { x: Math.round(field.x + 30), y: Math.round(field.y + 30) };
+      const macWp = (await waypoints())[2], vbMac = await viewBox();
+      // A point about 12 px from the waypoint's centre that is nearer the waypoint than any other handle.
+      const macFrom = await evaluate((i) => {
+        const box = (el) => el.getBoundingClientRect(), edge = (b, x, y) => Math.hypot(Math.max(b.left - x, 0, x - b.right), Math.max(b.top - y, 0, y - b.bottom));
+        const wpBox = box(document.querySelector(`.fieldsvg rect[data-role="wp"][data-idx="${i}"]`));
+        // Handle-sized parts attract a finger (see pickTouchHandle and touchHandleAt); groups and long arms do not.
+        const heads = [...document.querySelectorAll('.fieldsvg [data-role]:not([data-role="wp"])')].filter((el) => !el.querySelector('[data-role]')).map(box).filter((b) => b.width <= 48 && b.height <= 48);
+        const cx = wpBox.left + wpBox.width / 2, cy = wpBox.top + wpBox.height / 2;
+        for (let a = 0; a < 16; a++) {
+          const x = Math.round(cx + 12 * Math.cos(a * Math.PI / 8)), y = Math.round(cy + 12 * Math.sin(a * Math.PI / 8));
+          if (heads.every((b) => edge(b, x, y) > edge(wpBox, x, y) + 4)) return { x, y };
+        }
+        return null;
+      }, 2);
+      assert.ok(macFrom, 'A point beside waypoint 2 that is nearer it than any other handle');
+      await macFingerDrag(macFrom, { x: 60, y: 45 }, home);
+      const macMoved = (await waypoints())[2];
+      near(macMoved.x - macWp.x, 60, 2.5, 'A Mac finger drags the waypoint in x'); near(macMoved.y - macWp.y, 45, 2.5, 'A Mac finger drags the waypoint in y');
+      assert.deepEqual(await viewBox(), vbMac, 'A Mac finger dragging a waypoint does not pan the field');
+      assert.equal(await selectedWaypoint(), 2, 'The Mac finger selects the waypoint it drags');
+      assert.equal(await evaluate(() => document.documentElement.dataset.input), 'touch', 'A Mac finger marks touch input');
+      await snapshot(`mac-finger-drag-${width}`);
+      await key('z', ['meta']);
+      await wait(async () => { const now = (await waypoints())[2]; return Math.hypot(now.x - macWp.x, now.y - macWp.y) < 0.5; }, 'one Undo restores the Mac finger drag');
+      checks.push(`${width}: a touchscreen Mac finger beside a waypoint drags it (scrolling after a cursor jump); one Undo`);
+
+      // A trackpad scroll with the cursor (moved there, not jumped) over a waypoint pans and leaves the waypoint alone.
+      await fit(); await delay(300);
+      const tpWp = (await waypoints())[1], vbTp = await viewBox(), tpAt = { x: Math.round(tpWp.x), y: Math.round(tpWp.y) };
+      await cursorTo({ x: tpAt.x - 40, y: tpAt.y + 30 }); await cursorTo({ x: tpAt.x - 15, y: tpAt.y + 10 }); await cursorTo(tpAt);
+      await wheel(tpAt, 30, 20);
+      await wait(async () => (await viewBox()).x !== vbTp.x, 'trackpad scroll over a waypoint pans');
+      await delay(200);
+      const tpView = await viewBox();
+      const tpEvent = await lastWheel();
+      near(tpView.x - vbTp.x, tpEvent.deltaX / ppu, 0.01, 'The trackpad scroll pans x'); assert.equal(tpView.w, vbTp.w, 'The trackpad scroll keeps the zoom');
+      await fit();
+      const tpAfter = (await waypoints())[1];
+      near(tpAfter.x, tpWp.x, 0.5, 'A trackpad scroll leaves the waypoint (x)'); near(tpAfter.y, tpWp.y, 0.5, 'A trackpad scroll leaves the waypoint (y)');
+      checks.push(`${width}: a trackpad scroll over a waypoint pans instead of dragging it`);
+
+      // A Mac tap (cursor jump, then a left click) 8 px beside waypoint 1 selects it without moving it; a mouse click marks mouse input.
+      const tapWp = (await waypoints())[1], macTap = { x: Math.round(tapWp.x - 8), y: Math.round(tapWp.y + 6) };
+      await cursorTo(home); await fingerJump(macTap);
+      for (const type of ['mousePressed', 'mouseReleased']) await dbg.sendCommand('Input.dispatchMouseEvent', { type, x: macTap.x, y: macTap.y, button: 'left', clickCount: 1 });
+      await delay(250);
+      assert.equal(await selectedWaypoint(), 1, 'A Mac tap beside a waypoint selects it');
+      const tapAfter = (await waypoints())[1];
+      near(tapAfter.x, tapWp.x, 0.5, 'A Mac tap does not nudge x'); near(tapAfter.y, tapWp.y, 0.5, 'A Mac tap does not nudge y');
+      await mouseClick(home);
+      assert.equal(await evaluate(() => document.documentElement.dataset.input), 'mouse', 'A mouse press marks mouse input');
+      checks.push(`${width}: a touchscreen Mac tap beside a waypoint selects it; a mouse click marks mouse input`);
     }
     assert.deepEqual(robotCalls, []);
     assert.deepEqual(errors, []);

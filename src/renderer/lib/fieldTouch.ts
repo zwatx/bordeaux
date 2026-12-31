@@ -2,6 +2,8 @@
 export const TOUCH_HANDLE_ROLES = new Set(["wp", "ct", "head", "rt", "rth", "em", "rs", "re", "look", "issue"]);
 /** Items a long press (which a touchscreen Mac sends as a right-button press) may drag. The heading control keeps its menu. */
 export const SECONDARY_DRAG_ROLES = new Set(["wp", "ct", "rt", "rth", "em", "rs", "re", "look"]);
+/** Items a dragging finger on a touchscreen Mac (which arrives as scrolling) moves. Anywhere else the finger pans. */
+export const FINGER_DRAG_ROLES = new Set([...SECONDARY_DRAG_ROLES, "head"]);
 
 /** How far beside a handle a finger may land, in CSS pixels, and how far it must move before it drags. */
 export const TOUCH_REACH_PX = 22;
