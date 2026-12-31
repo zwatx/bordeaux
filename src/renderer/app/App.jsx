@@ -1764,7 +1764,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const listed = Boolean(project.robots?.length);
     const selectedConnection = SERVED_BY_ROBOT ? undefined : robots.find((item) => item.selected)?.connection;
     const selectedEndpointKey = SERVED_BY_ROBOT ? null : selectedConnection ? JSON.stringify(selectedConnection) : listed ? 'none' : null;
-    const endpointSelection = useMemo(() => ({ key: selectedEndpointKey }), [projectKey, selectedEndpointKey]);
+    const endpointSelection = useMemo(() => ({ key: selectedEndpointKey }), [projectKey, project.activeRobotId, selectedEndpointKey]);
     const requestedEndpoint = useRef(selectedEndpointKey === null ? endpointSelection : null);
     const [appliedEndpoint, setAppliedEndpoint] = useState(null);
     const activeEndpoint = pushController.pairing?.endpoint;
@@ -1773,27 +1773,30 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const previousKey = requestedEndpoint.current?.key;
       requestedEndpoint.current = endpointSelection;
       const apply = async () => {
+        let applied = true;
         if (!selectedEndpointKey) { if (previousKey) await pushController.useEndpoint?.(undefined); }
         else if (selectedEndpointKey === 'none') { if (activeEndpoint) await pushController.useEndpoint?.(null); }
-        else if (JSON.stringify(activeEndpoint ?? null) !== selectedEndpointKey) await pushController.useEndpoint?.(selectedConnection);
-        if (requestedEndpoint.current === endpointSelection) setAppliedEndpoint(endpointSelection);
+        else if (JSON.stringify(activeEndpoint ?? null) !== selectedEndpointKey) applied = await pushController.useEndpoint?.(selectedConnection);
+        if (applied && requestedEndpoint.current === endpointSelection) setAppliedEndpoint(endpointSelection);
       };
       void apply();
     }, [endpointSelection, pushController.busy, activeEndpoint]);
     const [deployTarget, setDeployTarget] = useState(null);
-    const deployContext = sessionContext.current;
+    // Saving replaces the context with an equal one, which is no reason to write the deploy target again.
+    const deployContextKey = JSON.stringify(sessionContext.current);
     const { bookmarkId: deployBookmark, operation: robotCodeOperation, status: robotCodeStatus } = robotProjectState;
     const deployEndpoint = deployTargetEndpoint(pushController.busy || Boolean(robotCodeOperation), endpointSelection, appliedEndpoint, selectedConnection, activeEndpoint);
     useEffect(() => {
       const update = window.bordeauxAPI?.syncSystemcoreDeployTarget;
       if (SERVED_BY_ROBOT || typeof update !== 'function') return;
-      if (!deployContext || robotCodeStatus !== 'ready') { setDeployTarget(null); return; }
+      // The link outlives a failed command refresh ('stale', or 'error' without a catalog). Main checks that it exists.
+      if (!sessionContext.current || !['ready', 'stale', 'error'].includes(robotCodeStatus)) { setDeployTarget(null); return; }
       let current = true;
-      update(deployContext, deployEndpoint).then((value) => { if (current) setDeployTarget(value); }, () => {
+      update(sessionContext.current, deployEndpoint).then((value) => { if (current) setDeployTarget(value); }, () => {
         if (current) setDeployTarget({ problem: 'Couldn’t read the LabVIEW deploy target.' });
       });
       return () => { current = false; };
-    }, [deployContext, deployBookmark, robotCodeStatus, robotCodeOperation, endpointSelection, appliedEndpoint, activeEndpoint, deployEndpoint]);
+    }, [deployContextKey, deployBookmark, robotCodeStatus, robotCodeOperation, endpointSelection, appliedEndpoint, activeEndpoint, deployEndpoint]);
 
     const addTargetMid = useCallback(() => commit((d) => {
       const pts = derived.sample.pts;

@@ -257,6 +257,24 @@ describe('SFTP file push controller', () => {
     expect(bridge.useRobotFileEndpoint).not.toHaveBeenCalled();
     upload.resolve({ state: 'transferred', files: preview.files, directory: connection.endpoint.directory }); await confirming;
   });
+  it('keeps an address saved for one project out of the next', async () => {
+    props.onEndpointChosen = vi.fn();
+    const saved = deferred();
+    bridge.saveRobotFileSettings = vi.fn(() => saved.promise);
+    await ready();
+    const saving = render().saveSettings();
+    props.projectKey = 'next'; render();
+    saved.resolve(connection); await saving;
+    expect(render()).toMatchObject({ phase: 'idle', settings: connection });
+    expect(props.onEndpointChosen).not.toHaveBeenCalled();
+  });
+  it('reports whether a switch succeeded', async () => {
+    bridge.useRobotFileEndpoint = vi.fn(async () => connection);
+    await ready();
+    expect(await render().useEndpoint(connection.endpoint)).toBe(true);
+    bridge.useRobotFileEndpoint = vi.fn(async () => { throw new Error('refused'); });
+    expect(await render().useEndpoint(connection.endpoint)).toBe(false);
+  });
   it('saves only a new push folder, without reporting it as a robot address', async () => {
     props.onEndpointChosen = vi.fn();
     await ready();

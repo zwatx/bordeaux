@@ -52,7 +52,6 @@ async function fixture() {
     // Restore schedules a quiet background read of changed commands; it never inspects inline.
     scheduleCommandSync: vi.fn(), refreshLinkedCommands: vi.fn(async () => null), projectCommandIds,
     robotFileDelivery: { settings: vi.fn(() => ({ endpoint: practiceEndpoint })), saveSettings: vi.fn(async () => {}), use: vi.fn(async () => {}), trust: vi.fn(async () => {}) },
-    deployTargetSync: Promise.resolve(),
     handle: (channel: string, listener: (...args: any[]) => any) => handlers.set(channel, listener),
     autosaveProjectFolder,
   };
@@ -466,31 +465,16 @@ it.each(["context", "link", "file", "generation", "endpoint"] as const)("refuses
   await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("serializes writes and skips a captured endpoint that changed while queued", async () => {
+it("writes the latest endpoint while an earlier request is stalled", async () => {
   const f = await deployFixture();
-  let release!: () => void, enter!: () => void;
+  let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const entered = new Promise<void>(resolve => { enter = resolve; });
-  f.sandbox.findSystemcoreRoot = vi.fn(deploy.findSystemcoreRoot);
-  f.sandbox.writeDeployTarget = vi.fn(async (...args: Parameters<typeof deploy.writeDeployTarget>) => {
-    enter();
-    await gate;
-    await deploy.writeDeployTarget(...args);
-  });
-  const first = f.sync();
-  await entered;
-  const queued = f.sync();
+  f.sandbox.findSystemcoreRoot = vi.fn(deploy.findSystemcoreRoot).mockImplementationOnce(async (file) => { await gate; return deploy.findSystemcoreRoot(file); });
+  const stalled = f.sync();
   f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint: matchEndpoint });
-  const next = f.sync(matchEndpoint);
-  try {
-    expect(f.sandbox.findSystemcoreRoot).toHaveBeenCalledOnce();
-    expect(f.sandbox.writeDeployTarget).toHaveBeenCalledOnce();
-  } finally {
-    release();
-  }
-  await Promise.all([first, queued, next]);
-  expect(f.sandbox.writeDeployTarget.mock.calls.map(([, host]: [string, string]) => host)).toEqual(["practice.local", "match.local"]);
-  expect(await deploy.readDeployTarget(f.folder)).toEqual({ target: "match.local", file: f.local });
+  expect(await f.sync(matchEndpoint)).toEqual({ target: "match.local", file: f.local });
+  release();
+  expect(await stalled).toEqual({ target: "match.local", file: f.local });
 });
 
 it("does not read an INI when the link is replaced during root search", async () => {
@@ -529,16 +513,4 @@ it("does not clear a saved target when the active Systemcore has an empty addres
   f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint });
   expect(await f.sync(endpoint)).toEqual({ target: "old.local", file: f.local });
   expect(await fs.promises.readFile(f.local, "utf8")).toBe(ini);
-});
-
-it("does not look up the root for a queued request whose link changed", async () => {
-  const f = await deployFixture();
-  let release!: () => void;
-  f.sandbox.deployTargetSync = new Promise<void>(resolve => { release = resolve; });
-  f.sandbox.findSystemcoreRoot = vi.fn(deploy.findSystemcoreRoot);
-  const pending = f.sync();
-  f.sandbox.robotConnectionGeneration++;
-  release();
-  expect(await pending).toBeNull();
-  expect(f.sandbox.findSystemcoreRoot).not.toHaveBeenCalled();
 });

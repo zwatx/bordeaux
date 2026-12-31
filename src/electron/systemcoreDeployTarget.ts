@@ -109,13 +109,8 @@ async function readIni(file: string, writing = false): Promise<{ bytes: Buffer; 
   }
 }
 
-function iniText(bytes: Buffer): string {
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    throw new Error("The file must contain valid UTF-8.");
-  }
-}
+/** One character per byte, so text in any encoding is written back exactly as it was. */
+const iniText = (bytes: Buffer) => bytes.toString("latin1");
 
 export function deployTargetProblem(action: "read" | "update", name: string, error: unknown): string {
   const code = (error as NodeJS.ErrnoException)?.code;
@@ -125,18 +120,18 @@ export function deployTargetProblem(action: "read" | "update", name: string, err
 }
 
 export async function readDeployTarget(root: string): Promise<SystemcoreDeployTarget | null> {
-  let problem: string | undefined;
   for (const name of [LOCAL_INI, SHARED_INI]) {
     const file = path.join(root, name);
     try {
       const ini = await readIni(file);
       const target = ini ? iniValue(iniText(ini.bytes), "robot", "target") : "";
-      if (target) return { target, file, ...(problem ? { problem } : {}) };
+      if (target) return { target, file };
     } catch (error) {
-      problem ??= deployTargetProblem("read", name, error);
+      // An unreadable local file may set the target, so the shared file's target could be wrong.
+      return { problem: deployTargetProblem("read", name, error) };
     }
   }
-  return problem ? { problem } : null;
+  return null;
 }
 
 /** Updates the computer's local override after confirming the file and the caller's selection are still current. */
@@ -145,13 +140,14 @@ export async function writeDeployTarget(root: string, host: string, isCurrent: (
   const current = original ? iniText(original.bytes) : "";
   const target = isIPv6(host) ? `[${host}]` : host;
   if (iniValue(current, "robot", "target") === target) return;
-  const edited = Buffer.from(withIniValue(current, "robot", "target", target));
+  const edited = Buffer.from(withIniValue(current, "robot", "target", target), "latin1");
   if (edited.length > MAX_BYTES) throw new Error("The updated file would exceed 64 KiB.");
   const temporary = path.join(root, `.${LOCAL_INI}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, edited, { flag: "wx", mode: original?.mode });
     if (original) await fs.chmod(temporary, original.mode);
     const latest = await readIni(file, true);
+    if (latest && iniValue(iniText(latest.bytes), "robot", "target") === target) return;
     if (latest?.mode !== original?.mode || (latest && original && !latest.bytes.equals(original.bytes))) {
       throw new Error("The file changed while Bordeaux was updating it.");
     }

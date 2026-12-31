@@ -22,7 +22,7 @@ function appEffects() {
     robots: [{ selected: true, connection: practice }],
     sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
     robotProjectState: { status: 'ready', bookmarkId: 'link', operation: null },
-    pushController: { busy: false, pairing: { endpoint: match }, useEndpoint: vi.fn() },
+    pushController: { busy: false, pairing: { endpoint: match }, useEndpoint: vi.fn(async () => true) },
     window: { bordeauxAPI: { syncSystemcoreDeployTarget: update } },
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
     useState(initial) {
@@ -62,11 +62,11 @@ it('reads while an endpoint request is pending, and ignores a superseded complet
   s.pushController.pairing = { endpoint: match };
   render();
   expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, null);
-  finishMatch();
+  finishMatch(true);
   await new Promise(setImmediate);
   render();
   expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, match);
-  finishPractice();
+  finishPractice(true);
   await new Promise(setImmediate);
   render();
   expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, match);
@@ -134,6 +134,38 @@ it('compares equivalent IPv6 spellings and shows both the real target and any pr
   const onlyProblem = markup({ problem: 'Couldn’t read systemcore.local.ini.' });
   expect(onlyProblem).toContain('Couldn’t read systemcore.local.ini.</span>');
   expect(onlyProblem).not.toContain('LabVIEW deploys to');
+});
+
+it('never syncs after a refused switch', async () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.pushController.useEndpoint.mockResolvedValue(false);
+  // Only the port differs, so the active host already matches the selected robot's.
+  s.pushController.pairing = { endpoint: { ...practice, port: 2222 } };
+  render();
+  await new Promise(setImmediate);
+  render();
+  expect(s.pushController.useEndpoint).toHaveBeenCalledOnce();
+  expect(update.mock.calls.every(([, endpoint]) => endpoint === null)).toBe(true);
+});
+
+it('does not write again when saving replaces the session context with an equal one', () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.pushController.pairing = { endpoint: practice };
+  render();
+  render();
+  const calls = update.mock.calls.length;
+  s.sessionContext.current = { ...s.sessionContext.current };
+  render();
+  expect(update).toHaveBeenCalledTimes(calls);
+});
+
+it('keeps following the selected robot after a failed command refresh', () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.pushController.pairing = { endpoint: practice };
+  s.robotProjectState.status = 'stale';
+  render();
+  render();
+  expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, practice);
 });
 
 it('waits for a ready link and sends the current project session context', () => {

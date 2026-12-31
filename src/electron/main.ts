@@ -1727,7 +1727,10 @@ handle("robotFiles:trust", (_event, fingerprint) => {
   return robotFileDelivery.trust(fingerprint);
 });
 
-let deployTargetSync: Promise<unknown> = Promise.resolve();
+/**
+ * Reads where LabVIEW's Systemcore deploy sends the linked robot code. With `sync`, the endpoint the open project's robot
+ * just made active, it first points the local override at that robot. A failed write is reported, never thrown.
+ */
 async function syncSystemcoreDeployTarget(context: ProjectDurabilityContext, sync: RobotFileEndpoint | null) {
   const projectFile = linkedLabviewProjectFile, generation = robotConnectionGeneration, linkContext = linkedRobotContext;
   if (!projectFile || !linkContext || !sameProjectContext(context, projectContext()) || !sameProjectContext(context, linkContext)) return null;
@@ -1738,24 +1741,17 @@ async function syncSystemcoreDeployTarget(context: ProjectDurabilityContext, syn
     && linkedRobotContext !== null && sameProjectContext(context, linkedRobotContext)
     && generation === robotConnectionGeneration && projectFile === linkedLabviewProjectFile;
   const canWrite = () => linkIsCurrent() && JSON.stringify(robotFileDelivery.settings()?.endpoint) === endpointKey;
-  const read = async () => {
-    if (!linkIsCurrent()) return null;
-    let root: string | null;
-    try { root = await findSystemcoreRoot(projectFile); }
-    catch (error) { return linkIsCurrent() ? { problem: deployTargetProblem("read", SHARED_INI, error) } : null; }
-    if (!root || !linkIsCurrent()) return null;
-    let problem: string | undefined;
-    if (shouldWrite && canWrite()) {
-      try { await writeDeployTarget(root, endpoint.host, canWrite); }
-      catch (error) { problem = deployTargetProblem("update", LOCAL_INI, error); }
-    }
-    const target = await readDeployTarget(root);
-    return linkIsCurrent() ? (problem ? { ...target, problem } : target) : null;
-  };
-  if (!shouldWrite) return read();
-  const result = deployTargetSync.then(read);
-  deployTargetSync = result.catch(() => undefined);
-  return result;
+  let root: string | null;
+  try { root = await findSystemcoreRoot(projectFile); }
+  catch (error) { return linkIsCurrent() ? { problem: deployTargetProblem("read", SHARED_INI, error) } : null; }
+  if (!root || !linkIsCurrent()) return null;
+  let problem: string | undefined;
+  if (shouldWrite && canWrite()) {
+    try { await writeDeployTarget(root, endpoint.host, canWrite); }
+    catch (error) { problem = deployTargetProblem("update", LOCAL_INI, error); }
+  }
+  const target = await readDeployTarget(root);
+  return linkIsCurrent() ? (problem ? { ...target, problem } : target) : null;
 }
 
 /**

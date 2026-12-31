@@ -152,14 +152,28 @@ it.skipIf(process.platform === "win32")("never blocks on a FIFO while finding, r
   await expect(writeTarget(root)).rejects.toThrow("regular file");
 });
 
-it("reports invalid UTF-8, keeps the bytes and still reads the shared target", async () => {
+it("keeps text in any encoding byte for byte", async () => {
+  const { root, local } = await fixture();
+  // "José" in Windows-1252, after the target and in another setting.
+  const ini = (host: string) => Buffer.from(`[robot]\ntarget = ${host} ; Jos\xe9\n[auth]\nkey = C:\\Jos\xe9\\id\n`, "latin1");
+  await fs.writeFile(local, ini("old.local"));
+  expect(await readDeployTarget(root)).toEqual({ target: "old.local", file: local });
+  await writeTarget(root);
+  expect(await fs.readFile(local)).toEqual(ini("new.local"));
+});
+
+it("does not fall back to the shared target when the local file cannot be read", async () => {
   const { root, local, shared } = await fixture();
-  const invalid = Buffer.from([0xc0, 0x80]);
-  await fs.writeFile(local, invalid);
   await fs.writeFile(shared, "[robot]\ntarget = team.local\n");
-  expect(await readDeployTarget(root)).toEqual({ target: "team.local", file: shared, problem: "Couldn’t read systemcore.local.ini. The file must contain valid UTF-8." });
-  await expect(writeTarget(root)).rejects.toThrow("valid UTF-8");
-  expect(await fs.readFile(local)).toEqual(invalid);
+  await fs.writeFile(local, "[robot]\ntarget = actual.local\n#".padEnd(64 * 1024 + 1, "a"));
+  expect(await readDeployTarget(root)).toEqual({ problem: "Couldn’t read systemcore.local.ini. The file exceeds 64 KiB." });
+});
+
+it("accepts the same target written by another request meanwhile", async () => {
+  const { root, local } = await fixture();
+  await Promise.all([writeTarget(root), writeTarget(root)]);
+  expect(await fs.readFile(local, "utf8")).toBe("[robot]\ntarget = new.local\n");
+  expect(await fs.readdir(root)).toEqual([LOCAL_INI]);
 });
 
 it("caps both read and update size at 64 KiB", async () => {
