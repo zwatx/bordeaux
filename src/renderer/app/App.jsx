@@ -55,6 +55,7 @@ import { focusIfAvailable } from "../lib/focusReturn";
 import { clearCommandPick, commandPickRequest, retireCommandPick } from "../lib/commandPick";
 import { commitFocusedDraft, enqueuePersistenceAfterPreflight, flushFocusedProjectDraft, hasProjectInputDraft, noteProjectDraftInput, projectFolderName, projectPersistenceStayedCurrent } from "../lib/draftPersistence";
 import { reconcileSavedRobotLink, withRobotLink } from "../lib/projectRobotLink";
+import { deployTargetEndpoint } from "../lib/systemcoreDeployTarget";
 import { UnitPrefs } from "../lib/unitPreferences";
 import {
   createMarkerId as markerId,
@@ -902,11 +903,18 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (robotEpoch.current.id || project.robots?.length > 1) robotEpoch.current.count += 1;
       robotEpoch.current.id = project.activeRobotId;
     }
+    // The address the user last saved or trusted here, which makes it the active one.
+    const [savedEndpoint, setSavedEndpoint] = useState(null);
     const pushController = useRobotPushController({ getProject: materializeProject, projectKey: projectKey + ':' + robotEpoch.current.count, catalogKey: robotProjectState.catalog?.catalogHash, bookmarkKey: robotProjectState.bookmarkId,
       // An address set up in the connection dialog belongs to the robot selected at the time. An editor served by the
       // robot pushes only to that robot, so project robot addresses play no part there.
       // The ref changes at once: a Push that waited for this address checks it against the project straight after.
-      onEndpointChosen: (endpoint) => { if (SERVED_BY_ROBOT || !projectRef.current.robots) return; const next = setRobotConnection(projectRef.current, endpoint); projectRef.current = next; setProject(next); },
+      onEndpointChosen: (endpoint) => {
+        if (SERVED_BY_ROBOT) return;
+        setSavedEndpoint({ projectKey, endpoint });
+        if (!projectRef.current.robots) return;
+        const next = setRobotConnection(projectRef.current, endpoint); projectRef.current = next; setProject(next);
+      },
       ...(hostCommandList ? { onDirectoryChanged: reloadHostCommands } : {}) });
     // Pull from robot's Apply: the file's details replace that robot's as one Undo step (kind 'robot' in undoHistory.ts),
     // which puts back the robot's whole earlier details, only while they are still exactly as Apply left them.
@@ -1763,14 +1771,42 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const listed = Boolean(project.robots?.length);
     const selectedConnection = SERVED_BY_ROBOT ? undefined : robots.find((item) => item.selected)?.connection;
     const selectedEndpointKey = SERVED_BY_ROBOT ? null : selectedConnection ? JSON.stringify(selectedConnection) : listed ? 'none' : null;
-    const requestedEndpoint = useRef(null);
+    // Saving the same address again counts as a new selection, so it also recovers from a switch that failed.
+    const endpointSelection = useMemo(() => ({ key: selectedEndpointKey }), [projectKey, project.activeRobotId, selectedEndpointKey, savedEndpoint]);
+    const requestedEndpoint = useRef(selectedEndpointKey === null ? endpointSelection : null);
+    const [appliedEndpoint, setAppliedEndpoint] = useState(null);
+    const activeEndpoint = pushController.pairing?.endpoint;
     useEffect(() => {
-      if (pushController.busy || requestedEndpoint.current === selectedEndpointKey) return;
-      requestedEndpoint.current = selectedEndpointKey;
-      if (!selectedEndpointKey) { void pushController.useEndpoint?.(undefined); return; }
-      if (selectedEndpointKey === 'none') { if (pushController.pairing) void pushController.useEndpoint?.(null); return; }
-      if (JSON.stringify(pushController.pairing?.endpoint ?? null) !== selectedEndpointKey) void pushController.useEndpoint?.(selectedConnection);
-    }, [selectedEndpointKey, pushController.busy, pushController.pairing]);
+      if (SERVED_BY_ROBOT || pushController.busy || requestedEndpoint.current === endpointSelection) return;
+      const previousKey = requestedEndpoint.current?.key;
+      requestedEndpoint.current = endpointSelection;
+      const apply = async () => {
+        let applied = true;
+        if (!selectedEndpointKey) { if (previousKey) await pushController.useEndpoint?.(undefined); }
+        else if (selectedEndpointKey === 'none') { if (activeEndpoint) await pushController.useEndpoint?.(null); }
+        else if (JSON.stringify(activeEndpoint ?? null) !== selectedEndpointKey) applied = await pushController.useEndpoint?.(selectedConnection);
+        if (applied && requestedEndpoint.current === endpointSelection) setAppliedEndpoint(endpointSelection);
+      };
+      void apply();
+    }, [endpointSelection, pushController.busy, activeEndpoint]);
+    const [deployTarget, setDeployTarget] = useState(null);
+    // Saving replaces the context with an equal one, which is no reason to write the deploy target again.
+    const deployContextKey = JSON.stringify(sessionContext.current);
+    const { bookmarkId: deployBookmark, operation: robotCodeOperation, status: robotCodeStatus } = robotProjectState;
+    // Without a robot list, only an address saved in this project says which robot it is for.
+    const deployConnection = listed ? selectedConnection : savedEndpoint?.projectKey === projectKey ? savedEndpoint.endpoint : undefined;
+    const deployEndpoint = deployTargetEndpoint(pushController.busy || Boolean(robotCodeOperation), endpointSelection, appliedEndpoint, deployConnection, activeEndpoint);
+    useEffect(() => {
+      const update = window.bordeauxAPI?.syncSystemcoreDeployTarget;
+      if (SERVED_BY_ROBOT || typeof update !== 'function') return;
+      // The link outlives a failed command refresh ('stale', or 'error' without a catalog). Main checks that it exists.
+      if (!sessionContext.current || !['ready', 'stale', 'error'].includes(robotCodeStatus)) { setDeployTarget(null); return; }
+      let current = true;
+      update(sessionContext.current, deployEndpoint).then((value) => { if (current) setDeployTarget(value); }, () => {
+        if (current) setDeployTarget({ problem: 'Couldn’t read the LabVIEW deploy target.' });
+      });
+      return () => { current = false; };
+    }, [deployContextKey, deployBookmark, robotCodeStatus, robotCodeOperation, endpointSelection, deployEndpoint]);
 
     const addTargetMid = useCallback(() => commit((d) => {
       const pts = derived.sample.pts;
@@ -3316,7 +3352,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         // Its trigger lives in the closed connection dialog; return to what opened that dialog instead.
         onClose: () => pushController.returnFocus() || focusIfAvailable(document.querySelector('.push-menu-trigger')) || focusIfAvailable(document.querySelector('.push-button')) }),
       page === 'robot'
-        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController,
+        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.
           onPull: robotPull.available ? () => { if (flushProjectDraft()) robotPull.start(); } : undefined,
           fallbackHost: listed ? undefined : pushController.pairing?.endpoint?.host, agentProposal: agentProposal && agentProposal.operation === 'configureRobot' ? agentProposal : null, onApplyProposal: applyAgentProposal, onRejectProposal: rejectAgentProposal }))

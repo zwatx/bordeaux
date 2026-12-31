@@ -250,6 +250,8 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
         && saved.hostKeyFingerprint === probe.hostKeyFingerprint) await acceptPairing(probe, request);
     } catch (error) { if (request === generation.current) update({ phase: 'idle', error: message(error) }); }
   };
+  // An address belongs to the project and robot it was entered for. If either changed meanwhile, the project keeps its own.
+  const endpointChosen = (endpoint, owner) => { if (context.current.projectKey === owner) onEndpointChosen?.(endpoint); };
   const saveSettings = async () => {
     if (working(state.current.phase)) return;
     const request = ++generation.current;
@@ -262,7 +264,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
       trusted.current = connection;
       intent.current = null;
       setTarget(settings.endpoint.target); setHost(settings.endpoint.host); setPort(String(settings.endpoint.port)); setDirectory(settings.endpoint.directory);
-      onEndpointChosen?.(settings.endpoint);
+      endpointChosen(settings.endpoint, projectKey);
       update({ settings, connection, editing: false, probe: null, ...emptyReview, phase: 'idle', ...disconnected });
       await committedPassword();
     } catch (error) { if (request === generation.current) update({ phase: 'idle', error: message(error) }); }
@@ -288,16 +290,16 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
   // Makes a project robot's address active when the selected robot changes, or clears it (null) for a robot without
   // one. It never contacts the robot, and it waits for running work, its own switches included: it is busy while it
   // runs, and the caller asks again with the latest robot once `busy` clears. It also cancels a review that was
-  // waiting. After a failed switch it shows what this computer really has active.
+  // waiting. After a failed switch it shows what this computer really has active. Returns whether the switch succeeded.
   const useEndpoint = async (endpoint) => {
-    if (!api.useRobotFileEndpoint || working(state.current.phase)) return;
+    if (!api.useRobotFileEndpoint || working(state.current.phase)) return false;
     const request = ++generation.current;
     intent.current = null;
     update({ ...emptyReview, phase: 'saving', error: '' });
     let settings, error = '';
     try { settings = await api.useRobotFileEndpoint(endpoint); }
     catch (failure) { error = message(failure); settings = await api.getRobotFileConnection().catch(() => null); }
-    if (request !== generation.current) return;
+    if (request !== generation.current) return false;
     const connection = settings?.hostKeyFingerprint ? settings : null;
     trusted.current = connection;
     // A robot without an active address starts an empty form for its own address, keeping the robot type last chosen.
@@ -305,6 +307,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     else { setHost(''); setPort('22'); setDirectory(ROBOT_TARGETS[state.current.settings?.endpoint.target ?? target].defaultDirectory); }
     update({ settings, connection, editing: false, probe: null, ...emptyReview, phase: 'idle', error, ...disconnected });
     void refreshPassword();
+    return !error;
   };
   const acceptPairing = async (probe, request) => {
     update({ phase: 'trusting', error: '' });
@@ -312,7 +315,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
       const connection = await api.trustRobotFiles(probe.hostKeyFingerprint);
       if (request !== generation.current) return;
       trusted.current = connection;
-      onEndpointChosen?.(connection.endpoint);
+      endpointChosen(connection.endpoint, projectKey);
       update({ settings: connection, connection, editing: false, probe: null, phase: 'idle', monitoring: true, reachability: 'online' });
       await committedPassword();
       if (intent.current) await prepare();

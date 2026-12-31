@@ -75,6 +75,7 @@ import { ProjectRecoveryCatalog } from "./projectRecoveryCatalog";
 import { ProjectStartup } from "./projectStartup";
 import type { ProjectDepartureCoordinator } from "./projectDeparture";
 import { ProjectNativeDeparture } from "./projectNativeDeparture";
+import { deployTargetProblem, findSystemcoreRoot, LOCAL_INI, readDeployTarget, SHARED_INI, writeDeployTarget } from "./systemcoreDeployTarget";
 import type { ProjectDepartureFallback, ProjectDurabilityContext } from "../core/project/projectDurability";
 import type { ProjectCheckpointRequest, ProjectCheckpointSaveResult, ProjectSaveCheckpointRequest, ProjectReloadRequest, ProjectRecoveredFrom, ProjectResumeDescriptor, ProjectStartupRequest, ProjectStartupDetachResult, ProjectTransitionToken } from "../core/project/projectPersistence";
 
@@ -1718,12 +1719,41 @@ handle("robotFiles:check", () => robotFileDelivery.checkConnection());
 handle("robotFiles:password", () => robotFileDelivery.passwordStatus());
 handle("robotFiles:save", (_event, endpoint, password) => robotFileDelivery.saveSettings(endpoint as RobotFileEndpoint, password));
 handle("robotFiles:use", (_event, endpoint) => robotFileDelivery.use(endpoint));
+handle("robotFiles:systemcoreDeployTarget", (_event, context, sync) => syncSystemcoreDeployTarget(context as ProjectDurabilityContext, sync as RobotFileEndpoint | null));
 handle("robotFiles:probe", (_event, endpoint, password) => robotFileDelivery.probe(endpoint as RobotFileEndpoint, password));
 handle("robotFiles:cancelProbe", () => robotFileDelivery.cancelProbe());
 handle("robotFiles:trust", (_event, fingerprint) => {
   if (typeof fingerprint !== "string") throw new Error("Review the robot SSH identity first");
   return robotFileDelivery.trust(fingerprint);
 });
+
+/**
+ * Reads where LabVIEW's Systemcore deploy sends the linked robot code. With `sync`, the endpoint the open project's robot
+ * just made active, it first points the local override at that robot. A failed write is reported, never thrown.
+ */
+async function syncSystemcoreDeployTarget(context: ProjectDurabilityContext, sync: RobotFileEndpoint | null) {
+  const projectFile = linkedLabviewProjectFile, generation = robotConnectionGeneration, linkContext = linkedRobotContext;
+  if (!projectFile || !linkContext || !sameProjectContext(context, projectContext()) || !sameProjectContext(context, linkContext)) return null;
+  const endpoint = robotFileDelivery.settings()?.endpoint;
+  const endpointKey = JSON.stringify(endpoint);
+  const shouldWrite = sync?.target === "systemcore" && endpoint?.target === "systemcore" && Boolean(endpoint.host) && sync.host === endpoint.host;
+  const linkIsCurrent = () => sameProjectContext(context, projectContext())
+    && linkedRobotContext !== null && sameProjectContext(context, linkedRobotContext)
+    && generation === robotConnectionGeneration && projectFile === linkedLabviewProjectFile;
+  const canWrite = () => linkIsCurrent() && JSON.stringify(robotFileDelivery.settings()?.endpoint) === endpointKey;
+  let root: string | null;
+  try { root = await findSystemcoreRoot(projectFile); }
+  catch (error) { return linkIsCurrent() ? { problem: deployTargetProblem("read", SHARED_INI, error) } : null; }
+  if (!root || !linkIsCurrent()) return null;
+  let problem: string | undefined;
+  if (shouldWrite && canWrite()) {
+    try { await writeDeployTarget(root, endpoint.host, canWrite); }
+    catch (error) { problem = deployTargetProblem("update", LOCAL_INI, error); }
+  }
+  const target = await readDeployTarget(root);
+  return linkIsCurrent() ? (problem ? { ...target, problem } : target) : null;
+}
+
 /**
  * A SystemCore also receives the linked LabVIEW project's command list beside the pushed files, so the robot app can
  * author and export command events. It is part of the reviewed file set; other robots and unlinked projects get none.
