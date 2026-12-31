@@ -24,6 +24,7 @@ const invokeChannels = {
   "robotFiles:password": "getRobotFilePassword",
   "robotFiles:save": "saveRobotFileSettings",
   "robotFiles:use": "useRobotFileEndpoint",
+  "robotFiles:systemcoreDeployTarget": "syncSystemcoreDeployTarget",
   "robotFiles:probe": "probeRobotFiles",
   "robotFiles:trust": "trustRobotFiles",
   "robotFiles:prepare": "prepareRobotFiles",

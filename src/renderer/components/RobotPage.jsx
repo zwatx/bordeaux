@@ -2,6 +2,7 @@ import * as React from "react";
 import { PointerDrag } from "../hooks/usePointerDrag";
 import { committedDraftValue } from "../lib/numericDraft";
 import { PM } from "../lib/pathMath";
+import { sameDeployHost } from "../lib/systemcoreDeployTarget";
 import { UnitPrefs } from "../lib/unitPreferences";
 import { UI } from "./ui";
 import { DRIVE_MOTOR_PRESETS } from "../../core/motorPresets";
@@ -108,9 +109,18 @@ import "../styles/settings.css";
       error && h('span', { id: errorId, className: 'cmd-param-error', role: 'alert' }, error));
   }
 
+  // Where LabVIEW's Tools > Systemcore deploy sends the linked robot code, from systemcore.local.ini or systemcore.ini.
+  function DeployTarget({ deployTarget, endpoint }) {
+    const elsewhere = endpoint?.target === 'systemcore' && deployTarget.target && !sameDeployHost(endpoint.host, deployTarget.target);
+    return h(React.Fragment, null,
+      deployTarget.target && h('span', { className: 'robot-deploy-target', 'data-elsewhere': elsewhere || undefined, title: deployTarget.file },
+        'LabVIEW deploys to ' + deployTarget.target + (elsewhere ? ', not this robot' : '')),
+      deployTarget.problem && h('span', { className: 'robot-deploy-target', 'data-elsewhere': true, 'data-problem': true, title: deployTarget.problem }, deployTarget.problem));
+  }
+
   // `robots` and its handlers come from App; without them the page edits the one robot it is given. An editor served by
   // the robot (`connection.servedByRobot`) pushes only to that robot, so it shows its push folder instead of robot tabs.
-  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, fallbackHost, onPull }) {
+  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, deployTarget, fallbackHost, onPull }) {
     const isSwerve = robot.drive === 'swerve';
     const servedByRobot = connection?.servedByRobot === true, listed = Boolean(robots) && !servedByRobot;
     const [current, setCurrent] = useState(servedByRobot ? 'push' : 'robot');
@@ -359,6 +369,7 @@ import "../styles/settings.css";
                     connection.pairing || connection.busy ? connection.connectionLabel : 'Not set up'),
                   h('button', { className: 'qbtn quiet library-connection', type: 'button', onClick: connection.openConnection },
                     connection.busy ? 'Show progress' : connection.pairing ? 'Edit' : 'Set up')),
+                deployTarget && h(DeployTarget, { deployTarget, endpoint: connection?.pairing?.endpoint }),
                 // Reading this robot's details back is explicit and read-only, like comparing pushed paths.
                 connection?.pairing && onPull && h('button', { className: 'qbtn quiet rp-pull', type: 'button', disabled: connection.busy, onClick: onPull }, 'Pull from robot…'))
             : h('h1', { className: 'rp-title' }, 'Robot'),
