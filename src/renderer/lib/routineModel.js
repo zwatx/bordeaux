@@ -296,14 +296,16 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   ];
   const seqOp = (id) => SEQ_OPS.find((o) => o.id === id) || SEQ_OPS[0];
 
+  const indexById = (items) => items instanceof Map ? items : new Map((items || []).map((item) => [item.id, item]));
+
   // ---- display title for any node ----
-  function nodeTitle(node, paths, catalog) {
+  function nodeTitle(node, paths, catalog, commands) {
     if (!node || typeof node !== 'object') return 'Unknown step';
     if (node.type === 'repeat') return node.times === undefined ? 'Repeat until command result' : `Repeat ${node.times} times`;
     if (node.type === 'end') return node.scope === 'repeat' ? 'Exit repeat' : 'End routine';
     if (node.type === 'group') return (typeof node.title === 'string' && node.title.trim()) || groupLabel(node.mode);
-    if (node.type === 'path') { const p = paths && paths.find((path) => path.id === node.ref); return p ? p.name : node.ref ? 'Unavailable path' : 'Choose a path'; }
-    if (isRoutineMotion(node)) return catalog?.commands?.find(command => command.id === node.invocation?.commandId)?.label
+    if (node.type === 'path') { const p = paths instanceof Map ? paths.get(node.ref) : paths?.find((path) => path.id === node.ref); return p ? p.name : node.ref ? 'Unavailable path' : 'Choose a path'; }
+    if (isRoutineMotion(node)) return (commands ? commands.get(node.invocation?.commandId) : catalog?.commands?.find(command => command.id === node.invocation?.commandId))?.label
       || node.title || node.invocation?.commandId || MOTION_LABELS[node.type];
     if (node.type === 'decision') return node.cond || 'Choose condition';
     if (node.type === 'builtin') return node.builtinId === 'bordeaux.wait' ? 'Wait' : 'Unsupported built-in';
@@ -380,16 +382,16 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
 
   // A saved Generate reference keeps the ID of the path it was copied from, so its plan is stored under its step.
   // Both kinds are prefixed because imported path IDs can hold any text.
-  const planKey = (node, path) => node.type === 'path' ? 'path:' + path.id : 'generate:' + node.id;
+  const planKey = (node) => node.type === 'path' ? 'path:' + node.ref : 'generate:' + node.id;
   // Every path document the routine can follow in any branch, once each, with the key of its plan.
   function planningPaths(routine, paths) {
-    const referenced = new Map();
+    const referenced = new Map(), pathsById = indexById(paths);
     walk(routine.nodes, (node) => {
       if (node.type === 'path') {
-        const path = paths.find((candidate) => candidate.id === node.ref);
-        if (path) referenced.set(planKey(node, path), path);
+        const path = pathsById.get(node.ref);
+        if (path) referenced.set(planKey(node), path);
       } else if (node.type === 'function' && node.cat === 'generate' && node.preview) {
-        referenced.set(planKey(node, node.preview), node.preview);
+        referenced.set(planKey(node), node.preview);
       }
     });
     return [...referenced].map(([key, path]) => ({ key, path }));
@@ -402,7 +404,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     else if (node.type === 'function' && node.cat === 'generate' && node.preview) doc = node.preview;
     if (!doc) return null;
     if (derivedPaths.has(doc)) return derivedPaths.get(doc);
-    const planned = plannedPaths && plannedPaths[planKey(node, doc)];
+    const planned = plannedPaths && plannedPaths[planKey(node)];
     if (plannedPaths && !planned) return null;
     const d = planned || derivePath(doc, robot, 56, plannerId);
     const trajectory = d.finalTrajectory || null;
@@ -466,7 +468,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     // Independent authored-tree budget prevents malformed deep/cyclic input from
     // reaching recursive helpers or a planner before the display budget applies.
     const tree = [{ nodes: routine?.nodes, depth: 0 }], ids = new Set(), authoredPaths = []; let authored = 0;
-    const pathsById = new Map(paths.map(path => [path.id, path]));
+    const pathsById = indexById(paths);
     while (tree.length) {
       const frame = tree.pop();
       if (!Array.isArray(frame.nodes) || frame.depth > 64) { invalid('Routine child shape or depth is invalid.'); return result; }
@@ -1013,7 +1015,8 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
     };
   }
   function fallsThrough(nodes, cache) { return flowOutcomes(nodes, 0, cache).has('normal'); }
-  function analyze(routine, paths = [], catalog = null) {
+  function analyze(routine, paths = [], catalog = null, commands = indexById(catalog?.commands)) {
+    const pathsById = indexById(paths);
     const locations = routineLocations(routine), flowCache = new WeakMap();
     const issues = [], conditions = new Set(authoritativeConditions(catalog).map(c => c.value));
     const add = (node, code, message, severity = 'error', details = {}) => issues.push({ nodeId: node.id, code, severity, message, ...details });
@@ -1025,13 +1028,13 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       else if (!conditions.has(value.conditionId)) add(node, 'condition-unavailable', unavailable('condition'));
     };
     walk(routine?.nodes, node => {
-      if (node.type === 'path' && !paths.some(path => path.id === node.ref)) add(node, 'path-missing', 'The referenced path is unavailable.');
+      if (node.type === 'path' && !pathsById.has(node.ref)) add(node, 'path-missing', 'The referenced path is unavailable.');
       if (startChecks.has(node.id) && !node.startPoseCheck) add(node, 'start-pose-check', 'Add a start-pose check before following this path after runtime motion.');
       if (isRoutineMotion(node)) {
         if (node.type === 'generateAndFollow' && !node.pathResult?.trim()) add(node, 'path-result-missing', 'Enter the path result name.');
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
         else {
-          const command = catalog?.commands?.find(command => command.id === node.invocation.commandId);
+          const command = commands.get(node.invocation.commandId);
           if (!command) add(node, 'command-unavailable', unavailable('command'));
           else if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
         }
@@ -1043,7 +1046,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       if (node.ends?.timeoutS !== undefined && !node.ends.onTimeout) add(node, 'timeout-policy-missing', 'Choose what happens at the time limit.');
       if (node.type === 'function' && node.cat === 'command') {
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
-        const command = catalog?.commands?.find(command => command.id === node.invocation?.commandId);
+        const command = commands.get(node.invocation?.commandId);
         if (node.invocation?.commandId && !command) add(node, 'command-unavailable', unavailable('command'));
         if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
         const location = locations.get(node.id);
@@ -1088,7 +1091,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         const stop = node.until, producer = node.nodes.find(child => child.id === stop.nodeId && child.type === 'function' && child.cat === 'command');
         if (!producer) add(node, 'stop-producer-scope', 'Choose a command directly inside this repeat.');
         else if (producer.invocation?.loop) add(node, 'stop-producer-loops', 'A repeat stop cannot read a looping command.');
-        const command = catalog?.commands?.find(command => command.id === producer?.invocation?.commandId);
+        const command = commands.get(producer?.invocation?.commandId);
         const output = branchOutputs(command).find(output => output.name === stop.output);
         if (!stop.output || !stop.schema || stop.value === undefined) add(node, 'stop-incomplete', 'Choose an output and stop value.');
         if (!output) add(node, 'stop-output-unavailable', unavailable('stop output'));
