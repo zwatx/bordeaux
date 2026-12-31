@@ -50,13 +50,15 @@ export function saveTargetForOpenedProject(filePath: string, decoded: DecodedPro
   return decoded.migrated || /\.bordeaux\.json$/i.test(filePath) ? null : filePath;
 }
 
-async function replaceFile(filePath: string, contents: string | Uint8Array, exclusive = false, effect?: { assertCurrent(): void; onWriteStarted?(): void; onReplaced?(): void }): Promise<void> {
+async function replaceFile(filePath: string, contents: string | Uint8Array, exclusive = false, effect?: { assertCurrent(): void; beforeReplace?(): Promise<void>; onWriteStarted?(): void; onReplaced?(): void }): Promise<void> {
   effect?.assertCurrent();
   const target = path.resolve(filePath);
   // At most 100 + 42 bytes, so any target name that fits also has a temporary name that fits.
   const temporary = path.join(path.dirname(target), `.${truncateUtf8(path.basename(target), 100)}.${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temporary, contents, typeof contents === "string" ? { encoding: "utf8", flag: "wx" } : { flag: "wx" });
+    // The last look at what is about to be replaced, once the slow write is done.
+    await effect?.beforeReplace?.();
     effect?.assertCurrent(); effect?.onWriteStarted?.();
     if (exclusive) await fs.link(temporary, target);
     else await fs.rename(temporary, target);
@@ -345,14 +347,16 @@ async function legacyProjectMirror(folder: string, old: FolderState | null, open
   const selected = old?.projectPath && /\.bordeaux$/i.test(old.projectPath) ? old.projectPath : openedPath;
   const file = await historicalProjectFile(selected);
   if (!file || path.dirname(path.resolve(file)) !== folder || !/\.bordeaux$/i.test(file)) return undefined;
+  // Edits read from another source don't replace this file, even when its contents look equal.
+  if (owner && owner.head.legacy?.file !== file) return undefined;
   try {
     const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_PROJECT_FILE_BYTES) return undefined;
     const contents = await fs.readFile(file, "utf8");
     const hash = digest(contents);
     // A first save may contain edits made after opening a standalone project.
-    // Original-read provenance proves its old file is still the selected source, unless these edits came from another one.
-    if ((!owner || owner.head.legacy?.file === file) && openedProjectHashes.get(path.resolve(file)) === hash) return { file, hash };
+    // Original-read provenance proves its old file is still the selected source.
+    if (openedProjectHashes.get(path.resolve(file)) === hash) return { file, hash };
     const decoded = decodeProjectFile(contents);
     const expected = old?.project ?? openedProject;
     // Folder naming is canonical even for an imported project called Untitled.
@@ -417,8 +421,11 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
       if (!state) throw new Error("Save the project source before generating BDX files");
       if (options.expectedSourceDigest && digest(encodeProjectFile({ ...state.project, name: path.basename(target) }).contents) !== options.expectedSourceDigest) throw new ProjectBdxChangedError("The saved source changed before BDX writing; save again");
       // Rewriting the workspace would make it look newer than a legacy file whose later edits it doesn't hold yet.
-      const legacy = await newerLegacyFile(target, state.projectPath, guard); guard();
-      if (legacy) throw new Error(`${path.basename(legacy)} has newer changes than this folder's workspace. Save the project before generating BDX files.`);
+      const assertNoNewerLegacy = async () => {
+        const legacy = await newerLegacyFile(target, state.projectPath, guard); guard();
+        if (legacy) throw new Error(`${path.basename(legacy)} has newer changes than this folder's workspace. Save the project before generating BDX files.`);
+      };
+      await assertNoNewerLegacy();
       const directory = path.join(target, "Paths");
       await checkRegularDirectory(directory, "Paths"); guard();
       const observed: Record<string, string> = { ...state.generatedFiles };
@@ -457,10 +464,11 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
       const assertSourceUnchanged = async () => {
         const current = await readFolderSnapshot(target, guard);
         if (stableJson(current?.head) !== stableJson(snapshot!.head)) throw new ProjectBdxChangedError("The saved source changed while writing BDX files; save again");
+        await assertNoNewerLegacy();
       };
+      const workspaceEffect = { ...effect, beforeReplace: assertSourceUnchanged };
       // Journal intended hashes first so a failed multi-file save can be retried.
-      await assertSourceUnchanged();
-      await replaceFile(workspace, journal, false, effect);
+      await replaceFile(workspace, journal, false, workspaceEffect);
       for (const document of documents) {
         const destination = path.join(target, document.file);
         if (existing.has(document.file)) {
@@ -475,8 +483,7 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
       for (const file of options.mode === "selected" ? [] : new Set([...Object.keys(state.generatedFiles ?? {}), ...Object.keys(state.pendingGeneratedFiles ?? {})])) {
         if (!(file in generatedFiles) && !replacedAliases.has(file)) await removeOwnedDocument(target, file, [state.generatedFiles?.[file], state.pendingGeneratedFiles?.[file]], true, effect);
       }
-      await assertSourceUnchanged(); guard();
-      await replaceFile(workspace, committed, false, effect);
+      await replaceFile(workspace, committed, false, workspaceEffect);
     });
     folderQueues.set(queueKey, pending);
   } finally { admission.release(); }

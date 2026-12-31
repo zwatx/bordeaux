@@ -250,3 +250,49 @@ it("keeps a workspace edited outside Bordeaux while BDX files are written", asyn
   expect(edited).not.toBe("");
   expect(await fs.readFile(workspace, "utf8")).toBe(edited);
 });
+
+/** Runs `edit` as soon as the temporary file for the `nth` workspace replacement is written, just before it is renamed. */
+function editDuringWorkspaceWrite(nth: number, edit: () => Promise<void>) {
+  const write = fs.writeFile.bind(fs) as typeof fs.writeFile; let seen = 0;
+  vi.spyOn(fs, "writeFile").mockImplementation(async (file, data, options) => {
+    await write(file, data, options);
+    if (/^\.\.bordeaux-workspace\.json\..+\.tmp$/.test(path.basename(String(file))) && ++seen === nth) await edit();
+  });
+  return () => seen;
+}
+
+it.each([["journal", 1], ["final", 2]])("keeps a workspace edited outside Bordeaux during the %s write", async (_name, nth) => {
+  const directory = await folder(), workspace = path.join(directory, ".bordeaux-workspace.json");
+  const raw = JSON.parse(await fs.readFile(workspace, "utf8")); raw.project.paths[0].name = "Outside";
+  const seen = editDuringWorkspaceWrite(nth, async () => { await fs.rm(workspace); await fs.appendFile(workspace, JSON.stringify(raw)); });
+  await expect(writeProjectFolderBdx(directory, [output()])).rejects.toThrow("source changed while writing");
+  expect(seen()).toBe(nth);
+  expect(await fs.readFile(workspace, "utf8")).toBe(JSON.stringify(raw));
+});
+
+it.each([["journal", 1], ["final", 2]])("still opens a legacy file edited during the %s write", async (_name, nth) => {
+  const directory = await folder(), legacy = path.join(directory, "Old.bordeaux"), workspace = path.join(directory, ".bordeaux-workspace.json");
+  const newer = createDemoProject(); newer.paths[0].name = "Newer";
+  await fs.appendFile(legacy, encodeProjectFile(createDemoProject()).contents);
+  await fs.utimes(legacy, new Date(1_000_000), new Date(1_000_000));
+  await fs.writeFile(workspace, JSON.stringify({ ...JSON.parse(await fs.readFile(workspace, "utf8")), projectPath: legacy }));
+  const seen = editDuringWorkspaceWrite(nth, async () => {
+    await fs.rm(legacy); await fs.appendFile(legacy, encodeProjectFile(newer).contents);
+    await fs.utimes(legacy, new Date(Date.now() + 1_000), new Date(Date.now() + 1_000));
+  });
+  await expect(writeProjectFolderBdx(directory, [output()])).rejects.toThrow("Old.bordeaux has newer changes");
+  expect(seen()).toBe(nth);
+  expect((await openProjectFolder(directory)).project?.paths[0].name).toBe("Newer");
+});
+
+it("keeps a legacy file that differs from the saved project only by its title", async () => {
+  const directory = await folder(), legacy = path.join(directory, "Old.bordeaux"), workspace = path.join(directory, ".bordeaux-workspace.json");
+  const raw = JSON.parse(await fs.readFile(workspace, "utf8")), titled = encodeProjectFile({ ...raw.project, name: "Its own title" }).contents;
+  await fs.writeFile(legacy, titled);
+  await fs.writeFile(workspace, JSON.stringify({ ...raw, projectPath: legacy }));
+  await fs.utimes(legacy, new Date(1_000_000), new Date(1_000_000));
+  const opened = await openProjectFolderSource(directory), root = opened.sourceEvidence.identity.folderPath;
+  expect(opened.projectPath && path.basename(opened.projectPath)).toBe(".bordeaux-workspace.json");
+  await autosaveProjectFolder(root, opened.project, path.join(root, path.basename(opened.projectPath!)), { folderIdentity: opened.sourceEvidence.identity, sourceOwner: ownProjectSource(opened.sourceEvidence) });
+  expect(await fs.readFile(legacy, "utf8")).toBe(titled);
+});
