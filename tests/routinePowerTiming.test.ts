@@ -17,7 +17,7 @@ import type { CommandInvocation, PathDoc, RobotConfig, RoutineNode } from '../sr
  * The routine Power report counts a command step's estimated Runs for as the step's duration. Ways this can fail:
  *  1. The step's estimate shows in the report but later paths still start where the preview drew them, so its
  *     window overlaps them (or ends early) and the timeline is wrong.
- *  2. The preview itself (scrubber, playback, totals) starts using the estimate.
+ *  2. The preview (scrubber, playback, totals) times the step differently from the report, or shows an estimate as exact.
  *  3. A step still without a known length is silently estimated as instant, or refused without saying which step.
  *  4. Parallel and sequential groups time their children differently from the preview.
  *  5. A routine step and a path event of the same command add their currents where they overlap.
@@ -64,7 +64,7 @@ type Step = { nodeId: string; t0: number; t1: number; timing: string };
 const spans = (run: { steps: Step[] }) => Object.fromEntries(run.steps.map(step => [step.nodeId, [step.t0, step.t1]]));
 
 describe('routine Power report timing', () => {
-  it('counts a step\'s Runs for as its duration and moves later paths, leaving the preview as it was', () => {
+  it('counts a step\'s Runs for as its duration and moves later paths, on the same clock as the preview\'s estimate', () => {
     const { r, run, trajectory } = preview([cmd('spin', use('spinUp', 60, 1.5)), { id: 'drive', type: 'path', ref: 'path-a' } as RoutineNode]);
     const T = trajectory.totalTimeS;
     const timed = routinePowerRun(run, r);
@@ -72,11 +72,11 @@ describe('routine Power report timing', () => {
     expect(timed.run.segs[0]).toMatchObject({ t0: 1.5, t1: 1.5 + T });
     expect(timed.run.total).toBeCloseTo(1.5 + T, 9);
     expect(timed.run.duration).toMatchObject({ unknownCount: 0, usesLimits: false, minS: 1.5 + T });
-    // The preview still draws the step as instant with an unknown length.
-    expect(run.segs[0]).toMatchObject({ t0: 0 });
-    expect(run.total).toBeCloseTo(T, 9);
-    expect(run.duration.unknownCount).toBe(1);
-    expect(run.steps.find((step: Step) => step.nodeId === 'spin')).toMatchObject({ t0: 0, t1: 0, timing: 'unknown' });
+    // The preview draws the same times but marks the step as an estimate.
+    expect(run.segs[0]).toMatchObject({ t0: 1.5 });
+    expect(run.total).toBeCloseTo(1.5 + T, 9);
+    expect(run.duration).toMatchObject({ unknownCount: 0, estimateCount: 1, maxS: null });
+    expect(run.steps.find((step: Step) => step.nodeId === 'spin')).toMatchObject({ t0: 0, t1: 1.5, timing: 'estimate' });
 
     // The worker receives the retimed steps and the report shows the step's load before the path starts.
     const job = powerJob({ robot: r, run: timed.run });
@@ -113,8 +113,9 @@ describe('routine Power report timing', () => {
     expect(p.steps.map((step: Step) => step.t1)).toEqual([...p.steps.map((step: Step) => step.t1)].sort((a, b) => a - b));
     expect(spans(s)).toMatchObject({ spin: [0.5, 2.5], w: [2.5, 3.5], after: [3.5, 4] });
     expect(s.total).toBeCloseTo(4, 9);
-    // The preview's group still ends with its wait.
-    expect(parallel.run.groupSpans[0]).toMatchObject({ t0: 0.5, t1: 1.5 });
+    expect(parallel.run.groupSpans[0]).toMatchObject({ t0: 0.5, t1: 2.5, timing: 'estimate' });
+    expect(spans(parallel.run)).toEqual(spans(p));
+    expect(spans(sequential.run)).toEqual(spans(s));
   });
 
   it('draws the larger of a routine step and a path event of one command where they overlap, never their sum', () => {
@@ -240,9 +241,8 @@ describe('routine Power report timing', () => {
 
   it('opens the routine report for a step estimate, or to say which step needs a Runs for', () => {
     const disabled = (run: unknown, r: RobotConfig) => /<button[^>]*disabled/.test(renderToStaticMarkup(React.createElement(PowerAnalysis, { robot: r, run })));
-    // A routine of only command steps has no preview length, but its estimate has one.
     const timedOnly = preview([cmd('spin', use('spinUp', 60, 1.5))]);
-    expect(timedOnly.run.total).toBe(0);
+    expect(timedOnly.run.total).toBe(1.5);
     expect(disabled(timedOnly.run, timedOnly.r)).toBe(false);
     const untimedOnly = preview([cmd('spin', use('spinUp', 60))]);
     expect(disabled(untimedOnly.run, untimedOnly.r)).toBe(false);

@@ -489,6 +489,11 @@ function validateRoutineNodes(
       issues.push(issue(`${base}.driveUsage`, "Only a command can declare that it leaves the drivetrain free"));
     }
     if (isRecord(node.invocation)) validateCommandPower(issues, node.invocation.power, `${base}.invocation.power`);
+    // A step's name is display text only; export never reads it.
+    if (node.title !== undefined && (typeof node.title !== "string" || node.title.length > 1024)) issues.push(issue(`${base}.title`, "Step name must be text of at most 1024 characters"));
+    if (node.titleIsCustom !== undefined && (node.cat !== "command" || node.titleIsCustom !== true || typeof node.title !== "string" || !node.title.trim())) {
+      issues.push(issue(`${base}.titleIsCustom`, "A custom command title requires a step name"));
+    }
     if (node.cat === "command" && isRecord(node.invocation) && node.invocation.loop !== undefined) {
       validateCommandLoop(issues, node.invocation.loop, `${base}.invocation.loop`, "routine");
       if (node.outputBranch !== undefined) issues.push(issue(`${base}.invocation.loop`, "A looping command cannot branch on its output"));

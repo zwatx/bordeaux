@@ -1,6 +1,6 @@
-// The routine preview's timing (scrubber, timeline, playback, totals) is what origin/main draws: the routine Power
-// report retimes command steps from their estimates and End routine limits, but only in its own copy. Six cases,
-// pinned to the values origin/main (c240e918) gives; path times are relative to the path's planned length.
+// The routine preview's timing (scrubber, timeline, playback, totals), worked out by hand for six cases. A command step
+// takes its Runs for as an estimate and its time limit as an upper bound. The routine Power report also stops at End
+// routine limits, but only in its own copy. Path times are relative to the path's planned length.
 import { describe, expect, it } from 'vitest';
 import { buildWaypoints, createDemoProject } from '../src/core/project/defaults';
 import { getPlanner } from '../src/core/planners';
@@ -30,30 +30,31 @@ path.waypoints.forEach((w: { stop: boolean; thetaOn: boolean }) => { w.stop = tr
 path.headingMode = 'manual'; path.ranges = []; path.targets = []; path.markers = [];
 path.constraints = { maxVel: 6, maxAccel: 15, maxDecel: 15, maxAngVel: 720, maxAngAccel: 2000 };
 
-const MAIN: Record<string, unknown> = {
-  endRoutineTimeout: {"steps": [["spin", "event", 0, 1, "upperBound"], ["after", "wait", 1, 6, "exact"]], "total": 6, "duration": {"minS": 5, "maxS": 6, "unknownCount": 0, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
-  conditionEnd: {"steps": [["feed", "event", 0, 2, "upperBound"], ["hold", "wait", 2, 4, "upperBound"], ["after", "wait", 4, 5, "exact"]], "total": 5, "duration": {"minS": 1, "maxS": 5, "unknownCount": 0, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
-  parallelEnd: {"steps": [["feed", "event", 0, 0, "unknown"], ["spin", "event", 0, 1, "upperBound"], ["w", "wait", 0, 2, "exact"], ["after", "wait", 2, 4, "exact"]], "total": 4, "duration": {"minS": 4, "maxS": null, "unknownCount": 1, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
-  sequentialLoop: {"steps": [["before", "wait", 0, 0.5, "exact"], ["loop", "event", 0.5, 1.5, "unknown"], ["w", "wait", 1.5, 2.5, "exact"], ["free", "event", 2.5, 2.5, "unknown"]], "total": 2.5, "duration": {"minS": 1.5, "maxS": null, "unknownCount": 2, "usesLimits": false}, "segs": [], "stop": "complete", "blocked": false},
-  repeatEnd: {"steps": [["rep", "repeat", 0, 0, "instant"], ["c", "event", 0, 0.5, "upperBound"], ["w", "wait", 0.5, 0.75, "exact"], ["rep", "repeat", 0.75, 0.75, "instant"], ["c", "event", 0.75, 1.25, "upperBound"], ["w", "wait", 1.25, 1.5, "exact"], ["end", "end", 1.5, 1.5, "instant"]], "total": 1.5, "duration": {"minS": 0.5, "maxS": 1.5, "unknownCount": 0, "usesLimits": true}, "segs": [], "stop": "endStep", "blocked": false},
-  pathAndCommands: {"steps": [["pre", "wait", 0, 0.3, "exact"], ["drive", "path", 0.3, 0.3, "exact"], ["shoot", "event", 0.3, 1.3, "upperBound"], ["post", "wait", 1.3, 2.3, "exact"]], "total": 2.3, "duration": {"minS": 1.3, "maxS": 2.3, "unknownCount": 0, "usesLimits": true}, "segs": [["drive", 0.3, 0.3]], "stop": "complete", "blocked": false},
+const EXPECTED: Record<string, unknown> = {
+  endRoutineTimeout: {"steps": [["spin", "event", 0, 1, "upperBound"], ["after", "wait", 1, 6, "exact"]], "total": 6, "duration": {"minS": 5, "maxS": 6, "unknownCount": 0, "estimateCount": 0, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
+  conditionEnd: {"steps": [["feed", "event", 0, 2, "upperBound"], ["hold", "wait", 2, 4, "upperBound"], ["after", "wait", 4, 5, "exact"]], "total": 5, "duration": {"minS": 1, "maxS": 5, "unknownCount": 0, "estimateCount": 0, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
+  parallelEnd: {"steps": [["spin", "event", 0, 1, "upperBound"], ["w", "wait", 0, 2, "exact"], ["feed", "event", 0, 3, "estimate"], ["after", "wait", 3, 5, "exact"]], "total": 5, "duration": {"minS": 4, "maxS": null, "unknownCount": 0, "estimateCount": 1, "usesLimits": true}, "segs": [], "stop": "complete", "blocked": false},
+  // Three 0.4 s runs start before the 1 s loop time, so the loop takes 1.2 s.
+  sequentialLoop: {"steps": [["before", "wait", 0, 0.5, "exact"], ["loop", "event", 0.5, 1.7, "estimate"], ["w", "wait", 1.7, 2.7, "exact"], ["free", "event", 2.7, 2.7, "unknown"]], "total": 2.7, "duration": {"minS": 1.5, "maxS": null, "unknownCount": 1, "estimateCount": 1, "usesLimits": false}, "segs": [], "stop": "complete", "blocked": false},
+  repeatEnd: {"steps": [["rep", "repeat", 0, 0, "instant"], ["c", "event", 0, 0.5, "upperBound"], ["w", "wait", 0.5, 0.75, "exact"], ["rep", "repeat", 0.75, 0.75, "instant"], ["c", "event", 0.75, 1.25, "upperBound"], ["w", "wait", 1.25, 1.5, "exact"], ["end", "end", 1.5, 1.5, "instant"]], "total": 1.5, "duration": {"minS": 0.5, "maxS": 1.5, "unknownCount": 0, "estimateCount": 0, "usesLimits": true}, "segs": [], "stop": "endStep", "blocked": false},
+  pathAndCommands: {"steps": [["pre", "wait", 0, 0.3, "exact"], ["drive", "path", 0.3, 0.3, "exact"], ["shoot", "event", 0.3, 1.3, "upperBound"], ["post", "wait", 1.3, 2.3, "exact"]], "total": 2.3, "duration": {"minS": 1.3, "maxS": 2.3, "unknownCount": 0, "estimateCount": 0, "usesLimits": true}, "segs": [["drive", 0.3, 0.3]], "stop": "complete", "blocked": false},
 };
 
 describe('routine preview timing', () => {
-  it('matches origin/main for each case, before and after the Power report retimes it', () => {
+  it('is the expected timeline for each case, before and after the Power report retimes it', () => {
     const trajectory = getPlanner('profiledSpline').generate({ robot: r, path });
     const T = trajectory.totalTimeS;
     for (const [name, nodes] of Object.entries(CASES)) {
       const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { ["path:" + path.id]: { finalTrajectory: trajectory } });
       const snapshot = () => {
-        const rel = (t: number) => name === 'pathAndCommands' ? +(t - (t > 0.3 ? T : 0)).toFixed(12) : t;
+        const rel = (t: number) => name === 'pathAndCommands' ? +(t - (t > 0.3 ? T : 0)).toFixed(12) : +t.toFixed(12);
         return { steps: run.steps.map((s: Record<string, number | string>) => [s.nodeId, s.kind, rel(s.t0 as number), rel(s.t1 as number), s.timing]),
           total: rel(run.total), duration: { ...run.duration, minS: rel(run.duration.minS), maxS: run.duration.maxS === null ? null : rel(run.duration.maxS) },
           segs: run.segs.map((s: Record<string, number>) => [s.nodeId, rel(s.t0), rel(s.t1)]), stop: run.stopReason ?? null, blocked: Boolean(run.blocked) };
       };
-      expect(snapshot(), name).toEqual(MAIN[name]);
+      expect(snapshot(), name).toEqual(EXPECTED[name]);
       routinePowerRun(run, r);
-      expect(snapshot(), name + ' after routinePowerRun').toEqual(MAIN[name]);
+      expect(snapshot(), name + ' after routinePowerRun').toEqual(EXPECTED[name]);
     }
   });
 });

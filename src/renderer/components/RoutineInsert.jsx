@@ -3,7 +3,7 @@ import { UI } from './ui';
 import { Glyph } from './routineGlyphs';
 import { modifierName } from '../lib/shortcuts';
 import { commandIndex, markMatches } from '../lib/commandIndex';
-import { commandGroupKey, commandSourceRows, GROUP_LIMIT, pathSourceRows, SEARCH_LIMIT } from '../lib/routineSources';
+import { commandGroupKey, commandSourceRows, GROUP_LIMIT, pathSourceRows, pathStartHint, SEARCH_LIMIT } from '../lib/routineSources';
 
 // Adding a step is two decisions in two places. In the flow, an insertion slot sits exactly where the step will land
 // and carries a small strip of actions: Path and Command open a source library, the routine's own steps (Wait,
@@ -39,15 +39,23 @@ export function initialSource(allowPath) { return allowPath ? lastSource : 'comm
  * acts on the focused action, and Ctrl/⌘ keeps the slot open for another step. Tab moves into the open library.
  * Escape (and Tab with no library open) closes a slot that was opened, returning focus to where it opened. The first
  * step's slot is always shown: it never takes focus by itself and Escape only closes its library.
+ * `pathBlocked` ({ reason, open?: { label, run } }) keeps Path in the strip where paths cannot go: it stays reachable,
+ * and acting on it shows the reason under the strip, with a way to the right place when there is one (focus moves there).
  */
-export function InsertStrip({ steps, allowPath, motionSources = [], source, onSource, onPick, onClose, label, dest, persistent, added, focusLibrary }) {
+export function InsertStrip({ steps, allowPath, pathBlocked, motionSources = [], source, onSource, onPick, onClose, label, dest, persistent, added, focusLibrary }) {
   const ref = useRef(null);
-  const actions = [...(allowPath ? ['path'] : []), 'command', ...motionSources, ...steps.map((item) => item.key)];
+  const actions = [...(allowPath || pathBlocked ? ['path'] : []), 'command', ...motionSources, ...steps.map((item) => item.key)];
   const [current, setCurrent] = useState(() => (source && actions.includes(source) ? source : actions[0]));
+  const [explained, setExplained] = useState(false);
   const itemFor = (key) => steps.find((item) => item.key === key);
   const focus = (key) => { setCurrent(key); ref.current?.querySelector('[data-action="' + key + '"]')?.focus(); };
   useEffect(() => { if (!persistent) focus(current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const act = (key, keep) => {
+    if (key === 'path' && pathBlocked) {
+      setExplained(true);
+      if (pathBlocked.open) requestAnimationFrame(() => ref.current?.querySelector('.rt-slot-why button')?.focus());
+      return;
+    }
     if (SOURCES[key]) {
       if (key === 'path' || key === 'command') lastSource = key;
       if (source === key) focusLibrary(); else onSource(key, { focus: true });
@@ -81,27 +89,34 @@ export function InsertStrip({ steps, allowPath, motionSources = [], source, onSo
       if (key) { event.preventDefault(); event.stopPropagation(); setCurrent(key); act(key, false); }
     }
   };
+  const destId = useMemo(() => 'rt-slot-dest-' + Math.random().toString(36).slice(2, 8), []);
+  const whyId = destId + '-why';
   const button = (key) => {
     const kind = SOURCES[key], step = STEP_KEYS[key], item = itemFor(key);
     const name = kind ? kind.label : step?.name || item.label;
     const actionLabel = key === 'path' || key === 'command' ? 'Choose a ' + name.toLowerCase() : 'Add ' + name.toLowerCase();
+    const blocked = key === 'path' && pathBlocked;
     return h('button', { key, type: 'button', 'data-action': key, tabIndex: current === key ? 0 : -1,
-      className: kind ? 'rt-slot-src' + (source === key ? ' on' : '') : 'rt-slot-step ' + (item.tone || ''),
-      'aria-pressed': kind ? source === key : undefined, 'aria-controls': kind && source === key ? 'rt-source' : undefined,
-      'aria-label': kind && source === key ? name + ' library' : actionLabel,
-      'aria-keyshortcuts': (kind || step).letter, title: actionLabel + ' (' + (kind || step).letter + ')',
+      className: kind ? 'rt-slot-src' + (source === key ? ' on' : '') + (blocked ? ' blocked' : '') : 'rt-slot-step ' + (item.tone || ''),
+      'aria-pressed': kind && !blocked ? source === key : undefined, 'aria-controls': kind && source === key ? 'rt-source' : undefined,
+      'aria-disabled': blocked ? true : undefined, 'aria-describedby': blocked ? whyId : undefined,
+      'aria-label': blocked ? 'Path, unavailable here' : kind && source === key ? name + ' library' : actionLabel,
+      'aria-keyshortcuts': (kind || step).letter, title: blocked ? pathBlocked.reason : actionLabel + ' (' + (kind || step).letter + ')',
       onFocus: () => setCurrent(key), onClick: (event) => act(key, !kind && (event.ctrlKey || event.metaKey)) },
       // From the keyboard, each glyph gives way to its key letter in the same box, so nothing moves.
       h('span', { className: 'rt-slot-ic' }, h(Glyph, { name: kind ? kind.icon : item.icon, size: 14 })),
       h('kbd', { 'aria-hidden': true }, (kind || step).letter),
       h('span', { className: 'rt-slot-label' }, kind ? kind.label : step?.short || item.label));
   };
-  const destId = useMemo(() => 'rt-slot-dest-' + Math.random().toString(36).slice(2, 8), []);
   return h('div', { ref, className: 'rt-slot' + (persistent ? ' first' : ''), role: 'toolbar', 'aria-label': label, 'aria-describedby': destId, onKeyDown },
     h('span', { className: 'rt-slot-caret', 'aria-hidden': true }),
     h('div', { className: 'rt-slot-actions' },
       h('div', { className: 'rt-slot-sources' }, actions.filter((key) => SOURCES[key]).map(button)),
-      h('div', { className: 'rt-slot-steps' }, actions.filter((key) => !SOURCES[key]).map(button))),
+      h('div', { className: 'rt-slot-steps' }, actions.filter((key) => !SOURCES[key]).map(button)),
+      // The reason is always Path's description; it shows under the strip once Path is pressed.
+      pathBlocked && h('div', { id: whyId, className: 'rt-slot-why' + (explained ? '' : ' sr-only'), 'aria-live': 'polite' },
+        h('p', null, pathBlocked.reason),
+        explained && pathBlocked.open && h('button', { type: 'button', className: 'qbtn', tabIndex: -1, onClick: pathBlocked.open.run }, h(Glyph, { name: 'route', size: 14 }), pathBlocked.open.label))),
     !persistent && h('button', { type: 'button', className: 'rt-slot-x', tabIndex: -1, title: 'Cancel (Esc)', 'aria-label': 'Cancel adding a step',
       onMouseDown: (event) => event.preventDefault(), onClick: () => onClose(true) }, h(Icon, { name: 'x', size: 13 })),
     h('span', { id: destId, className: 'sr-only' }, dest),
@@ -116,9 +131,11 @@ const closedFolders = new Set();
  * chooses another path for an existing step. Rows are buttons with one Tab stop: ↓ from the search enters the list,
  * ↑/↓ move, →/← open and close a group, typing returns to the search, Enter (or a click) picks, and with a search
  * Enter picks the top match. Escape clears the search, then closes. Tab leaves for the strip (or, replacing, closes).
+ * For paths, `startPose` is the robot's pose where the chosen path would start: each row says whether it starts there,
+ * and paths that do are listed first too. `onPreview(pathId | null)` follows the hovered or focused path row.
  */
 export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], pathFolders, pathTimes, uses, catalog, usage, current, note, emptyNote,
-  onPick, onClose, onBack, autoFocus, added, onCommandless, commandlessLabel = 'Add a command to bind later' }) {
+  onPick, onClose, onBack, autoFocus, added, onCommandless, startPose, robot, onPreview, commandlessLabel = 'Add a command to bind later' }) {
   const ref = useRef(null), search = useRef(null);
   const [query, setQuery] = useState('');
   const [closed, setClosed] = useState(() => new Set(closedFolders));
@@ -132,9 +149,15 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
   const [focusKey, setFocusKey] = useState(null);
   const [announcement, setAnnouncement] = useState('');
   useEffect(() => { setLimits((map) => (map.has('') ? new Map([...map].filter(([key]) => key)) : map)); }, [query]);
+  const hints = useMemo(() => new Map(kind === 'path' && startPose ? paths.map((path) => [path.id, pathStartHint(path, startPose, robot)]) : []), [kind, paths, startPose, robot]);
+  const continues = useMemo(() => new Set([...hints].filter(([, hint]) => hint?.here).map(([id]) => id)), [hints]);
+  // The field previews the path under the pointer, else the focused one, and nothing once the library closes.
+  const hovered = useRef(null), focusedPath = useRef(null);
+  const preview = () => onPreview?.(hovered.current ?? focusedPath.current ?? null);
+  useEffect(() => () => onPreview?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
   const rows = useMemo(() => (kind === 'path'
-    ? pathSourceRows(paths, { folders: pathFolders, times: pathTimes, uses, query, closed, current })
-    : index ? commandSourceRows(index, { query, usage, open, limits }) : []), [kind, paths, pathFolders, pathTimes, uses, query, closed, current, index, usage, open, limits]);
+    ? pathSourceRows(paths, { folders: pathFolders, times: pathTimes, uses, query, closed, current, continues })
+    : index ? commandSourceRows(index, { query, usage, open, limits }) : []), [kind, paths, pathFolders, pathTimes, uses, query, closed, current, continues, index, usage, open, limits]);
   const focusable = rows.filter((row) => row.type !== 'label');
   const firstItem = rows.find((row) => row.type === 'item');
   // The one Tab stop: the row last focused while it is still listed, else the current choice, else the first row.
@@ -224,11 +247,16 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
     if (item.kind === 'path') {
       // Like the Paths library: the name, its time on the right, and only the context that list lacks underneath.
       const used = item.uses === 1 ? 'In this routine' : item.uses > 1 ? 'Used ' + item.uses + '× in this routine' : '';
+      const hint = hints.get(item.ref);
       const note = [item.folder, used].filter(Boolean).join(' · ');
-      const meta = [item.folder, item.time, used].filter(Boolean).join(' · ');
+      const meta = [hint?.text, item.folder, item.time, used].filter(Boolean).join(' · ');
       return h('button', { ...common, className: 'rt-src-item path' + (top ? ' top' : '') + (chosen ? ' chosen' : ''), style: { '--depth': item.depth || 0 }, 'aria-current': chosen || undefined,
-        'aria-label': item.label + (meta ? ', ' + meta : '') + (chosen ? ', current path' : ''), onClick: (event) => pick(item, event.ctrlKey || event.metaKey) },
-        h('span', { className: 'rt-src-text' }, h('span', { className: 'rt-src-name' }, marked(item.label)), note && h('small', null, note)),
+        'aria-label': item.label + (meta ? ', ' + meta : '') + (chosen ? ', current path' : ''), onClick: (event) => pick(item, event.ctrlKey || event.metaKey),
+        onMouseEnter: () => { hovered.current = item.ref; preview(); }, onMouseLeave: () => { hovered.current = null; preview(); },
+        onFocus: () => { setFocusKey(item.key); focusedPath.current = item.ref; preview(); },
+        onBlur: (event) => { if (!event.relatedTarget?.closest?.('.rt-src-item.path')) { focusedPath.current = null; preview(); } } },
+        h('span', { className: 'rt-src-text' }, h('span', { className: 'rt-src-name' }, marked(item.label)),
+          (hint || note) && h('small', null, hint && h('span', { className: 'rt-src-start' + (hint.here ? ' here' : '') }, hint.text), hint && note && ' · ', note)),
         h('span', { className: 'rt-src-time' }, item.time),
         chosen ? h('span', { className: 'rt-src-mark', 'aria-hidden': true }, h(Icon, { name: 'check', size: 13 })) : top ? h('kbd', { className: 'rt-src-enter', 'aria-hidden': true }, '↵') : h('span', { 'aria-hidden': true }));
     }

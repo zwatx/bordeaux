@@ -3,8 +3,9 @@ import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { commandArgumentsMismatch } from "./commandArguments";
 import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
 import { PM } from "./pathMath";
+import { UnitPrefs } from "./unitPreferences";
 import { createRoutineNodeId } from "../../core/project/ids";
-import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
+import { commandUseEstimate, loopRunsSpanS, routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
 import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict, PARALLEL_DRIVE_ERRORS, pathsAfterRuntimeMotion } from "../../core/routineMotion";
 
 // Autonomous Routine — autonomous routine model + run engine (no React).
@@ -57,16 +58,68 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     return 'until a path limit';
   }
 
-  /** How well a group's preview time is known: one untimed step leaves the whole group untimed. */
-  function groupTiming(node) {
+  /**
+   * A command step's preview time on `robot`, `{ durS, timing, runTimeS }`. The use's power estimate may say how long it
+   * runs (Runs for), its own or the one `robot` inherits. With one, the step is an estimate: one run, or for a time
+   * loop the whole runs that start before its limit, counted as command load windows count them (loopRunsSpanS). A
+   * time limit still wins: when the estimate reaches it or the run time is unknown, the step uses the upper bound.
+   * Without a run time or time limit, a time loop draws its limit but stays untimed (its last run may finish later). Anything
+   * else is untimed. An output loop's run count is unknown, so a run time never estimates it. Estimates are preview
+   * only: they never reach the robot.
+   */
+  function commandTiming(node, robot) {
+    const until = node?.invocation?.loop?.until;
+    const limitS = Number.isFinite(node?.ends?.timeoutS) ? node.ends.timeoutS : undefined;
+    const loopS = until?.kind === 'time' && Number.isFinite(until.seconds) && until.seconds > 0 ? until.seconds : undefined;
+    const saved = node?.invocation?.commandId && robot ? commandUseEstimate(node.invocation, robot)?.runTimeS : undefined;
+    const runTimeS = Number.isFinite(saved) && saved > 0 ? saved : undefined;
+    const estimateS = runTimeS === undefined ? undefined : !until ? runTimeS : loopS !== undefined ? loopRunsSpanS(loopS, runTimeS) : undefined;
+    if (estimateS !== undefined) return limitS !== undefined && limitS <= estimateS ? { durS: limitS, timing: 'upperBound', runTimeS } : { durS: estimateS, timing: 'estimate', runTimeS };
+    if (limitS !== undefined) return { durS: limitS, timing: 'upperBound' };
+    if (loopS !== undefined) return { durS: loopS, timing: 'unknown' };
+    return { durS: 0, timing: 'unknown' };
+  }
+
+  // How little a time is known, for the timing of a whole group or routine.
+  const TIMING_RANK = { exact: 0, instant: 0, upperBound: 1, estimate: 2, unknown: 3 };
+  /** How well a group's preview time is known: one untimed step leaves the whole group untimed, one estimate an estimate. */
+  function groupTiming(node, robot) {
     if (groupHasDrive(node)) return 'unknown';
     let timing = 'exact';
     walk(node?.nodes, (child) => {
       if (child.type !== 'function') return;
-      const until = child.invocation?.loop?.until;
-      if (child.ends?.timeoutS !== undefined && !until) { if (timing === 'exact') timing = 'upperBound'; } else timing = 'unknown';
+      const next = commandTiming(child, robot).timing;
+      if (TIMING_RANK[next] > TIMING_RANK[timing]) timing = next;
     });
     return timing;
+  }
+
+  /** The mark before a preview time: "≈ " for an estimate, "≤ " for an upper bound. */
+  function timingPrefix(timing) { return timing === 'estimate' ? '≈ ' : timing === 'upperBound' ? '≤ ' : ''; }
+
+  const countOf = (count, singular) => count + ' ' + singular + (count === 1 ? '' : 's');
+  /** A trace's total time as the transport and the routine library show it: any estimate makes it "≈", else a limit "≤". */
+  function previewTotalLabel(run) {
+    const duration = run.duration || { maxS: run.total, unknownCount: 0, estimateCount: 0, usesLimits: false };
+    const prefix = duration.estimateCount > 0 ? '≈ ' : duration.maxS !== null && duration.usesLimits ? '≤ ' : '';
+    return prefix + UnitPrefs.format(run.total || 0, 's', 2);
+  }
+  /**
+   * What a trace's total counts, as [sentence, short form] pairs; the short form fits a narrow transport. Untimed steps
+   * add no preview time; that is not a claim that they take none.
+   */
+  function durationFacts(run) {
+    const duration = run.duration || {};
+    return [
+      run.runtimeBoundary && ['Preview ends at ' + run.runtimeBoundary, 'Ends at ' + run.runtimeBoundary],
+      duration.usesLimits && ['Using time limits', 'Time limits'],
+      duration.estimateCount > 0 && [countOf(duration.estimateCount, 'step') + ' estimated from Runs for', duration.estimateCount + ' estimated'],
+      !run.runtimeBoundary && duration.unknownCount > 0 && [countOf(duration.unknownCount, 'untimed step') + ' not counted', duration.unknownCount + ' untimed'],
+    ].filter(Boolean);
+  }
+  /** What a trace's total counts, in short phrases (durationFacts' sentences). */
+  function durationNotes(run) {
+    return durationFacts(run).map(([sentence]) => sentence);
   }
 
   /** The loop a replacement command can keep: a time loop always; an output condition only on an equal output type. */
@@ -258,10 +311,22 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       const generator = trajectoryGenerator(catalog, node.generatorId);
       return `${generator ? generator.label : (node.generatorId || 'Generated trajectory')}, Runtime dynamic`;
     }
-    if (node.cat === 'command') return node.title || (node.invocation && node.invocation.commandId) || 'Choose command';
+    if (node.cat === 'command') return (typeof node.title === 'string' && node.title.trim()) || (node.invocation && node.invocation.commandId) || 'Choose command';
     if (node.cat === 'generate') return node.funcRef || 'GeneratePath';
     if (node.cat === 'sequence') { const o = seqOp(node.op); return o.verb + (node.target ? ', ' + node.target : ''); }
     return node.title || (CATS[node.cat] && CATS[node.cat].label) || 'Unknown step';
+  }
+
+  // ---- command step names ----
+  // A command step's title is its name in the flow. Binding gives it a default (the command's label, or "Robot command"
+  // for a placeholder); a team can name it instead, which is how placeholders are told apart before the code exists.
+  // Change command replaces only a default title, so a team's name survives binding. Titles never reach the robot.
+  const PLACEHOLDER_COMMAND_TITLE = 'Robot command';
+  /** The title binding `command` (or none) gives a command step. */
+  function commandDefaultTitle(command) { return (command && command.label) || PLACEHOLDER_COMMAND_TITLE; }
+  /** A command step's own name, or '' when its title is only the default of its current binding. */
+  function commandOwnName(node) {
+    return node?.titleIsCustom === true && typeof node.title === 'string' ? node.title.trim() : '';
   }
 
   // ---- node factory ----
@@ -276,11 +341,27 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     if (type === 'decision') return { id, type: 'decision', cond: '', thenLabel: 'Yes', elseLabel: 'No', then: [], else: [] };
     if (type === 'builtin' && cat === 'wait') return { id, type: 'builtin', builtinId: 'bordeaux.wait', arguments: { durationS: 1 } };
     const c = cat || 'terminate';
-    if (c === 'command') return { id, type: 'function', cat: 'command', title: 'Robot command', invocation: null };
+    if (c === 'command') return { id, type: 'function', cat: 'command', title: PLACEHOLDER_COMMAND_TITLE, invocation: null };
     if (c === 'generate') return { id, type: 'function', cat: 'generate', funcRef: 'GeneratePath', trigger: 'On entry', params: [], note: '', preview: null };
     if (c === 'sequence') return { id, type: 'function', cat: 'sequence', op: 'skip', target: '', trigger: 'When condition is true', note: '' };
     if (c === 'velocity') return { id, type: 'function', cat: 'velocity', title: 'Velocity rule', trigger: 'When condition is true', scale: 0.5, note: '' };
     return { id, type: 'function', cat: 'terminate', title: 'Terminate', trigger: 'When condition is true', note: '' };
+  }
+
+  /**
+   * A copy of `node` and every step inside it with fresh step IDs, for Duplicate. Stop rules and endings inside the copy
+   * that read a step in it (`nodeId`) follow to that step's copy; references to steps outside stay as they are.
+   */
+  function duplicateNode(node) {
+    const copy = _clone(node), ids = new Map();
+    walk([copy], (n) => { const id = createRoutineNodeId(); ids.set(n.id, id); n.id = id; });
+    const remap = (value) => {
+      if (!value || typeof value !== 'object') return;
+      if (typeof value.nodeId === 'string' && ids.has(value.nodeId)) value.nodeId = ids.get(value.nodeId);
+      Object.values(value).forEach(remap);
+    };
+    remap(copy);
+    return copy;
   }
 
   // ---- walk every node (incl. branch children) ----
@@ -297,6 +378,11 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   }
   function findNode(routine, id) { let hit = null; walk(routine.nodes, (n) => { if (n.id === id) hit = n; }); return hit; }
   function countSteps(routine) { let n = 0; walk(routine.nodes, () => n++); return n; }
+  /**
+   * The flow's step numbers: every step in reading order from 1, nested steps included, so a number names one row.
+   * The field's step numbers and the step inspector show the same number; repeated passes keep their step's number.
+   */
+  function stepNumbers(routine) { const numbers = new Map(); walk(routine?.nodes, (node) => numbers.set(node.id, numbers.size + 1)); return numbers; }
 
   // A saved Generate reference keeps the ID of the path it was copied from, so its plan is stored under its step.
   // Both kinds are prefixed because imported path IDs can hold any text.
@@ -376,7 +462,8 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     const derivePath = typeof catalog === 'function' ? catalog : PM.derivePath;
     if (typeof catalog === 'function') catalog = null;
     const issues = [], assumptions = ['Routes are chosen locally and apply to every occurrence.', 'Commands are assumed to complete naturally; conditions and outputs are not evaluated.', 'Poses are planned references; command motion is unknown.'];
-    const result = { steps: [], segs: [], total: 0, duration: { minS: 0, maxS: 0, unknownCount: 0, usesLimits: false },
+    // minS counts exact time only; estimateCount steps were timed from their estimates' Runs for.
+    const result = { steps: [], segs: [], total: 0, duration: { minS: 0, maxS: 0, unknownCount: 0, estimateCount: 0, usesLimits: false },
       truncated: false, stopReason: 'complete', assumptions, issues, timedPlayable: false, workCount: 0 };
     const invalid = message => { result.blocked = true; result.stopReason = 'invalid'; result.planningError = message; issues.push({ code: 'preview-invalid', severity: 'error', message }); };
     if (plannedPaths?.status && plannedPaths.status !== 'ready') {
@@ -473,8 +560,9 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
         if (route) frames.push({ kind: 'list', nodes: route.nodes || [], index: 0, depth: frame.depth + 1, passStack });
       }
     }
-    let pIdx = 0, lastPose = null, previousPath = null;
-    const continuityEdges = new Set(), clock = routineClock();
+    const numbers = stepNumbers(routine);
+    let lastPose = null, previousPath = null, previousDoc = null;
+    const continuityEdges = new Set(), clock = routineClock((node) => groupTiming(node, robot));
     // The trace in emission order, group bounds included, so routinePowerRun can retime it.
     result.trace = flat;
     result.groupSpans = clock.spans;
@@ -489,40 +577,41 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       } else if (it.kind === 'path' || it.kind === 'gen') {
         const dp = derivePathNode(it.node, pathsById, robot, plannerId, plannedValues, derivedPaths, derivePath);
         if (!dp || !Array.isArray(dp.pts) || dp.pts.length < 2 || !Number.isFinite(dp.total) || dp.total < 0) { invalid(`Path ${it.node.ref || it.node.id} has no usable authoritative plan.`); break; }
-        dur = dp.total; timing = 'exact'; pIdx++;
-        const idxLabel = String(pIdx).padStart(2, '0'), label = it.node.type === 'path' ? dp.doc.name : ('Saved reference: ' + dp.doc.name);
+        dur = dp.total; timing = 'exact';
+        const step = numbers.get(it.node.id), label = it.node.type === 'path' ? dp.doc.name : ('Saved reference: ' + dp.doc.name);
         const startPose = dp.trajectory ? trajectoryPoseAt(dp.trajectory, 0) : PM.poseAtTime(0, dp.pts, dp.deriv.prof, dp.deriv.anchors, dp.deriv.mode, dp.deriv.rev);
         if (lastPose && startPose) {
           const distanceM = Math.hypot(lastPose.x - startPose.x, lastPose.y - startPose.y);
           const headingRad = Math.abs(Math.atan2(Math.sin(lastPose.heading - startPose.heading), Math.cos(lastPose.heading - startPose.heading)));
           const edge = JSON.stringify([previousPath, it.node.id]);
           if ((distanceM > .001 || headingRad > .001) && !continuityEdges.has(edge)) {
+            // The jump names both paths and poses the trace used, so the field can draw it and the inspector can link
+            // this path's start to that previous path's end.
             continuityEdges.add(edge); issues.push({ nodeId: it.node.id, occurrenceId: it.occurrenceId, code: 'reference-discontinuity', severity: 'warning',
-              message: 'The next planned path starts at a different reference pose.', distanceM, headingRad });
+              message: 'The next planned path starts at a different reference pose.', distanceM, headingRad, size: jumpSize(distanceM, robot),
+              fromNodeId: previousPath, fromPathId: previousDoc.id, toPathId: dp.doc.id,
+              from: { x: lastPose.x, y: lastPose.y, heading: lastPose.heading }, to: { x: startPose.x, y: startPose.y, heading: startPose.heading } });
           }
         }
-        result.segs.push({ nodeId: it.node.id, occurrenceId: it.occurrenceId, passStack: it.passStack, timing, kind: it.kind, label, idxLabel,
+        result.segs.push({ nodeId: it.node.id, occurrenceId: it.occurrenceId, passStack: it.passStack, timing, kind: it.kind, label, step,
           pts: dp.pts, t0: t, t1: t + dur, deriv: dp.deriv, trajectory: dp.trajectory, doc: dp.doc });
-        extras = { segIdx: result.segs.length - 1, idxLabel, label, dist: dp.trajectory ? dp.trajectory.totalDistanceM : dp.deriv.sample.length };
+        extras = { segIdx: result.segs.length - 1, step, label, dist: dp.trajectory ? dp.trajectory.totalDistanceM : dp.deriv.sample.length };
         // The robot starts where its first path does, so steps before that path show it waiting there.
-        if (!previousPath && startPose && !result.steps.some((step) => step.kind === 'runtime')) {
-          for (const step of result.steps) if (step.segIdx == null) step.pose = { ...startPose, speed: 0 };
+        if (!previousPath && startPose && !result.steps.some((earlier) => earlier.kind === 'runtime')) {
+          for (const waiting of result.steps) if (waiting.segIdx == null) waiting.pose = { ...startPose, speed: 0 };
         }
         lastPose = dp.trajectory ? trajectoryPoseAt(dp.trajectory, dp.total) : PM.poseAtTime(dp.total, dp.pts, dp.deriv.prof, dp.deriv.anchors, dp.deriv.mode, dp.deriv.rev);
-        previousPath = it.node.id;
+        previousPath = it.node.id; previousDoc = dp.doc;
       } else if (it.kind === 'wait') {
         dur = Math.max(0, Number.isFinite(it.node.arguments?.durationS) ? it.node.arguments.durationS : 0);
         timing = it.node.ends?.endWhen ? 'upperBound' : 'exact';
       } else if (it.kind === 'event' || it.kind === 'dynamic') {
-        const until = it.node.invocation?.loop?.until;
-        // A time loop runs at least its limit, then its last run finishes on its own: drawn as the limit, but its true
-        // length is unknown like any command's, so totals don't claim it.
-        if (until?.kind === 'time' && Number.isFinite(until.seconds) && until.seconds > 0) { dur = until.seconds; timing = 'unknown'; }
-        else if (Number.isFinite(it.node.ends?.timeoutS)) { dur = it.node.ends.timeoutS; timing = 'upperBound'; }
-        else timing = 'unknown';
+        // Run time estimates, limits and untimed commands follow commandTiming; untimed time is not claimed by totals.
+        ({ durS: dur, timing } = commandTiming(it.node, robot));
         if (it.kind === 'dynamic') extras.dynamic = true;
       }
       if (timing === 'unknown') result.duration.unknownCount++;
+      if (timing === 'estimate') result.duration.estimateCount++;
       if (timing === 'upperBound') result.duration.usesLimits = true;
       result.steps.push({ ...it, t0: t, t1: t + dur, dur, timing, ...extras });
       clock.endStep(dur, timing === 'exact');
@@ -530,7 +619,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     // A truncated trace can stop inside a group.
     const t = clock.finish();
     result.duration.minS = clock.exactS;
-    result.duration.maxS = result.duration.unknownCount ? null : t;
+    result.duration.maxS = result.duration.unknownCount || result.duration.estimateCount ? null : t;
     if (clock.parallel) result.steps = byEndTime(result.steps);
     result.total = t; result.timedPlayable = !result.blocked && t > 0;
     if (result.runtimeBoundary) {
@@ -555,9 +644,10 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   /**
    * The routine clock over a trace: steps run one after another, each child of a parallel group starts at the group's
    * start and the group ends with its latest child, and a sequential group runs its children in turn. `exactS` counts
-   * only exactly timed steps, the same way. Group spans collect in `spans` as groups close.
+   * only exactly timed steps, the same way. Group spans collect in `spans` as groups close,
+   * with `timingOf(node)` as their timing when given.
    */
-  function routineClock() {
+  function routineClock(timingOf) {
     let t = 0, exactS = 0, parallel = false;
     const groups = [], spans = [];
     const startChild = () => {
@@ -573,7 +663,8 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       if (!group) return;
       if (group.mode === 'parallel') { t = group.end; exactS = group.exactEnd; }
       endChild();
-      spans.push({ nodeId: group.node.id, occurrenceId: group.occurrenceId, passStack: group.passStack, mode: group.mode, t0: group.start, t1: t });
+      spans.push({ nodeId: group.node.id, occurrenceId: group.occurrenceId, passStack: group.passStack, mode: group.mode, t0: group.start, t1: t,
+        ...(timingOf ? { timing: timingOf(group.node) } : {}) });
     };
     return {
       spans,
@@ -592,6 +683,24 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       /** Closes any group a truncated trace left open; the routine's end time. */
       finish() { while (groups.length) closeGroup(); return t; },
     };
+  }
+
+  /** The robot's smaller footprint extent in meters (its width for a rectangle). */
+  function robotSpan(robot) {
+    const vertices = robot?.footprint?.kind === 'polygon' && Array.isArray(robot.footprint.verticesM) ? robot.footprint.verticesM : null;
+    if (!vertices?.length) return Math.min(robot?.l || 0.8, robot?.w || 0.8);
+    const extent = (axis) => Math.max(...vertices.map((point) => point[axis])) - Math.min(...vertices.map((point) => point[axis]));
+    return Math.min(extent('x'), extent('y'));
+  }
+  /**
+   * How far a path starts from where the robot is, by the robot's own size. Small: within a tenth of the robot's
+   * width, where both footprints nearly coincide and a path follower closes the gap as it starts (the path library
+   * calls this "Starts here"). Large: a whole robot width or more, so the two footprints no longer touch and the robot
+   * would cross ground the routine never plans. Medium: anything between.
+   */
+  function jumpSize(distanceM, robot) {
+    const span = robotSpan(robot);
+    return distanceM <= span * 0.1 ? 'small' : distanceM >= span ? 'large' : 'medium';
   }
 
   // ---- pose along the run at time ----
@@ -646,12 +755,12 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       } else {
         state = seg.kind === 'gen' ? 'generated' : 'done';
       }
-      return { nodeId: seg.nodeId, occurrenceId: seg.occurrenceId, passStack: seg.passStack, label: seg.label, idxLabel: seg.idxLabel, pts: seg.pts, kind: seg.kind, state };
+      return { nodeId: seg.nodeId, occurrenceId: seg.occurrenceId, passStack: seg.passStack, label: seg.label, step: seg.step, pts: seg.pts, kind: seg.kind, state };
     });
   }
 
-export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, groupTiming, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, newNode, walk, findNode, countSteps, branchCount, isRoutineMotion, groupHasDrive,
-    planningPaths, buildRun, poseAt, stepAt, fieldOverlay,
+export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, commandTiming, groupTiming, timingPrefix, previewTotalLabel, durationFacts, durationNotes, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, commandDefaultTitle, commandOwnName, newNode, duplicateNode, walk, findNode, countSteps, stepNumbers, branchCount, isRoutineMotion, groupHasDrive,
+    planningPaths, buildRun, poseAt, stepAt, fieldOverlay, jumpSize,
     update, remove, insertAfter, prepend, appendBranch, append, move, siblingNodes, canReorderRelative, reorderRelative };
 
   // ---- immutable-ish routine edits (operate on a deep clone) ----
@@ -836,7 +945,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       for (const node of frame.nodes) {
         if (++count > 100000 || retainedIds.has(node.id)) return fail('This edit would exceed routine size or duplicate step IDs.');
         retainedIds.add(node.id);
-        // Groups only hold commands without branches, waits and groups; an edit never puts anything else inside one.
+        // Groups hold only commands that don't branch, waits and other groups; an edit never puts anything else inside one.
         if (node.type === 'group') {
           const blocked = node.nodes.map(child => routineGroupChildError(child)).find(Boolean);
           if (blocked) return fail(blocked);
@@ -1045,10 +1154,9 @@ const TIME_EPS = 1e-9;
  * the steps, paths and groups after it move with it on buildRun's clock. A step that ends on a condition is unknown,
  * whatever its estimate. A step whose run outlasts a time limit set to End routine ends the routine there: steps
  * after it are dropped, and those running beside it in a group stop then too (paths and End steps can't be in a
- * group, so no path is cut). Every other step keeps the preview's timing; the preview itself (scrubber, timeline,
- * playback, totals) is unchanged. `untimed` lists the steps whose length is still unknown or only bounded by a limit,
- * once per node in run order; `runTimeHelps` marks a command step that a Runs for would time, `condition` one that
- * ends on a condition.
+ * group, so no path is cut). Every other step keeps the preview's timing, and the preview's own run is unchanged.
+ * `untimed` lists the steps whose length is still unknown or only bounded by a limit, once per node in run order;
+ * `runTimeHelps` marks a command step that a Runs for would time, `condition` one that ends on a condition.
  */
 export function routinePowerRun(run, robot) {
   // A run built without a trace can't be retimed; its own untimed steps stand.
@@ -1088,7 +1196,7 @@ export function routinePowerRun(run, robot) {
   }
   const total = Math.min(clock.finish(), endS);
   const steps = [], segs = [], untimed = new Map();
-  const duration = { minS: Math.min(clock.exactS, total), maxS: 0, unknownCount: 0, usesLimits: false };
+  const duration = { minS: Math.min(clock.exactS, total), maxS: 0, unknownCount: 0, estimateCount: 0, usesLimits: false };
   for (const { condition, runTimeHelps, ...timed } of timedSteps) {
     if (timed.t0 >= endS) continue;
     const step = timed.t1 > endS ? { ...timed, t1: endS, dur: endS - timed.t0, limitS: endS - timed.t0 } : timed;

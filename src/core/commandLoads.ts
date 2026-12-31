@@ -198,6 +198,15 @@ function timeAfterDistance(samples: readonly TrajectorySample[], timeS: number, 
 }
 
 /**
+ * How long a loop with a run time lasts when its limit is `limitSpanS` after its first start: runs restart while
+ * before the limit and the last one finishes, so it is a whole number of runs, at least one. The routine preview
+ * uses this for its run time estimates, so a loop is timed the same way there and in command load windows.
+ */
+export function loopRunsSpanS(limitSpanS: number, runTimeS: number): number {
+  return Math.max(1, Math.ceil(limitSpanS / runTimeS - 1e-9)) * runTimeS;
+}
+
+/**
  * When an invocation started at `startS` stops. `exact` means that time is known; otherwise it is the latest
  * assumed stop, and the command may finish any time after it starts. A loop restarts its command until its
  * limit and then lets the last run finish: with a run time that finish is known; without one, the load ends at
@@ -216,7 +225,7 @@ function invocationSpan(runTimeS: number | undefined, invocation: CommandInvocat
     // its own seconds, so the run count does not drift with the start through floating-point rounding.
     if (runTimeS !== undefined) {
       const spanS = until.kind === "time" ? until.seconds : limitS - startS;
-      endS = startS + Math.max(1, Math.ceil(spanS / runTimeS - 1e-9)) * runTimeS; exact = true;
+      endS = startS + loopRunsSpanS(spanS, runTimeS); exact = true;
     }
     else endS = limitS;
   }
@@ -329,7 +338,7 @@ function estimatedRunS(runTimeS: number | undefined, invocation: CommandInvocati
   if (runTimeS === undefined) return undefined;
   const until = invocation.loop?.until;
   if (!until) return runTimeS;
-  return until.kind === "time" ? Math.max(1, Math.ceil(until.seconds / runTimeS - 1e-9)) * runTimeS : undefined;
+  return until.kind === "time" ? loopRunsSpanS(until.seconds, runTimeS) : undefined;
 }
 
 /** Whether a Runs for would make a routine step with this command exactly timed: it is not a loop, or a time loop. */
@@ -341,7 +350,7 @@ export function routineStepTimedByRunTime(invocation: CommandInvocation): boolea
 /**
  * How long a routine command step lasts on `robot` when its estimate makes that exact: its run (see estimatedRunS),
  * cut short by the step's time limit. Undefined when it is not known. The routine Power report counts this as the
- * step's duration, so it matches the step's window in routineCommandWindows; preview timing elsewhere does not use it.
+ * step's duration, so it matches the step's window in routineCommandWindows; the preview shows it as an estimate.
  */
 export function routineCommandStepRunS(robot: EstimateRobot, step: { invocation: CommandInvocation; timeoutS?: number }): number | undefined {
   const runS = estimatedRunS(planningEstimate(step.invocation, robot)?.runTimeS, step.invocation);
