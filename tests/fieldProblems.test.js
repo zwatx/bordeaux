@@ -52,4 +52,9 @@ describe('field problem placement and original indices', () => {
     const badges=placeProblemBadges(issues,[0,1,2,3,4,5],()=>({x:4000,y:2000}),bounds,1);
     badges.forEach((a,i)=>badges.slice(i+1).forEach(b=>expect(problemBoxesOverlap(a.box,b.box)).toBe(false)));
   });
+  it('keeps badges apart when something covers every nearby slot', () => {
+    const bounds={x:0,y:0,w:800,h:600}, issues=Array.from({length:4},()=>({f0:.5,f1:.5}));
+    const badges=placeProblemBadges(issues,[0,1,2,3],()=>({x:400,y:300}),bounds,1,[bounds]);
+    badges.forEach((a,i)=>badges.slice(i+1).forEach(b=>expect(problemBoxesOverlap(a.box,b.box)).toBe(false)));
+  });
 });
