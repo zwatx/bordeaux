@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { blankPath, createDemoProject } from "../src/core/project/defaults";
-import { MAX_WORKSPACE_FILE_BYTES, autosaveProjectFolder, openProjectFolder, writeProjectFolderBdx } from "../src/electron/projectFiles";
+import { MAX_WORKSPACE_FILE_BYTES, autosaveProjectFolder, openProjectFolder, openProjectFolderSource, ownProjectSource, writeProjectFolderBdx } from "../src/electron/projectFiles";
+import { encodeProjectFile } from "../src/core/project/fileFormat";
 import { binaryFileName } from "../src/core/export/robotBinary";
 
 const directories: string[] = [];
@@ -206,4 +207,46 @@ it("journals selected exports without removing sibling outputs or their pending 
   expect(updated.pendingGeneratedFiles).toEqual(state.pendingGeneratedFiles);
   await writeProjectFolderBdx(directory, [output("Selected.bdx", "next save"), output("Sibling.bdx", "sibling")]);
   expect(await fs.readFile(path.join(directory, "Paths/Selected.bdx"), "utf8")).toBe("next save");
+});
+
+it("leaves a newer legacy file for the next save instead of generating over it", async () => {
+  const directory = await folder(), legacy = path.join(directory, "Old.bordeaux"), workspace = path.join(directory, ".bordeaux-workspace.json");
+  const newer = createDemoProject(); newer.paths[0].name = "Newer";
+  await fs.writeFile(legacy, encodeProjectFile(newer).contents);
+  await fs.writeFile(workspace, JSON.stringify({ ...JSON.parse(await fs.readFile(workspace, "utf8")), projectPath: legacy }));
+  await fs.utimes(workspace, new Date(1_000_000), new Date(1_000_000));
+  expect((await openProjectFolder(directory)).project?.paths[0].name).toBe("Newer");
+  await expect(writeProjectFolderBdx(directory, [output()], { mode: "selected" })).rejects.toThrow("Old.bordeaux has newer changes");
+  expect((await openProjectFolder(directory)).project?.paths[0].name).toBe("Newer");
+});
+
+it("never deletes a legacy file whose edits the saved project did not come from", async () => {
+  const directory = await folder(), legacy = path.join(directory, "Old.bordeaux"), workspace = path.join(directory, ".bordeaux-workspace.json");
+  const newer = createDemoProject(); newer.paths[0].name = "Newer";
+  await fs.writeFile(legacy, encodeProjectFile(newer).contents);
+  await fs.writeFile(workspace, JSON.stringify({ ...JSON.parse(await fs.readFile(workspace, "utf8")), projectPath: legacy }));
+  await fs.utimes(workspace, new Date(1_000_000), new Date(1_000_000));
+  await openProjectFolder(directory);
+  // A checkout or sync touches the workspace, so the folder now opens its contents instead.
+  await fs.utimes(workspace, new Date(Date.now() + 60_000), new Date(Date.now() + 60_000));
+  const opened = await openProjectFolderSource(directory);
+  expect(opened.project?.paths[0].name).not.toBe("Newer");
+  await autosaveProjectFolder(opened.sourceEvidence.identity.folderPath, opened.project, opened.projectPath && path.join(opened.sourceEvidence.identity.folderPath, path.basename(opened.projectPath)),
+    { folderIdentity: opened.sourceEvidence.identity, sourceOwner: ownProjectSource(opened.sourceEvidence) });
+  expect(await fs.readFile(legacy, "utf8")).toBe(encodeProjectFile(newer).contents);
+});
+
+it("keeps a workspace edited outside Bordeaux while BDX files are written", async () => {
+  const directory = await folder(), workspace = path.join(directory, ".bordeaux-workspace.json"), rename = fs.rename.bind(fs);
+  let edited = "";
+  vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    await rename(from, to);
+    if (edited || !String(to).endsWith("Test.bdx")) return;
+    const raw = JSON.parse(await fs.readFile(workspace, "utf8")); raw.project.paths[0].name = "Outside";
+    edited = JSON.stringify(raw); await fs.writeFile(workspace, edited);
+  });
+  await writeProjectFolderBdx(directory, [output("Test.bdx", "before")]).catch(() => undefined);
+  if (!edited) await expect(writeProjectFolderBdx(directory, [output("Test.bdx", "after")])).rejects.toThrow("source changed while writing");
+  expect(edited).not.toBe("");
+  expect(await fs.readFile(workspace, "utf8")).toBe(edited);
 });
