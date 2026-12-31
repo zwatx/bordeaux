@@ -34,7 +34,7 @@ describe("finger detector", () => {
     expect(fingers.isFinger({ clientX: 400, clientY: 300, timeStamp: 1020 })).toBe(false);
     fingers.move(move(200, 200, 0, 0, 2000));
     expect(fingers.isFinger({ clientX: 260, clientY: 200, timeStamp: 2010 })).toBe(false);
-    expect(fingers.isFinger({ clientX: 200, clientY: 200, timeStamp: 2400 })).toBe(false);
+    expect(fingers.isFinger({ clientX: 200, clientY: 200, timeStamp: 2150 })).toBe(false);
   });
 
   it("does not treat the Mac putting the cursor back after a touch as a finger", () => {
@@ -48,7 +48,7 @@ describe("finger detector", () => {
     // The first move after the cursor enters the window also reports no movement.
     const fingers = createFingerDetector();
     fingers.move(move(400, 300, 0, 0, 1000));
-    fingers.move(move(401, 300, 1, 0, 1008));
+    fingers.move(move(401, 300, 1, 0, 1008)); // Within the finger tolerance, so only the movement tells them apart.
     expect(fingers.isFinger({ clientX: 401, clientY: 300, timeStamp: 1016 })).toBe(false);
   });
 
@@ -64,5 +64,15 @@ describe("finger detector", () => {
     fingers.move(move(693, 347, 377, 4, 1080));
     fingers.move(move(420, 200, 0, 0, 1160));
     expect(fingers.isFinger({ clientX: 420, clientY: 200, timeStamp: 1170 })).toBe(true);
+  });
+
+  it("starts one gesture per landing", () => {
+    const fingers = createFingerDetector();
+    fingers.move(move(333, 352, 0, 0, 1000));
+    fingers.claim();
+    expect(fingers.isFinger({ clientX: 333, clientY: 352, timeStamp: 1160 })).toBe(false);
+    fingers.move(move(693, 347, 360, -5, 1200));
+    fingers.move(move(333, 352, 0, 0, 1240));
+    expect(fingers.isFinger({ clientX: 333, clientY: 352, timeStamp: 1250 })).toBe(true);
   });
 });

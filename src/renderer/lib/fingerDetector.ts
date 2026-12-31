@@ -1,15 +1,18 @@
 type CursorMove = { clientX: number; clientY: number; movementX: number; movementY: number; timeStamp: number };
 export type CursorEvent = { clientX: number; clientY: number; timeStamp: number };
 
-/** How long after the cursor jumps to a finger that finger's press or scroll arrives, and how close it lands, in ms and px. */
-const FINGER_WITHIN_MS = 250;
+/**
+ * How long after the cursor jumps to a finger that finger's press or scroll arrives, and how close it lands, in ms and
+ * px. A touchscreen MacBook Pro was recorded sending them 0 to 12 ms after the jump.
+ */
+const FINGER_WITHIN_MS = 100;
 const FINGER_SAME_PX = 2;
 
 /**
  * A touchscreen Mac gives Chromium no touches. It moves the cursor to the finger and then sends mouse buttons (a tap,
  * or a long press as a right button) or, for a dragging finger, scrolling that leaves the cursor where the finger
- * landed. The move to the finger is a lone jump with no movement, which a mouse or trackpad does not make, so it marks
- * the press or scroll that follows as a finger's. Any real movement afterwards means a mouse or trackpad has taken over.
+ * landed. The move to the finger is a lone jump with no movement, so it marks the press or scroll that follows as a
+ * finger's. A mouse or trackpad sends one too when its cursor enters the window, but then goes on to move for real.
  */
 export function createFingerDetector() {
   let last: { x: number; y: number } | null = null;
@@ -32,5 +35,7 @@ export function createFingerDetector() {
       const age = event.timeStamp - jump.at;
       return age >= 0 && age <= FINGER_WITHIN_MS && Math.hypot(event.clientX - jump.x, event.clientY - jump.y) <= FINGER_SAME_PX;
     },
+    /** Uses up the jump, once a gesture has started from it, so only another landing can start the next. */
+    claim() { jump = null; },
   };
 }

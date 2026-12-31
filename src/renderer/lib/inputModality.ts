@@ -4,6 +4,8 @@ import { isMacPlatform } from "./keyBindings";
 const fingers = createFingerDetector();
 /** True for a mouse press or scroll that a finger on a touchscreen Mac made. */
 export const isFingerEvent = (event: CursorEvent) => isMacPlatform() && fingers.isFinger(event);
+/** Marks the finger just recognised as handled, so its later scrolling cannot start a second gesture. */
+export const claimFinger = () => fingers.claim();
 
 /**
  * Marks the root with the last kind of pointer pressed (`data-input="touch"` for a finger or pen, `"mouse"` otherwise), so
