@@ -400,7 +400,7 @@
 
   // Robot switcher and LabVIEW's Systemcore deploy. The linked robot code has systemcore.ini, and a systemcore.local.ini
   // holding only an SSH key. Two new robots get Systemcore addresses through the dialog's offline Save, a third gets a
-  // roboRIO address. Each tab click must move [robot] target in systemcore.local.ini to that robot, except the roboRIO.
+  // roboRIO address. Systemcore tabs move the local deploy target. A roboRIO or a tab without an address keeps it.
   [...document.querySelectorAll('.places .place')].find(button => button.textContent.trim() === 'Robot').click();
   await waitFor(() => document.querySelector('.robot-tab-add') && !document.querySelector('[aria-labelledby="robot-file-title"]')?.open, 'robot tabs');
   const deployTargetSteps = [];
@@ -408,9 +408,9 @@
   const expectDeployTarget = async (step, host) => {
     const shown = 'LabVIEW deploys to ' + host;
     await waitFor(() => shownDeployTarget() === shown, step + ': Robot page shows ' + shown);
-    const read = await window.bordeauxAPI.getSystemcoreDeployTarget();
+    const read = await inCurrentProject((context) => window.bordeauxAPI.syncSystemcoreDeployTarget(context, null), step);
     deployTargetSteps.push({ step, expected: host, target: read?.target ?? null, file: read?.file ?? null, shown: shownDeployTarget() });
-    if (read?.target !== host || !/systemcore\.local\.ini$/.test(read.file)) throw new Error(step + ': LabVIEW deploy target is ' + JSON.stringify(read));
+    if (read?.target !== host || read.problem || !/systemcore\.local\.ini$/.test(read.file)) throw new Error(step + ': LabVIEW deploy target is ' + JSON.stringify(read));
   };
   const robotTab = (name) => [...document.querySelectorAll('.robot-tab')].find((tab) => tab.querySelector('.robot-tab-name')?.textContent === name);
   const addRobotTab = async (name) => {
@@ -446,15 +446,17 @@
   await saveAddress('Systemcore', '10.24.68.2');
   await expectDeployTarget('Practice bot address saved', '10.24.68.2');
   await addRobotTab('Comp bot');
-  await saveAddress('Systemcore', 'robot-b.local');
-  await expectDeployTarget('Comp bot address saved', 'robot-b.local');
+  await saveAddress('Systemcore', 'fe80::2');
+  await expectDeployTarget('Comp bot address saved', '[fe80::2]');
   await selectRobotTab('Practice bot');
   await expectDeployTarget('switched to Practice bot', '10.24.68.2');
   await addRobotTab('Old roboRIO');
+  await waitFor(async () => !await window.bordeauxAPI.getRobotFileConnection(), 'unaddressed robot clears the connection');
+  await expectDeployTarget('robot without an address selected', '10.24.68.2');
   await saveAddress('roboRIO', 'roborio-2468-frc.local');
   await expectDeployTarget('Old roboRIO address saved', '10.24.68.2');
   await selectRobotTab('Comp bot');
-  await expectDeployTarget('switched to Comp bot', 'robot-b.local');
+  await expectDeployTarget('switched to Comp bot', '[fe80::2]');
 
   [...document.querySelectorAll('.places .place')].find(button => button.textContent.trim() === 'Robot').click();
   await waitFor(() => document.querySelector('input[aria-label="Drive reduction"]'), 'unsaved draft input');

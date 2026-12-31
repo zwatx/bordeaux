@@ -56,7 +56,7 @@ async function type(selector, value) {
 const handle = ipcMain.handle.bind(ipcMain);
 // Reads of saved robot settings, password status and the ini that names LabVIEW's deploy target stay local; anything
 // else would contact a robot.
-const localRobotReads = new Set(['robot:getPairing', 'robotFiles:connection', 'robotFiles:password', 'robotFiles:deployTarget']);
+const localRobotReads = new Set(['robot:getPairing', 'robotFiles:connection', 'robotFiles:password', 'robotFiles:systemcoreDeployTarget']);
 ipcMain.handle = (channel, listener) => handle(channel, async (event, ...args) => {
   if (/^(robot|robotFiles):/.test(channel) && !localRobotReads.has(channel)) { void fail(Error('Local persistence attempted robot operation: ' + channel)); throw Error('Robot action forbidden'); }
   if (channel === 'project:departureResponse' || channel === 'project:editingResumed') record(channel + ':received', args);
