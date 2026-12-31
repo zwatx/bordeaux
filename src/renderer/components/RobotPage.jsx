@@ -121,7 +121,11 @@ import "../styles/settings.css";
     const previewRef = useRef(null);
     const vertexDrag = PointerDrag.useController();
     // Another robot's outline replaces this one, so an unfinished drag must not land on it.
-    useEffect(() => () => vertexDrag.cancel({ flush: false }), [selectedRobot?.id, vertexDrag]);
+    const robotId = selectedRobot?.id ?? robot.id;
+    useEffect(() => {
+      setSelectedVertex(0);
+      return () => vertexDrag.cancel({ flush: false });
+    }, [robotId, vertexDrag]);
     const shape = footprintShape(robot);
     const roundPreset = robot.footprintPreset && robot.footprintPreset.kind === 'round'
       ? robot.footprintPreset : { kind: 'round', vertices: 12 };
@@ -421,7 +425,7 @@ import "../styles/settings.css";
               customVerticesEditor)),
 
           h(Section, { id: 'cameras', title: 'Cameras', hint: 'What each camera sees from where it is mounted. Cameras never change a plan.' },
-            h(RobotCameras, { robot, setRobot, footprint, BigNum })),
+            h(RobotCameras, { key: robotId, robot, setRobot, footprint, BigNum })),
 
           h(Section, { id: 'drive', title: 'Drivetrain' },
             h('div', { className: 'settings-card' },
