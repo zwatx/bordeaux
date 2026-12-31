@@ -5,8 +5,22 @@ const MAX_SAMPLES = 100_000;
 const fields = ["t", "s", "f", "x", "y", "headingRad", "velocityMps", "accelerationMps2", "angularVelocityRadps", "curvatureInvM"] as const;
 const angleBetween = (before: number, after: number, ratio: number) => before
   + Math.atan2(Math.sin(after - before), Math.cos(after - before)) * ratio;
+/** Fields that follow the distance travelled; the rest are linear in time, and heading is set separately. */
+const travelFields = new Set<keyof TrajectorySample>(["s", "f", "x", "y", "curvatureInvM"]);
 
-/** Subdivide timestamp intervals without removing velocity corners or authored boundaries. */
+/**
+ * The share of an interval's distance covered at time fraction `ratio` when speed changes linearly
+ * from `before` to `after` (constant acceleration). Positions placed this way travel at the exported
+ * speeds, so each subinterval's distance matches the average of its two velocity samples. Without
+ * speed (a stationary action), distance stays linear in time.
+ */
+function distanceRatio(before: number, after: number, ratio: number) {
+  const sum = before + after;
+  if (!(before >= 0 && after >= 0 && sum > 0)) return ratio;
+  return ratio * (2 * before + (after - before) * ratio) / sum;
+}
+
+/** Subdivide timestamp intervals to the 20 ms BDX spacing without removing velocity corners or authored boundaries. */
 export function densifyRobotSamples(samples: readonly TrajectorySample[], headings: readonly number[], curvatures: readonly number[] = samples.map(sample => sample.curvatureInvM)) {
   if (samples.length < 2 || samples.length > MAX_SAMPLES || headings.length !== samples.length || curvatures.length !== samples.length) {
     throw new Error("BDX sample count or travel headings are invalid");
@@ -31,14 +45,23 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
     const before = samples[index - 1], after = samples[index];
     for (let step = 1; step < divisions[index]; step += 1) {
       const ratio = step / divisions[index];
+      const travelled = distanceRatio(before.velocityMps, after.velocityMps, ratio);
       const sample = { ...before, i: output.length };
-      // Match the timestamped reader's linear interpolation. In particular,
-      // retain f independently of s (stationary actions can advance s alone).
-      for (const field of fields) sample[field] = before[field] + (after[field] - before[field]) * ratio;
-      sample.headingRad = angleBetween(before.headingRad, after.headingRad, ratio);
+      // Time, speed, acceleration and angular velocity stay linear in time, as the timestamped
+      // reader interpolates them. Position, distance, fraction and curvature follow the distance
+      // those speeds cover; f still moves independently of s (stationary actions can advance s alone).
+      for (const field of fields) {
+        const share = travelFields.has(field) ? travelled : ratio;
+        sample[field] = before[field] + (after[field] - before[field]) * share;
+      }
+      // Rotation is planned in time, so heading integrates the exported angular velocity the same way and keeps
+      // both ends exact. Any planned mismatch between the heading change and that velocity spreads evenly over the
+      // interval, as with plain time-linear interpolation.
+      sample.headingRad = angleBetween(before.headingRad, after.headingRad, ratio)
+        + (after.t - before.t) * (after.angularVelocityRadps - before.angularVelocityRadps) * ratio * (ratio - 1) / 2;
       output.push(sample);
-      travelHeadings.push(angleBetween(headings[index - 1], headings[index], ratio));
-      outputCurvatures.push(curvatures[index - 1] + (curvatures[index] - curvatures[index - 1]) * ratio);
+      travelHeadings.push(angleBetween(headings[index - 1], headings[index], travelled));
+      outputCurvatures.push(curvatures[index - 1] + (curvatures[index] - curvatures[index - 1]) * travelled);
     }
     sourceIndices.push(output.length);
     output.push({ ...after, i: output.length });
@@ -46,4 +69,26 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
     outputCurvatures.push(curvatures[index]);
   }
   return { samples: output, travelHeadings, sourceIndices, curvatures: outputCurvatures };
+}
+
+/**
+ * Every subinterval of a moving planned interval must travel at its exported speeds the way the planned interval
+ * travels at its own, so it keeps the planned distance-based acceleration that planner validation checks.
+ */
+export function assertSubdivisionKeepsMotion(planned: readonly TrajectorySample[], dense: readonly TrajectorySample[], sourceIndices: readonly number[]) {
+  for (let index = 1; index < planned.length; index += 1) {
+    const before = planned[index - 1], after = planned[index], duration = after.t - before.t, distance = after.s - before.s;
+    if (!(duration > 0 && distance > 1e-9)) continue;
+    // Planned distance per unit of exported average speed; without speed, distance is linear in time.
+    const plannedSpeed = (before.velocityMps + after.velocityMps) / 2;
+    const scale = plannedSpeed > 0 ? distance / (duration * plannedSpeed) : distance / duration;
+    for (let row = sourceIndices[index - 1] + 1; row <= sourceIndices[index]; row += 1) {
+      const start = dense[row - 1], end = dense[row], elapsed = end.t - start.t;
+      const expected = scale * elapsed * (plannedSpeed > 0 ? (start.velocityMps + end.velocityMps) / 2 : 1);
+      const moved = end.s - start.s;
+      if (!(elapsed > 0 && Math.abs(moved - expected) <= 1e-6 * expected + 1e-12)) {
+        throw new Error(`BDX sample ${row} does not follow the planned speed: it moves ${(moved / elapsed).toFixed(4)} m/s where the plan moves ${(expected / elapsed).toFixed(4)} m/s`);
+      }
+    }
+  }
 }

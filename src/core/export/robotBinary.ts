@@ -3,7 +3,7 @@ import { buildRobotTrajectory, type RobotTrajectoryDocument } from "./robotTraje
 import { buildCanonicalPathState } from "../planners/pathState";
 import { BinaryWriter, encodeBinaryEnvelope, utf8, type BinaryKind } from "./binaryCodec";
 import { sha256Hex } from "../bytes";
-import { densifyRobotSamples } from "./robotSamples";
+import { assertSubdivisionKeepsMotion, densifyRobotSamples } from "./robotSamples";
 import { portableFileStem } from "../portableFileName";
 import { robotSchemaValueError } from "../robotCommands";
 import { buildModuleForces, type ModuleForcesN } from "./moduleForces";
@@ -134,6 +134,7 @@ export function buildRobotBinary(project: BordeauxProject, selection: BinarySele
   const path = document.paths[0];
   const canonical = buildCanonicalPathState(selected, path.samples);
   const sampled = densifyRobotSamples(path.samples, canonical.points.map((point) => point.tangentRad), canonical.points.map((point) => point.curvatureInvM));
+  const plannedSamples = path.samples;
   path.samples = sampled.samples;
   path.followSections = path.followSections.map((section) => ({ ...section,
     startSample: sampled.sourceIndices[section.startSample], endSample: sampled.sourceIndices[section.endSample],
@@ -213,6 +214,9 @@ export function buildRobotBinary(project: BordeauxProject, selection: BinarySele
     }
     payload.section(output);
   }
+  // Validate the final samples against the planned motion before writing them (#187).
+  try { assertSubdivisionKeepsMotion(plannedSamples, path.samples, sampled.sourceIndices); }
+  catch (error) { throw new Error(`${path.name}: ${(error as Error).message}`); }
   const bytes = encodeBinaryEnvelope(payload.finish(), extended ? 2 : 1);
   return { bytes, document, travelHeadings, moduleForcesN, sha256: sha256Hex(bytes), name: selected.name,
     fileName: binaryFileName(selected.name), pathCount: 1, eventCount: path.events.length, sampleCount: path.samples.length };

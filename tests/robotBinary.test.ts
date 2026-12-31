@@ -12,7 +12,10 @@ import { buildCanonicalPathState } from "../src/core/planners/pathState";
 import * as pathState from "../src/core/planners/pathState";
 import * as trajectory from "../src/core/export/robotTrajectory";
 import * as moduleForces from "../src/core/export/moduleForces";
+import * as robotSamples from "../src/core/export/robotSamples";
 import { densifyRobotSamples } from "../src/core/export/robotSamples";
+import { canonicalPlanningInput } from "../src/core/planners/index";
+import { validateOptimizedTrajectory } from "../src/core/planners/trajectoryValidation";
 import { createDemoProject } from "../src/core/project/defaults";
 import { robotSchemaValueError, validateProjectRobotInvocations } from "../src/core/robotCommands";
 
@@ -347,6 +350,29 @@ it("keeps golden header, CRC and non-planner metadata comparisons exact", () => 
   }
 });
 
+it("exports 20 ms samples that pass planner validation and rejects ones that outrun the plan (#187)", () => {
+  for (const curved of [false, true]) {
+    const fixture = binaryWriterFixture(curved, false), samples = build(fixture).document.paths[0].samples;
+    const { physicalInput } = canonicalPlanningInput({ path: fixture.path, robot: fixture.project.robot, field: fixture.project.field });
+    expect(validateOptimizedTrajectory(physicalInput, samples, { angularKinematics: "sample" }).violations).toEqual([]);
+  }
+  // The retired subdivision moved positions linearly in time, so a launch outran its exported speed.
+  const real = robotSamples.densifyRobotSamples;
+  const spy = vi.spyOn(robotSamples, "densifyRobotSamples").mockImplementation((...args) => {
+    const dense = real(...args), rows = dense.samples;
+    dense.sourceIndices.slice(1).forEach((end, index) => {
+      const start = dense.sourceIndices[index];
+      for (let row = start + 1; row < end; row += 1) {
+        const ratio = (rows[row].t - rows[start].t) / (rows[end].t - rows[start].t);
+        for (const key of ["s", "x", "y"] as const) rows[row][key] = rows[start][key] + (rows[end][key] - rows[start][key]) * ratio;
+      }
+    });
+    return dense;
+  });
+  try { expect(() => build(binaryWriterFixture(false, false))).toThrow(/^Straight path: BDX sample \d+ does not follow the planned speed/); }
+  finally { spy.mockRestore(); }
+});
+
 // Deliberate regeneration: BORDEAUX_UPDATE_BDX_FIXTURES=1 npx vitest run tests/robotBinary.test.ts
 it("matches frozen 1.1 force binary files and independent decoded fixture evidence", () => {
   const directory = path.resolve("labview/tests/fixtures/binary/forces-v1.1-centered");
@@ -380,12 +406,16 @@ it("keeps historical 1.1 bytes and robot-local force components across the frame
   for (const [name, curved, events] of [["straight-empty", false, false], ["straight-events", false, true], ["curve-events", true, true]] as const) {
     const historical = fs.readFileSync(path.join(directory, name + ".bdx"));
     expect(createHash("sha256").update(historical).digest("hex")).toBe(manifest.fixtures.find((entry: { name: string }) => entry.name === name).sha256);
-    const original = inspect(historical), centered = inspect(build(binaryWriterFixture(curved, events)).bytes);
+    const fixture = binaryWriterFixture(curved, events), built = build(fixture);
+    const original = inspect(historical), centered = inspect(built.bytes);
     expect(original.strings[5]).toBe("wpilib-blue-origin/2026-welded/1");
     expect(centered.strings[5]).toBe("wpilib-center-origin/2026-andymark/1");
     expect(centered.samples).toHaveLength(original.samples.length);
+    // These files predate distance-consistent subdivision (#187): forces at inserted samples moved slightly, planned samples did not.
+    const plannedSamples = trajectory.buildRobotTrajectory(fixture.project, fixture.bindings.catalog).document.paths[0].samples;
+    const planned = new Set(densifyRobotSamples(plannedSamples, plannedSamples.map(() => 0)).sourceIndices);
     original.samples.forEach((sample, index) => {
-      for (const column of [0, 9, 11, 12, 13, 14]) {
+      for (const column of planned.has(index) ? [0, 9, 11, 12, 13, 14] : [0, 9]) {
         expect(centered.samples[index][column]).toBeCloseTo(sample[column], 7);
       }
     });
@@ -405,11 +435,17 @@ it("retains the historical 1.0 fixture layout and trajectory values for reader m
     const result = trajectory.buildRobotTrajectory(fixture.project, fixture.bindings.catalog).document.paths[0];
     const dense = densifyRobotSamples(result.samples, buildCanonicalPathState(fixture.path, result.samples).points.map(point => point.tangentRad));
     expect(old.samples).toHaveLength(dense.samples.length);
+    // Rows inserted by the retired time-linear subdivision (#187) keep only their time-linear columns.
+    const planned = new Set(dense.sourceIndices);
     old.samples.forEach((values, index) => {
       const sample = dense.samples[index];
       const expected = [sample.t, sample.s, sample.f, sample.x, sample.y, sample.headingRad, dense.travelHeadings[index],
         sample.velocityMps, sample.accelerationMps2, sample.angularVelocityRadps, sample.curvatureInvM];
       expect(values).toHaveLength(11);
+      if (!planned.has(index)) {
+        for (const column of [0, 7, 8, 9]) expect(values[column]).toBeCloseTo(expected[column], 9);
+        return;
+      }
       const point = rotateBlueOriginPoint({ x: values[3], y: values[4] });
       expected[3] -= point.x;
       expected[4] -= point.y;

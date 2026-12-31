@@ -40,7 +40,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       h('div', { className: 'grid2 compact-fields' },
         h(Num, { label: 'Linear jerk check', value: c.maxJerk ?? 0, unit: 'm/s³', min: 0, step: 0.1, format: formatAngularLimit, onChange: (v) => setC({ maxJerk: v }) }),
         h(Num, { label: 'Angular jerk', value: c.maxAngJerk ?? 0, unit: '°/s³', min: 0, step: 1, format: formatAngularLimit, onChange: (v) => setC({ maxAngJerk: v }) })),
-      h('p', { className: 'seg-hint' }, 'Set jerk to 0 to disable its limit. Linear jerk must be 0 to optimize.'));
+      h('p', { className: 'seg-hint' }, 'Set jerk to 0 to disable its limit. The planner can’t follow a linear jerk limit yet, so it must be 0 to optimize or export.'));
     return h(React.Fragment, null,
       h('div', { className: 'cgroup-h' }, 'Translation'),
       h('div', { className: 'grid2' },

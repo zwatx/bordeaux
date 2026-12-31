@@ -30,6 +30,9 @@ it("rejects unpatched copies and any other high advisory, including on Picomatch
   expect(auditFailures({ ...report, vulnerabilities: { picomatch: { ...finding, via: [...finding.via, other] } } }, copies)).toEqual(["picomatch"]);
   expect(auditFailures({ ...report, vulnerabilities: { unrelated: { severity: "critical", via: [other] } } }, copies)).toEqual(["unrelated"]);
   expect(auditFailures(report, ["node_modules/elsewhere/picomatch"])).toEqual(["picomatch", "vite"]);
+  // The patch covers only the verified copies, and only Picomatch itself.
+  expect(auditFailures({ ...report, vulnerabilities: { picomatch: { ...finding, nodes: [...copies, "node_modules/elsewhere/picomatch"] } } }, copies)).toEqual(["picomatch"]);
+  expect(auditFailures({ ...report, vulnerabilities: { other: finding } }, copies)).toEqual(["other"]);
   expect(() => auditFailures({ error: {} }, copies)).toThrow();
   expect(() => auditFailures({ ...report, vulnerabilities: undefined }, copies)).toThrow();
 });
