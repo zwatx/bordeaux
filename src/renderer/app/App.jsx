@@ -2875,6 +2875,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       }, () => undefined);
       return () => { alive = false; disarm?.(); };
     }, [lifecycle, startup]);
+    // The robot's own page has no handshake, only the browser's prompt, shown while edits are unsaved.
+    useEffect(() => SERVED_BY_ROBOT && dirty ? departureRef.current.armUnloadFence() : undefined, [dirty]);
     // A startup sheet never stacks on another modal. It waits while the update panel is visible, any other dialog is up,
     // or a project transition runs, then opens once. While main's first update state is still pending it waits briefly
     // (main answers from memory); a failed query opens at once. Past that wait the sheet opens without treating the update
