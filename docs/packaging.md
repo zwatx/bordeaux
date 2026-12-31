@@ -164,3 +164,12 @@ Picomatch version, or an audit service error fail verification. Remove this
 patch and restore the plain audit command once a fixed upstream version is
 available and has passed the regression tests. Do not skip install scripts for
 release builds.
+
+## Build tool overrides
+
+`package.json` overrides `tar` to 8 and `node-gyp` to 13, because electron-builder's
+tools still ask for versions whose high tar advisories are fixed only in tar 8.
+Both are build-time only. electron-builder works with tar 8 unchanged; node-gyp
+needs 13, the first version written for it. Remove each override once
+electron-builder asks for that version itself, and rebuild every installer when
+changing one.
