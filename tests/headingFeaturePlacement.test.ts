@@ -5,6 +5,8 @@ import { wrapRadians } from "../src/core/math/angles";
 import { effectiveRanges } from "../src/core/math/pathRanges";
 import { densifyRobotSamples } from "../src/core/export/robotSamples";
 import { canonicalPlanningInput, getPlanner } from "../src/core/planners";
+import { addAngularLimitDiagnostics } from "../src/core/planners/angularConstraints";
+import { validateOptimizedTrajectory } from "../src/core/planners/trajectoryValidation";
 import type { PathDoc, PlannerInput, PlannerResult } from "../src/core/types";
 
 const DEG = Math.PI / 180;
@@ -35,6 +37,15 @@ function fastestTurn(result: PlannerResult): number {
     return sample.s - before.s > 1e-6 && sample.t > before.t
       ? Math.abs(wrapRadians(sample.headingRad - before.headingRad)) / (sample.t - before.t) / DEG : 0;
   }));
+}
+
+function waypointAnchors(path: PathDoc, f0: number, f1: number) {
+  const fractions = PM.waypointFracs(path, PM.sample(path.waypoints, 56, true));
+  const [start, end] = [f0, f1].map((fraction) => {
+    const waypoint = fraction < fractions[1] ? 0 : 1;
+    return [waypoint, (fraction - fractions[waypoint]) / (fractions[waypoint + 1] - fractions[waypoint])];
+  });
+  return { w0: start[0], t0: start[1], w1: end[0], t1: end[1] };
 }
 
 describe("heading targets and Zones", () => {
@@ -107,6 +118,79 @@ describe("heading targets and Zones", () => {
     const geometry = PM.sample(path.waypoints, 56, true);
     const [zone] = effectiveRanges(path, geometry);
     expect((zone.f1 - zone.f0) * geometry.length).toBeCloseTo(0.00012, 7);
+  });
+
+  it("starts turning before a waypoint whose target differs from the path direction", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2.5, y: 0, theta: 0 }, { x: 5, y: 0, theta: 90 }]);
+    planned.path.waypoints[1].thetaOn = false;
+    planned.path.waypoints[0].segmentHeadingMode = "tangent";
+    planned.path.targets = [{ f: 0.5, deg: 90 }];
+    // Turning only at the waypoint takes 8 s.
+    expect(plan(planned).totalTimeS).toBeLessThan(4);
+  });
+
+  it("plans a Zone saved as distances like the same one saved as fractions", () => {
+    const planned = input([{ x: 0, y: 0, theta: 40 }, { x: 1.2, y: 1.5, theta: -60 }, { x: 3.9, y: 0.2, theta: -130 }]);
+    const { length } = PM.sample(planned.path.waypoints, 56, true);
+    const [f0, f1] = [0.47, 0.74];
+    const timeWith = (anchor: "dist" | "wp") => plan({ ...planned, path: { ...planned.path,
+      ranges: [anchor === "dist"
+        ? { f0, f1, d0: f0 * length, d1: f1 * length, anchor, maxAngAccel: 170 }
+        : { f0, f1, ...waypointAnchors(planned.path, f0, f1), anchor, maxAngAccel: 170 }],
+    } }).totalTimeS;
+    expect(timeWith("dist")).toBeCloseTo(timeWith("wp"), 3);
+  });
+
+  it("reports a turn that enters a Zone faster than the Zone allows", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 4, y: 0, theta: 90 }]);
+    const result = plan(planned);
+    // Turns fastest where the Zone starts and has stopped turning at the Zone's next sample.
+    const samples = [0, 1, 0].map((angularVelocityRadps, index) => ({ ...result.samples[0], f: index / 2, s: index * 2, t: index, angularVelocityRadps }));
+    const errorsWith = (maxAngVel: number) => {
+      const path = { ...planned.path, ranges: [{ f0: 0.5, f1: 1, anchor: "param" as const, maxAngVel }] };
+      return addAngularLimitDiagnostics(path, { ...result, samples, waypointSampleIndices: undefined }).diagnostics.filter((issue) => issue.severity === "error");
+    };
+    expect(errorsWith(40)).toHaveLength(1);
+    expect(errorsWith(60)).toEqual([]);
+  });
+
+  it("rejects samples that turn too fast on arrival at a stop with an automatic turn", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 1.5, y: 0, stop: true }, { x: 3.2, y: 0, theta: 60 }]);
+    planned.path.waypoints[0].segmentHeadingMode = "tangent";
+    planned.path.waypoints[1].thetaOn = false;
+    // The validator checks the driven samples, before the turn is inserted at the stop.
+    const driven = plan(planned).samples.filter((sample, index, all) => index === 0 || sample.s > all[index - 1].s);
+    const arrival = driven.findIndex((sample) => Math.abs(sample.s - 1.5) < 1e-6);
+    const violations = (samples: PlannerResult["samples"]) => validateOptimizedTrajectory(canonicalPlanningInput(planned).planningInput, samples, { angularKinematics: "sample" })
+      .violations.filter((violation) => violation.message.startsWith("Angular velocity arriving at a stop"));
+    expect(violations(driven)).toEqual([]);
+    const jump = driven.map((sample, index) => index === arrival ? { ...sample, headingRad: sample.headingRad + 90 * DEG } : sample);
+    expect(violations(jump)).toHaveLength(1);
+  });
+
+  it("keeps the previewed heading near the target when a law starts just before it", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2.5, y: 0, theta: 0 }, { x: 5, y: 0, theta: 90 }]);
+    planned.path.waypoints[1].thetaOn = false;
+    planned.path.waypoints[0].segmentHeadingMode = "tangent";
+    planned.path.targets = [{ f: 0.500005, deg: 90 }];
+    // The draft preview derives headings without aligning the target first.
+    const { metrics } = PM.derivePath(planned.path, planned.robot, 32);
+    for (const heading of metrics.head!) {
+      expect(heading / DEG).toBeGreaterThan(-5);
+      expect(heading / DEG).toBeLessThan(95);
+    }
+  });
+
+  it.each([32, 56, 112])("turns in place at a sharp corner that a curve in the same direction follows (%i samples)", (samplesPerSegment) => {
+    const planned = input([{ x: -2, y: 1, theta: 0 }, { x: 0, y: 1, theta: 0, stop: true }, { x: 1.5, y: 3, theta: 0 }], { headingMode: "tangent" });
+    const [, corner, end] = planned.path.waypoints;
+    corner.prevC = { x: -1, y: 1 };
+    corner.nextC = { x: 0.2 * Math.cos(2 * DEG), y: 1 + 0.2 * Math.sin(2 * DEG) };
+    end.prevC = { x: 0.2, y: 2.2 };
+    expect(plan({ ...planned, samplesPerSegment }).stationaryActions?.map((action) => action.kind)).toEqual(["turn"]);
+    // Without the corner, the same curve is driven from the stop.
+    corner.nextC = { x: 0.2, y: 1 };
+    expect(plan({ ...planned, samplesPerSegment }).stationaryActions ?? []).toEqual([]);
   });
 
   it("refuses a path too long to sample before sampling it", () => {

@@ -341,7 +341,8 @@ export function smoothHeadingTransitions(
           headings[index] = unwrappedRaw[index] + branchOffset;
         }
       }
-      if (goalAtWaypoint) {
+      // With the goal on a later sample, the slope past the waypoint would be the jump itself.
+      if (goalAtWaypoint && goalIndex === boundaryIndex) {
         const previousBoundary = clamp(waypointIndices[segment - 1], 0, boundaryIndex);
         const turn = Math.abs(goalHeading - headings[boundaryIndex - 1]);
         if (turn > HEADING_JUMP_RAD) blendOntoAnchor(headings, points, previousBoundary, boundaryIndex, turn);
