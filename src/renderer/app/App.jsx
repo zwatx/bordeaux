@@ -54,6 +54,7 @@ import {
 import { AUTO } from "../lib/routineModel";
 import { captureArrangement, moveFolder, movePaths } from "../lib/libraryOrder";
 import { focusIfAvailable } from "../lib/focusReturn";
+import { withRefreshFailure } from "../lib/commandIndex";
 import { clearCommandPick, commandPickRequest, retireCommandPick } from "../lib/commandPick";
 import { commitFocusedDraft, enqueuePersistenceAfterPreflight, flushFocusedProjectDraft, hasProjectInputDraft, noteProjectDraftInput, projectFolderName, projectPersistenceStayedCurrent } from "../lib/draftPersistence";
 import { reconcileSavedRobotLink, withRobotLink } from "../lib/projectRobotLink";
@@ -707,7 +708,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         applyRobotProjectConnection(result);
       } catch (error) {
         if (robotRestoreGeneration.current !== generation) return;
-        setRobotProjectState((current) => ({ ...current, status: current.catalog ? 'stale' : 'error', operation: null, error: operationErrorMessage(error) }));
+        const reason = operationErrorMessage(error);
+        setRobotProjectState((current) => ({ ...current, status: current.catalog ? 'stale' : 'error', operation: null, catalog: withRefreshFailure(current.catalog, reason), error: reason }));
       }
     }, [applyRobotProjectConnection, hostCommandList, reloadHostCommands]);
 
