@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { tarAdvisories } from "./build-only-tar.mjs";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const advisory = "https://github.com/advisories/GHSA-fc5q-39xc-vjpf";
@@ -48,11 +47,7 @@ export function verifyPicomatch(base = root, apply = false, omitDev = false) {
   return verified;
 }
 
-/**
- * The packages with high or critical findings the reviewed exceptions don't cover: GHSA-fc5q-39xc-vjpf on the verified
- * Picomatch `copies`, and the reviewed tar advisories (build-only-tar.mjs) on the locked `tarCopies`.
- */
-export function auditFailures(report, copies, tarCopies = []) {
+export function auditFailures(report, copies) {
   if (report.auditReportVersion !== 2 || report.error || !report.vulnerabilities || !report.metadata) {
     throw new Error("Invalid or incomplete npm audit report");
   }
@@ -64,11 +59,10 @@ export function auditFailures(report, copies, tarCopies = []) {
     const seen = new Set(visiting).add(name);
     return entry.via.some(via => {
       if (typeof via === "string") return unpatched(via, seen);
-      // No package-wide exemption: only reviewed advisories on the verified copies.
+      // No package-wide exemption: only this advisory on the verified parser.
       if (["info", "low", "moderate"].includes(via.severity)) return false;
-      const on = (verified) => entry.nodes?.length && entry.nodes.every(node => verified.includes(node));
-      if (name === "tar" && entry.severity === "high" && via.severity === "high" && tarAdvisories.has(via.url) && on(tarCopies)) return false;
-      return !(name === "picomatch" && via.url === advisory && on(copies));
+      return !(name === "picomatch" && via.url === advisory && entry.nodes?.length
+        && entry.nodes.every(node => copies.includes(node)));
     });
   };
   return Object.keys(entries).filter(name => ["high", "critical"].includes(entries[name].severity) && unpatched(name));

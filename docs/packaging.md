@@ -165,22 +165,11 @@ patch and restore the plain audit command once a fixed upstream version is
 available and has passed the regression tests. Do not skip install scripts for
 release builds.
 
-## Temporary tar audit exception
+## Build tool overrides
 
-As of 2026-12-31, twenty-one high tar advisories, including symlink escapes from the
-extraction folder, are fixed only in tar 8. tar 8 is a new API, and node-gyp and
-app-builder-lib still require tar 7 here. node-gyp pipes the Node headers download
-through `tar.extract()` as a stream, and app-builder-lib calls the v7
-`create(options, files)`. Overriding tar to 8 breaks both.
-
-In this repository tar only unpacks build-time downloads fetched over HTTPS and
-archives our own build. It is absent from production dependencies. node-gyp
-extracts the Node headers into a temporary folder before it compares their
-checksum, so a tampered download could act during a build; that step trusts
-nodejs.org over HTTPS.
-
-`npm run audit:dependencies` accepts exactly the advisories listed in
-`scripts/build-only-tar.mjs`, and only while every locked tar is 7.5.24 and
-dev-only. Any other tar advisory, a new tar version, or tar in production
-dependencies fails CI again. Remove the exception once node-gyp and
-app-builder-lib accept tar 8.
+`package.json` overrides `tar` to 8 and `node-gyp` to 13, because electron-builder's
+tools still ask for versions whose high tar advisories are fixed only in tar 8.
+Both are build-time only. electron-builder works with tar 8 unchanged; node-gyp
+needs 13, the first version written for it. Remove each override once
+electron-builder asks for that version itself, and rebuild every installer when
+changing one.
