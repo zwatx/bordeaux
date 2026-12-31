@@ -19,7 +19,9 @@ export function problemBadgeIndexes(issues, selected, maximum = 12) {
 export function placeProblemBadges(issues, indexes, pointAt, bounds, scale, obstacles = []) {
   const occupied = [...obstacles], r = 12 * scale;
   return indexes.map(index => {
-    const issue = issues[index], anchor = pointAt((issue.f0 + issue.f1) / 2);
+    const issue = issues[index], point = pointAt((issue.f0 + issue.f1) / 2);
+    // An off-screen problem searches from the nearest edge, or every slot would clamp onto the same spot.
+    const anchor = { x: clamp(point.x, bounds.x + r, bounds.x + bounds.w - r), y: clamp(point.y, bounds.y + r, bounds.y + bounds.h - r) };
     let box;
     // Flip below first, then try nearby slots. Even co-located problems keep separate hit targets.
     outer: for (let row = 1; row <= 6; row++) for (const col of [0, -1, 1, -2, 2]) for (const side of [-1, 1]) {

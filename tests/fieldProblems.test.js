@@ -47,4 +47,9 @@ describe('field problem placement and original indices', () => {
     const caption=problemCaption({code:'unknown',message:'A very long authored planner issue message at the edge',f0:0,f1:1}, 3, badge,bounds,1);
     expect(caption.x).toBeGreaterThanOrEqual(bounds.x); expect(caption.x+caption.width).toBeLessThanOrEqual(bounds.x+bounds.w);
   });
+  it('keeps separate hit targets for problems beyond the same corner', () => {
+    const bounds={x:1000,y:200,w:800,h:200}, issues=Array.from({length:6},()=>({f0:.5,f1:.5}));
+    const badges=placeProblemBadges(issues,[0,1,2,3,4,5],()=>({x:4000,y:2000}),bounds,1);
+    badges.forEach((a,i)=>badges.slice(i+1).forEach(b=>expect(problemBoxesOverlap(a.box,b.box)).toBe(false)));
+  });
 });
