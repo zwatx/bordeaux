@@ -1,3 +1,4 @@
+import { wrapRadians } from "../math/angles";
 import type { PathDoc, TrajectorySample } from "../types";
 
 const EPSILON = 1e-9;
@@ -37,22 +38,30 @@ function segmentHeadingLaw(path: PathDoc, segmentIndex: number): string {
   return target ? `${mode}:${target.x}:${target.y}` : mode;
 }
 
-/** A stopped waypoint may connect two distinct heading laws by rotating in place. */
+/**
+ * A stopped waypoint may connect two distinct heading laws by rotating in place. A robot that keeps turning as it
+ * drives away also faces a new heading at the next sample, so only a change well beyond the turn that follows counts.
+ */
 export function isStationaryHeadingTransition(
   path: PathDoc,
-  point: CanonicalPathPoint | undefined,
-  outgoingHeadingRad?: number,
+  points: readonly CanonicalPathPoint[],
+  index: number,
+  outgoingIndex = index + 1,
 ): boolean {
+  const point = points[index];
   if (!point?.stop || point.waypointIndex === undefined) return false;
   const waypointIndex = point.waypointIndex;
   if (path.waypoints[waypointIndex]?.turnInPlace) return true;
   if (waypointIndex <= 0 || waypointIndex >= path.waypoints.length - 1) return false;
-  if (outgoingHeadingRad !== undefined) {
-    const delta = Math.atan2(
-      Math.sin(outgoingHeadingRad - point.headingRad),
-      Math.cos(outgoingHeadingRad - point.headingRad),
-    );
-    if (Math.abs(delta) > 1e-4) return true;
+  const outgoing = points[outgoingIndex], following = points[outgoingIndex + 1];
+  if (outgoing) {
+    const change = wrapRadians(outgoing.headingRad - point.headingRad);
+    const followingDistance = following ? following.s - outgoing.s : 0;
+    const expected = followingDistance > EPSILON
+      ? wrapRadians(following.headingRad - outgoing.headingRad) * (outgoing.s - point.s) / followingDistance
+      : 0;
+    const drivenTurn = change * expected > 0 ? 2 * Math.abs(expected) : 0;
+    if (Math.abs(change) > drivenTurn + 1e-4) return true;
   }
   return segmentHeadingLaw(path, waypointIndex - 1) !== segmentHeadingLaw(path, waypointIndex);
 }

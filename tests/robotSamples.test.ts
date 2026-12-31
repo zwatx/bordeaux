@@ -101,12 +101,23 @@ it("turns at the angular velocities it exports, also while launching", () => {
   }
 });
 
-it("spreads a planned heading/angular-velocity mismatch evenly, as time-linear interpolation did", () => {
+it("bends angular velocity between planned samples so that it turns the robot to the planned heading", () => {
   const original = interval(0.1, 0, 0);
+  original[0].angularVelocityRadps = 0.5;
   original[1].angularVelocityRadps = 2;
-  const rates = turnRates(densifyRobotSamples(original, [0, 0]).samples);
-  // The planned heading does not change, so the 1 rad/s average angular velocity is the residual.
-  for (const { rate, omega } of rates) expect(rate - omega).toBeCloseTo(-1, 12);
+  // A straight line between the planned rates would turn 0.125 rad.
+  original[1].headingRad = 0.2;
+  const { samples } = densifyRobotSamples(original, [0, 0]);
+  expect(samples[0]).toEqual(original[0]);
+  expect(samples.at(-1)).toEqual({ ...original[1], i: samples.length - 1 });
+  for (const { rate, omega } of turnRates(samples)) expect(rate).toBeCloseTo(omega, 12);
+});
+
+it("leaves the planned rates alone when an interval is too short to subdivide", () => {
+  const original = interval(0.015, 0, 0);
+  original[1].angularVelocityRadps = 2;
+  original[1].headingRad = 0.2;
+  expect(densifyRobotSamples(original, [0, 0]).samples).toEqual(original);
 });
 
 it("rejects final samples that outrun their planned speed", () => {

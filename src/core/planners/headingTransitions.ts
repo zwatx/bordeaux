@@ -1,5 +1,6 @@
 import type { PathDoc, Waypoint } from "../types";
 import { movingTurnDelta, wrapRadians } from "../math/angles";
+import { KNOT_MERGE_DISTANCE_M } from "../math/pathRanges";
 
 const EPSILON = 1e-9;
 
@@ -24,7 +25,63 @@ export interface HeadingTransitionGoal {
   rotationDirection?: Waypoint["rotationDirection"];
 }
 
+/** Whether an anchor asks for a clockwise or counterclockwise turn rather than the shortest one. */
+export function isDirected(anchor: { rotationDirection?: Waypoint["rotationDirection"] }): boolean {
+  return anchor.rotationDirection === "cw" || anchor.rotationDirection === "ccw";
+}
+
 const TANGENT_JOINT_BLEND_DISTANCE_M = 0.18;
+const HEADING_JUMP_RAD = Math.PI / 180;
+/** Larger jumps get proportionally more than one blend distance, so the turn does not have to stop the robot. */
+const HEADING_JUMP_PER_BLEND_RAD = 20 * Math.PI / 180;
+
+function hermite(t: number, span: number, start: number, startSlope: number, end: number, endSlope: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * start
+    + (t3 - 2 * t2 + t) * span * startSlope
+    + (-2 * t3 + 3 * t2) * end
+    + (t3 - t2) * span * endSlope;
+}
+
+/**
+ * A moving robot cannot jump to the heading that the outgoing law asks for at its waypoint. Turn there over a short
+ * distance instead; within one sample, the planner has to slow almost to a stop.
+ */
+function blendIntoOutgoingLaw(headings: number[], points: readonly { s: number }[], start: number, last: number, jump: number): void {
+  const distance = jumpBlendDistance(jump, points[last].s - points[start].s);
+  let end = start;
+  while (end < last && points[end].s - points[start].s < distance - EPSILON) end += 1;
+  blendHeadings(headings, points, start, end);
+}
+
+/** Turns from the incoming law onto an anchor at the waypoint where that law ends. */
+function blendOntoAnchor(headings: number[], points: readonly { s: number }[], first: number, anchor: number, jump: number): void {
+  const distance = jumpBlendDistance(jump, points[anchor].s - points[first].s);
+  let start = anchor;
+  while (start > first && points[anchor].s - points[start].s < distance - EPSILON) start -= 1;
+  blendHeadings(headings, points, start, anchor);
+}
+
+function jumpBlendDistance(jump: number, segmentLength: number): number {
+  return Math.min(TANGENT_JOINT_BLEND_DISTANCE_M * Math.max(1, jump / HEADING_JUMP_PER_BLEND_RAD), segmentLength / 2);
+}
+
+/** Replaces the headings between two samples with a smooth turn that keeps the turn rate on either side. */
+function blendHeadings(headings: number[], points: readonly { s: number }[], start: number, end: number): void {
+  if (end <= start + 1) return;
+  const slope = (first: number, second: number) => {
+    const travelled = points[second].s - points[first].s;
+    return travelled > EPSILON ? (headings[second] - headings[first]) / travelled : 0;
+  };
+  const span = points[end].s - points[start].s;
+  const startSlope = start > 0 ? slope(start - 1, start) : 0;
+  const endSlope = end < headings.length - 1 ? slope(end, end + 1) : slope(end - 1, end);
+  const startHeading = headings[start], endHeading = headings[end];
+  for (let index = start + 1; index < end; index += 1) {
+    headings[index] = hermite((points[index].s - points[start].s) / span, span, startHeading, startSlope, endHeading, endSlope);
+  }
+}
 
 function smoothSwerveTangentJoints(
   headings: number[],
@@ -65,12 +122,7 @@ function smoothSwerveTangentJoints(
     const endHeading = headings[end];
     for (let index = start; index <= end; index += 1) {
       const t = clamp((points[index].s - points[start].s) / span, 0, 1);
-      const t2 = t * t;
-      const t3 = t2 * t;
-      headings[index] = (2 * t3 - 3 * t2 + 1) * startHeading
-        + (t3 - 2 * t2 + t) * span * startSlope
-        + (-2 * t3 + 3 * t2) * endHeading
-        + (t3 - t2) * span * endSlope;
+      headings[index] = hermite(t, span, startHeading, startSlope, endHeading, endSlope);
     }
   }
 }
@@ -237,7 +289,11 @@ export function smoothHeadingTransitions(
         : headings[boundaryIndex - 1];
 
     const transitionGoal = transitionGoals.find((goal) => goal.segmentIndex === segment);
-    if (transitionGoal) {
+    // With no distance left to reach the first anchor, a robot that stops here turns in place after arriving. A moving
+    // one has to finish the turn on the way in.
+    const goalAtWaypoint = transitionGoal && !isDirected(transitionGoal)
+      && transitionGoal.distanceM - points[boundaryIndex].s <= KNOT_MERGE_DISTANCE_M;
+    if (transitionGoal && !(goalAtWaypoint && incomingWaypoint?.stop)) {
       const startIndex = boundaryIndex;
       let anchorIndex = boundaryIndex;
       while (anchorIndex < transitionGoal.spanEndIndex && points[anchorIndex].s < transitionGoal.distanceM - EPSILON) anchorIndex += 1;
@@ -275,13 +331,7 @@ export function smoothHeadingTransitions(
         const progress = span > EPSILON
           ? (points[index].s - startDistance) / span
           : 1;
-        const t = clamp(progress, 0, 1);
-        const t2 = t * t;
-        const t3 = t2 * t;
-        headings[index] = (2 * t3 - 3 * t2 + 1) * startHeading
-          + (t3 - 2 * t2 + t) * span * startSlope
-          + (-2 * t3 + 3 * t2) * goalHeading
-          + (t3 - t2) * span * endSlope;
+        headings[index] = hermite(clamp(progress, 0, 1), span, startHeading, startSlope, goalHeading, endSlope);
       }
 
       if (goalIndex < transitionGoal.spanEndIndex) {
@@ -291,20 +341,30 @@ export function smoothHeadingTransitions(
           headings[index] = unwrappedRaw[index] + branchOffset;
         }
       }
+      if (goalAtWaypoint) {
+        const previousBoundary = clamp(waypointIndices[segment - 1], 0, boundaryIndex);
+        const turn = Math.abs(goalHeading - headings[boundaryIndex - 1]);
+        if (turn > HEADING_JUMP_RAD) blendOntoAnchor(headings, points, previousBoundary, boundaryIndex, turn);
+      }
       protectedAnchorIndices.add(goalIndex);
       continue;
     }
 
     const outgoingLaw = segmentLaws[segment];
-    if (outgoingLaw === "tangent" || outgoingLaw.startsWith("lookAt:")) {
+    if (goalAtWaypoint || outgoingLaw === "tangent" || outgoingLaw.startsWith("lookAt:")) {
       // Tangent and LookAt are continuous heading laws, not a single terminal
-      // angle. The incoming law owns the waypoint sample; every moving sample
-      // after it follows the outgoing law on the nearest unwrapped branch.
+      // angle. The incoming law owns the waypoint sample; moving samples after
+      // it follow the outgoing law on the nearest unwrapped branch.
       headings[boundaryIndex] = incoming;
       let previous = incoming;
       for (let index = boundaryIndex + 1; index <= nextBoundary; index += 1) {
         headings[index] = unwrapFrom(previous, rawHeadings[index]);
         previous = headings[index];
+      }
+      // A stopped robot turns in place instead.
+      const jump = Math.abs(wrapRadians(rawHeadings[boundaryIndex] - incoming));
+      if (!incomingWaypoint?.stop && jump > HEADING_JUMP_RAD) {
+        blendIntoOutgoingLaw(headings, points, boundaryIndex, nextBoundary, jump);
       }
       continue;
     }

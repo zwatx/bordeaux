@@ -274,8 +274,15 @@ describe("practical route qualification", () => {
   });
 
   it("qualifies actual implicit stopped turns and rejects a shortened angular profile", () => {
-    const { path, robot } = fixture([{ x: 1.7705, y: 2.0345 }, { x: 0.2705, y: 2.0345 }, { x: -1.7295, y: 2.0345 }]);
-    path.waypoints[1] = { ...path.waypoints[1], stop: true, thetaOn: true, theta: 30 };
+    // Facing travel through a stopped corner turns the robot in place there.
+    const { path, robot } = fixture([{ x: 1.7705, y: 2.0345 }, { x: 0.2705, y: 2.0345 }, { x: -1.7295, y: 2.6345 }]);
+    path.headingMode = "tangent";
+    path.waypoints[1] = { ...path.waypoints[1], stop: true };
+    path.waypoints.slice(0, -1).forEach((from, index) => {
+      const to = path.waypoints[index + 1];
+      from.nextC = { x: from.x + (to.x - from.x) / 3, y: from.y + (to.y - from.y) / 3 };
+      to.prevC = { x: to.x - (to.x - from.x) / 3, y: to.y - (to.y - from.y) / 3 };
+    });
     let qualifiedTurns = 0;
     for (const geometry of [...routeCandidates({ path, robot }, () => false)].slice(0, 9)) {
       const result = planned(path, robot, geometry);

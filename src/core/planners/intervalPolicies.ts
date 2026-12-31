@@ -88,18 +88,22 @@ function minimums(policies: readonly IndexedPolicy[], count: number, key: keyof 
   return result;
 }
 
-/** Indexes inclusive interval overlap and heading-priority policy in O((samples + policies) log policies). */
+/**
+ * Indexes interval overlap and heading-priority policy in O((samples + policies) log policies). Intervals that only
+ * touch the edge of a policy count too, unless `overlapOnly` is set.
+ */
 export function indexIntervalPolicies(
   fractions: readonly number[],
   ranges: readonly IntervalPolicy[],
   transitions: readonly IntervalPolicy[] = [],
+  overlapOnly = false,
 ) {
   const count = Math.max(0, fractions.length - 1);
   const toIndexed = (policy: IntervalPolicy): IndexedPolicy | null => {
     const start = Math.min(policy.start, policy.end);
     const end = Math.max(policy.start, policy.end);
-    const first = Math.max(0, lowerBound(fractions, start - EPSILON) - 1);
-    const last = Math.min(count - 1, upperBound(fractions, end + EPSILON) - 1);
+    const first = Math.max(0, (overlapOnly ? upperBound(fractions, start + EPSILON) : lowerBound(fractions, start - EPSILON)) - 1);
+    const last = Math.min(count - 1, (overlapOnly ? lowerBound(fractions, end - EPSILON) : upperBound(fractions, end + EPSILON)) - 1);
     return first <= last ? { ...policy, first, last } : null;
   };
   const indexedRanges = ranges.map(toIndexed).filter((policy): policy is IndexedPolicy => policy != null)

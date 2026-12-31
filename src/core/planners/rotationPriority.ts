@@ -1,4 +1,5 @@
 import { wrapRadians } from "../math/angles";
+import { featureFraction } from "../math/pathRanges";
 import { orderedWaypointSampleIndices } from "./waypointSamples";
 import type { ConstraintRange, PathDoc, PlannerResult, RobotConfig, TrajectorySample } from "../types";
 import { headingTransitionWindows, segmentHeadingLaws, type HeadingTransitionWindow } from "./headingTransitions";
@@ -278,8 +279,10 @@ function drivetrainForceAngularAccelerationLimits(
   return { positive: solve(1), negative: solve(-1) };
 }
 
-function intervalAngularLimits(path: PathDoc, ranges: readonly EffectiveRange[], before: number, after: number) {
-  const overlapping = ranges.filter((range) => Math.min(after, range.end) >= Math.max(before, range.start) - EPSILON);
+/** Tracking also keeps a Zone's limits in the intervals that touch its edges; checking the result counts only real overlap. */
+function intervalAngularLimits(path: PathDoc, ranges: readonly EffectiveRange[], before: number, after: number, includeTouching: boolean) {
+  const minimumOverlap = includeTouching ? -EPSILON : EPSILON;
+  const overlapping = ranges.filter((range) => Math.min(after, range.end) - Math.max(before, range.start) > minimumOverlap);
   const first = angularLimits(path, overlapping.map((range) => ({ ...range, start: before, end: after })), before);
   const second = angularLimits(path, overlapping.map((range) => ({ ...range, start: before, end: after })), after);
   return {
@@ -383,7 +386,7 @@ function hasAngularViolation(path: PathDoc, ranges: readonly EffectiveRange[], s
     const sample = samples[index];
     const limits = index === 0
       ? angularLimits(path, ranges, sample.f)
-      : intervalAngularLimits(path, ranges, samples[index - 1].f, sample.f);
+      : intervalAngularLimits(path, ranges, samples[index - 1].f, sample.f, false);
     if (Math.abs(sample.angularVelocityRadps) > limits.velocity * 1.02) return true;
     if (index === 0) continue;
     const previous = samples[index - 1];
@@ -478,12 +481,10 @@ export function applyRotationPriority(path: PathDoc, result: PlannerResult, robo
     if (startIndex == null || endIndex == null) return;
     const outgoingStart = waypointF[transition.waypointIndex] ?? transition.start;
     const outgoingLaw = laws[transition.waypointIndex];
-    const targetKnots = (outgoingLaw === "targets" ? path.targets ?? [] : []).map((target) => {
-      const fraction = target.anchor === "dist"
-        ? (target.d ?? target.f * result.totalDistanceM) / Math.max(result.totalDistanceM, EPSILON)
-        : target.f;
-      return { fraction: clamp(fraction, 0, 1), heading: target.deg * DEG };
-    }).filter((target) => (
+    const targetKnots = (outgoingLaw === "targets" ? path.targets ?? [] : []).map((target) => ({
+      fraction: featureFraction(target, { length: result.totalDistanceM }, waypointF),
+      heading: target.deg * DEG + (path.driveBackward ? Math.PI : 0),
+    })).filter((target) => (
       target.fraction > outgoingStart + EPSILON
       && target.fraction < transition.end - EPSILON
     )).sort((first, second) => first.fraction - second.fraction);
@@ -597,7 +598,7 @@ export function applyRotationPriority(path: PathDoc, result: PlannerResult, robo
       continue;
     }
 
-    const authoredLimits = intervalAngularLimits(path, ranges, samples[index - 1].f, samples[index].f);
+    const authoredLimits = intervalAngularLimits(path, ranges, samples[index - 1].f, samples[index].f, true);
     const distance = samples[index].s - samples[index - 1].s;
     const intervalLinearAcceleration = distance > EPSILON
       ? (samples[index].velocityMps ** 2 - samples[index - 1].velocityMps ** 2) / (2 * distance)

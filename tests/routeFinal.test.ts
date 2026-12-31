@@ -268,13 +268,13 @@ describe("drawn curve grazing the field wall", () => {
 describe("route candidate identity", () => {
   it("times straight handles of different lengths separately on a corpus path", () => {
     // Collinear handles leave a straight segment's shape alone but not its timing:
-    // treating them as one route lost the fastest candidate here (3.7492 s).
+    // treating them as one route once lost the fastest candidate here.
     const project = decodeProjectFile(readFileSync("benchmarks/planner-corpus/v3/corpus.bordeaux.json", "utf8")).project;
     const path = project.paths.find((item) => item.name === "Neutral Stop and Reorient")!;
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const result = (() => { try { return optimizeRouteFinal({ path, robot: project.robot }); } finally { clock.mockRestore(); } })();
     expect(result.termination).toBe("completed");
     expect(result.statistics.evaluations).toBe(21);
-    expect(result.candidate!.totalTimeS).toBeCloseTo(3.681558, 6);
+    expect(result.candidate!.totalTimeS).toBeCloseTo(3.197954, 6);
   }, 60_000);
 });

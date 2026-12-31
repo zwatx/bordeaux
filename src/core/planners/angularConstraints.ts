@@ -18,7 +18,8 @@ export function angularRateKind(previous: number, current: number): AngularRateK
 
 function indexedLimits(path: PathDoc, samples: readonly TrajectorySample[], waypointSampleIndices?: readonly number[]) {
   const ranges = effectiveRanges(path, samples, samples.at(-1)?.s ?? 0, waypointSampleIndices);
-  const policies = indexIntervalPolicies(samples.map((sample) => sample.f), ranges);
+  // Turning may change as fast as the path allows right up to a Zone's edge, as it does in the solver and the validator.
+  const policies = indexIntervalPolicies(samples.map((sample) => sample.f), ranges, [], true);
   return samples.map((_, index) => ({
     velocity: Math.min(path.constraints.maxAngVel, policies.maxAngVel[index]) * DEG,
     acceleration: Math.min(path.constraints.maxAngAccel, policies.maxAngAccel[index]) * DEG,
@@ -51,7 +52,9 @@ function requiredTimeScale(path: PathDoc, samples: readonly TrajectorySample[], 
     const dt = sample.t - previous.t;
     if (dt <= EPSILON) continue;
     const active = limits[index];
-    if (active.velocity > EPSILON) scale = Math.max(scale, Math.abs(sample.angularVelocityRadps) / active.velocity);
+    if (active.velocity > EPSILON) scale = Math.max(scale, Math.max(
+      Math.abs(previous.angularVelocityRadps), Math.abs(sample.angularVelocityRadps),
+    ) / active.velocity);
     const kind = angularRateKind(previous.angularVelocityRadps, sample.angularVelocityRadps);
     const limit = kind === "acceleration" ? active.acceleration
       : kind === "deceleration" ? active.deceleration
