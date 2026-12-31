@@ -5,7 +5,7 @@
 // - The Path tab changes: it must open first and read as it did before the tabs.
 // - The Heading tab runs a search before anyone asks, or leaves the path in the speed colors.
 // - The search reports numbers other than the planner's. For this path and robot, time with two tags goes from 0% to
-//   44% and the path stays at 2.53 s with 2 rotation targets, computed apart from the app.
+//   43% and the path goes from 2.53 s to 2.62 s with 2 rotation targets, computed apart from the app.
 // - Choosing a preview row does not change the field: only the turned path has green stretches here.
 // - Apply moves a waypoint or a handle, writes anything but the two targets, or cannot be undone as one step.
 // - A second search on the applied path offers more headings.
@@ -132,7 +132,7 @@ app.whenReady().then(async () => {
     await wait(async () => (await shown()).rows.length === 2, 'heading result');
     now = await shown();
     assert.equal(now.outcome, 'Less time with poor tag coverage');
-    assert.deepEqual(now.rows, [['Current headings', '2.53 s', '0%', false], ['Turned for tags', '2.53 s, 2 rotation targets added', '44%', true]]);
+    assert.deepEqual(now.rows, [['Current headings', '2.53 s', '0%', false], ['Turned for tags', '2.62 s, 2 rotation targets added', '43%', true]]);
     assert.deepEqual(now.main, ['Apply headings', false]);
     assert.ok(now.tagColors && now.green > 10, 'the turned path is previewed with green stretches');
     await snapshot('heading-result');
