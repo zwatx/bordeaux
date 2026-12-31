@@ -120,6 +120,8 @@ import "../styles/settings.css";
     const [dragVertices, setDragVertices] = useState(null);
     const previewRef = useRef(null);
     const vertexDrag = PointerDrag.useController();
+    // Another robot's outline replaces this one, so an unfinished drag must not land on it.
+    useEffect(() => () => vertexDrag.cancel({ flush: false }), [selectedRobot?.id, vertexDrag]);
     const shape = footprintShape(robot);
     const roundPreset = robot.footprintPreset && robot.footprintPreset.kind === 'round'
       ? robot.footprintPreset : { kind: 'round', vertices: 12 };
