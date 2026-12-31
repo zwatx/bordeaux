@@ -160,7 +160,7 @@ describe('reference planning and pose continuity', () => {
     const project = createDemoProject(), path = project.paths[0];
     const source = routine([repeat('loop', [decision('branch', [{ id: 'a', type: 'path', ref: path.id }], [{ id: 'b', type: 'path', ref: path.id }])], 3)]);
     project.routines = [source]; project.activeRoutineId = source.id;
-    expect(AUTO.planningPaths(source, project.paths)).toEqual([path]); expect(referencingRoutines([source], path.id)).toEqual([source]);
+    expect(AUTO.planningPaths(source, project.paths)).toEqual([{ key: path.id, path }]); expect(referencingRoutines([source], path.id)).toEqual([source]);
     const key = deploymentInputKey(project, 'routine', source.id, 'catalog');
     project.paths[0] = { ...path, constraints: { ...path.constraints, maxVel: path.constraints.maxVel / 2 } };
     expect(deploymentInputKey(project, 'routine', source.id, 'catalog')).not.toBe(key);

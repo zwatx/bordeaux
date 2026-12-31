@@ -298,18 +298,20 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   function findNode(routine, id) { let hit = null; walk(routine.nodes, (n) => { if (n.id === id) hit = n; }); return hit; }
   function countSteps(routine) { let n = 0; walk(routine.nodes, () => n++); return n; }
 
-  // Every path document the routine can follow in any branch, once each.
+  // A saved Generate reference keeps the ID of the path it was copied from, so its plan is stored under its step.
+  const planKey = (node, path) => node.type === 'path' ? path.id : 'generate:' + node.id;
+  // Every path document the routine can follow in any branch, once each, with the key of its plan.
   function planningPaths(routine, paths) {
     const referenced = new Map();
     walk(routine.nodes, (node) => {
       if (node.type === 'path') {
         const path = paths.find((candidate) => candidate.id === node.ref);
-        if (path) referenced.set(path.id, path);
+        if (path) referenced.set(planKey(node, path), path);
       } else if (node.type === 'function' && node.cat === 'generate' && node.preview) {
-        referenced.set(node.preview.id, node.preview);
+        referenced.set(planKey(node, node.preview), node.preview);
       }
     });
-    return [...referenced.values()];
+    return [...referenced].map(([key, path]) => ({ key, path }));
   }
 
   // ---- derive a path-bearing node into a field trajectory ----
@@ -319,7 +321,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     else if (node.type === 'function' && node.cat === 'generate' && node.preview) doc = node.preview;
     if (!doc) return null;
     if (derivedPaths.has(doc)) return derivedPaths.get(doc);
-    const planned = plannedPaths && plannedPaths[doc.id];
+    const planned = plannedPaths && plannedPaths[planKey(node, doc)];
     if (plannedPaths && !planned) return null;
     const d = planned || derivePath(doc, robot, 56, plannerId);
     const trajectory = d.finalTrajectory || null;

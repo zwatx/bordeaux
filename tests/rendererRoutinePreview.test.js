@@ -69,7 +69,7 @@ describe("routine planning", () => {
       { id: "deleted", type: "path", ref: "missing" },
     ] };
 
-    const paths = AUTO.planningPaths(routine, [unused, c, b, a]);
+    const paths = AUTO.planningPaths(routine, [unused, c, b, a]).map((entry) => entry.path);
     expect(paths).toHaveLength(3);
     expect(paths[0]).toBe(a);
     expect(paths[1]).toBe(b);
@@ -202,5 +202,19 @@ describe("routine planning", () => {
 
     expect(run.segs.find((segment) => segment.nodeId === pathNode.id)?.doc).toBe(authored);
     expect(run.segs.find((segment) => segment.nodeId === generateNode.id)?.doc).toBe(generated);
+  });
+
+  it("plays a saved Generate reference's own plan when it shares the ID of the path it was copied from", async () => {
+    const project = createDemoProject(), authored = project.paths[0], preview = { ...structuredClone(authored), name: "Saved reference" };
+    const routine = { id: "routine", name: "Copy", nodes: [{ id: "drive", type: "path", ref: authored.id }, { id: "generate", type: "function", cat: "generate", funcRef: "GeneratePath", preview }] };
+    planning.request = vi.fn(({ path }) => {
+      const at = path === authored ? 0 : 3, samples = [0, 1].map((t) => ({ t, s: t, f: t, x: at + t, y: 0, headingRad: 0, velocityMps: 1 }));
+      return { promise: Promise.resolve({ status: "success", value: { prof: { totalTime: 1 }, sample: { length: 1 }, finalTrajectory: { samples, totalTimeS: 1, totalDistanceM: 1 } } }), cancel: vi.fn() };
+    });
+    render(true, routine, project.paths, project.robot, project.field, project.plannerId); await settle();
+    const plans = render(true, routine, project.paths, project.robot, project.field, project.plannerId);
+    expect(plans.status).toBe("ready"); expect(planning.request).toHaveBeenCalledTimes(2);
+    const run = AUTO.buildRun(routine, project.paths, project.robot, {}, project.plannerId, null, plans);
+    expect(["drive", "generate"].map((id) => run.segs.find((segment) => segment.nodeId === id)?.pts[0].x)).toEqual([0, 3]);
   });
 });
