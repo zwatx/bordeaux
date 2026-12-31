@@ -57,6 +57,14 @@ describe('lossless structural edits', () => {
     const outer = AUTO.editRoutine(nested, { kind: 'unwrapRepeat', nodeId: 'outer' });
     expect(outer.changed).toBe(true); expect(AUTO.locate(outer.routine, 'exit').repeatIds).toEqual(['inner']);
   });
+  it('remaps a copied repeat stop without changing a typed nodeId argument', () => {
+    const producer = command('producer', { invocation: { commandId: 'Acquire', arguments: { nodeId: 'producer' } } });
+    const stop = { source: 'output', nodeId: 'producer', output: 'ok', operator: 'eq', value: true };
+    const copy = AUTO.duplicateNode(repeat('loop', [producer], 2, stop));
+    expect(copy.nodes[0].id).not.toBe(producer.id);
+    expect(copy.until.nodeId).toBe(copy.nodes[0].id);
+    expect(copy.nodes[0].invocation.arguments.nodeId).toBe(producer.id);
+  });
   it('keeps generator fallback descendants read-only insertion and movement targets', () => {
     const source = routine([{ id: 'generator', type: 'generatedTrajectory', fallback: { type: 'branch', nodes: [decision('fallback-branch', [wait('retained')])] } }, wait('outside')]);
     expect(AUTO.locate(source, 'retained').readOnly).toBe(true);

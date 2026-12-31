@@ -1,4 +1,4 @@
-import { routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
+import { rekeyRoutineNodes, routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { commandArgumentsMismatch } from "./commandArguments";
 import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
@@ -353,14 +353,8 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
    * that read a step in it (`nodeId`) follow to that step's copy; references to steps outside stay as they are.
    */
   function duplicateNode(node) {
-    const copy = _clone(node), ids = new Map();
-    walk([copy], (n) => { const id = createRoutineNodeId(); ids.set(n.id, id); n.id = id; });
-    const remap = (value) => {
-      if (!value || typeof value !== 'object') return;
-      if (typeof value.nodeId === 'string' && ids.has(value.nodeId)) value.nodeId = ids.get(value.nodeId);
-      Object.values(value).forEach(remap);
-    };
-    remap(copy);
+    const copy = _clone(node);
+    rekeyRoutineNodes([copy]);
     return copy;
   }
 

@@ -1,3 +1,4 @@
+import { createRoutineNodeId } from "./project/ids";
 import type { RoutineNode } from './types';
 
 export type RoutineListRef =
@@ -27,6 +28,24 @@ export function routineChildLists(node: RoutineNode): RoutineChildList[] {
   return node.type === 'function' ? (node.outputBranch?.routes || []).map(route => ({
     ref: { kind: 'output', nodeId: node.id, routeId: route.id } as RoutineListRef, nodes: route.nodes, label: route.label,
   })) : [];
+}
+
+/** Reassigns IDs in a copied tree, including references to steps within the copy. */
+export function rekeyRoutineNodes(nodes: RoutineNode[]): void {
+  const copy = [...nodes];
+  for (let index = 0; index < copy.length; index++) {
+    for (const list of routineChildLists(copy[index])) copy.push(...list.nodes);
+  }
+  const ids = new Map(copy.map((node) => [node.id, createRoutineNodeId()]));
+  for (const node of copy) {
+    node.id = ids.get(node.id)!;
+    if (node.type === "repeat" && node.until?.source === "output") {
+      node.until.nodeId = ids.get(node.until.nodeId) ?? node.until.nodeId;
+    }
+    if (node.type === "function") {
+      node.outputBranch?.routes.forEach((route) => { route.id = createRoutineNodeId(); });
+    }
+  }
 }
 
 /** What a group may hold, in words. Shown in the group inspector and for steps no specific message covers. */

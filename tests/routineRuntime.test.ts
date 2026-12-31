@@ -5,6 +5,8 @@ import { routineBindingsFromBinary, routineEvidenceSnapshot } from '../src/elect
 import { routineRuntimeFixture } from './fixtures/routineRuntimeFixture';
 import { routineCommandIds } from '../src/electron/routineSelection';
 import type { RoutineNode } from '../src/core/types';
+// @ts-expect-error Intentional renderer JS API.
+import { AUTO } from '../src/renderer/lib/routineModel';
 import { buildWaypoints } from '../src/core/project/defaults';
 
 describe('self-contained runtime routine compiler', () => {
@@ -34,6 +36,19 @@ describe('self-contained runtime routine compiler', () => {
     const bytes = named();
     expect(named('Intake on')).toBe(bytes);
     expect(named('Robot command')).toBe(bytes);
+  });
+  it('exports a duplicated command with its own output route IDs', () => {
+    const f = routineRuntimeFixture(), schema = f.command.outputs![0].schema;
+    const original: RoutineNode = { id: 'check', type: 'function', cat: 'command', invocation: f.invocation(),
+      outputBranch: { output: 'Result', schema, routes: [
+        { id: 'match', label: 'Match', operator: 'eq', value: '1', nodes: [] },
+        { id: 'other', label: 'Otherwise', operator: 'otherwise', nodes: [] },
+      ] } };
+    const copy = AUTO.duplicateNode(original);
+    f.project.routines[0].nodes = [original, copy];
+    const { nodes } = buildRoutineRuntime(f.project, 'routine', f.bindings).document;
+    expect(nodes).toHaveLength(6);
+    expect(new Set(nodes.map((node) => node.id)).size).toBe(6);
   });
   it('rejects a degenerate position section before producing a routine file', () => {
     const f = routineRuntimeFixture(), path = f.project.paths[0];
