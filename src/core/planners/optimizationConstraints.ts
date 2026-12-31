@@ -149,9 +149,10 @@ export function insertOptimizationBoundaries(
   );
   // Keep exact Zone edges even beside an existing sample. Otherwise the
   // dense grid can straddle an edge and apply its speed cap outside the Zone.
-  const missing = boundaries.filter((fraction) => !samples.some((sample) => (
-    Math.abs(sample.f - fraction) <= EPSILON || (!isHardBoundary(fraction) && besideBoundary(sample, fraction))
-  )));
+  const missing = boundaries.filter((fraction) => {
+    const hard = isHardBoundary(fraction);
+    return !samples.some((sample) => Math.abs(sample.f - fraction) <= EPSILON || (!hard && besideBoundary(sample, fraction)));
+  });
   // Such an edge takes the place of the grid sample beside it. Driving between the two would take a few microseconds,
   // so rounding their timestamps would read as an angular acceleration that slows the whole path.
   const requiredSamples = new Set([0, samples.length - 1, ...state.waypointSampleIndices]);

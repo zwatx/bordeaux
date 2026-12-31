@@ -20,6 +20,7 @@ import { driveContacts } from "../loadTransfer";
 import { peakMechanismCurrent, electricalConfigurationError, physicalPlannerInput, robotHardLimits } from "../robotLimits";
 import { pathCommandReserveA } from "../commandLoads";
 import { wrapRadians } from "../math/angles";
+import { exportedTurnSteps } from "../math/turnRate";
 
 const EPSILON = 1e-9;
 const DEG = Math.PI / 180;
@@ -58,6 +59,8 @@ export interface TrajectoryValidationOptions {
   skipAngularFromIndex?: number;
   skipAngularIntervals?: readonly boolean[];
   angularKinematics?: "path" | "sample";
+  /** The samples are the ones a robot file is made from, so also check the turns it adds between them. */
+  exportedTurns?: boolean;
 }
 
 function tolerance(limit: number, absolute = 1e-3, relative = 2e-3): number {
@@ -320,14 +323,15 @@ export function validateOptimizedTrajectory(
     // Both traces must honor signed acceleration/deceleration through reversals.
     if (usesSampleAngularKinematics && !skipsAngularForInterval(index) && after.t > before.t + EPSILON) {
       const angular = angularLimitsForInterval(input, ranges, before.f, after.f);
-      const previous = before.angularVelocityRadps;
-      const current = after.angularVelocityRadps;
-      const reversing = previous * current < 0;
-      const limit = reversing ? Math.min(angular.acceleration, angular.deceleration)
-        : Math.abs(current) > Math.abs(previous) ? angular.acceleration : angular.deceleration;
-      const measured = Math.abs(current - previous) / (after.t - before.t);
-      if (measured > limit * 1.02 + EPSILON) {
-        pushViolation(violations, "angular-acceleration", index + 1, measured, limit, true, "Sample angular acceleration");
+      const whole = { from: before.angularVelocityRadps, to: after.angularVelocityRadps, durationS: after.t - before.t };
+      // The robot file bends the rate between these samples to reach the planned heading, which takes extra acceleration.
+      const worst = [whole, ...(options.exportedTurns ? exportedTurnSteps(before, after) : [])].map(({ from, to, durationS }) => {
+        const limit = from * to < 0 ? Math.min(angular.acceleration, angular.deceleration)
+          : Math.abs(to) > Math.abs(from) ? angular.acceleration : angular.deceleration;
+        return { limit, measured: Math.abs(to - from) / durationS };
+      }).reduce((most, next) => next.measured * most.limit > most.measured * next.limit ? next : most);
+      if (worst.measured > worst.limit * 1.02 + EPSILON) {
+        pushViolation(violations, "angular-acceleration", index + 1, worst.measured, worst.limit, true, "Sample angular acceleration");
         refinableIntervals.add(index);
       }
     }

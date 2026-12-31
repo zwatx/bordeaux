@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildWaypoints, createDemoProject } from "../src/core/project/defaults";
 import { PM } from "../src/core/math/pm";
 import { wrapRadians } from "../src/core/math/angles";
-import { getPlanner } from "../src/core/planners";
+import { effectiveRanges } from "../src/core/math/pathRanges";
+import { densifyRobotSamples } from "../src/core/export/robotSamples";
+import { canonicalPlanningInput, getPlanner } from "../src/core/planners";
 import type { PathDoc, PlannerInput, PlannerResult } from "../src/core/types";
 
 const DEG = Math.PI / 180;
@@ -83,5 +85,71 @@ describe("heading targets and Zones", () => {
     });
     const single = plan({ ...planned, path: { ...planned.path, targets: [{ f: 0.4354, deg: -129 }] } });
     expect(plan(planned).totalTimeS).toBeCloseTo(single.totalTimeS, 3);
+  });
+
+  it.each([
+    ["the start", 0.00005, 0],
+    ["the end", -0.00005, 1],
+  ] as const)("keeps the heading of %s when a different target is a hair away", (_name, offsetM, end) => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 4, y: 0, theta: 0 }]);
+    planned.path.targets = [{ f: waypointFraction(planned.path, end, offsetM), deg: 90 }];
+    const { samples } = plan(planned);
+    expect(wrapRadians(samples.at(-end)!.headingRad)).toBeCloseTo(0, 6);
+  });
+
+  it("keeps both edges of a Zone barely longer than the distance at which edges join a waypoint", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 0 }, { x: 4, y: 0, theta: 90 }]);
+    const start = waypointFraction(planned.path, 1, -0.00006);
+    planned.path.ranges = [{ f0: start, f1: waypointFraction(planned.path, 1, 0.00006), anchor: "param", maxAngAccel: 1 }];
+    // A target at the waypoint makes the planner align nearby features.
+    planned.path.targets = [{ f: waypointFraction(planned.path, 1), deg: 0 }];
+    const { path } = canonicalPlanningInput(planned).planningInput;
+    const geometry = PM.sample(path.waypoints, 56, true);
+    const [zone] = effectiveRanges(path, geometry);
+    expect((zone.f1 - zone.f0) * geometry.length).toBeCloseTo(0.00012, 7);
+  });
+
+  it("refuses a path too long to sample before sampling it", () => {
+    const planned = input(Array.from({ length: 5000 }, (_, i) => ({ x: i, y: 0, theta: 0 })), { targets: [{ f: 0.5, deg: 90 }] });
+    const sample = vi.spyOn(PM, "sample");
+    expect(() => canonicalPlanningInput(planned)).toThrow("Path requires more than 250000 trajectory samples");
+    expect(sample).not.toHaveBeenCalled();
+    sample.mockRestore();
+  });
+});
+
+/** The largest angular acceleration between two samples of the robot file, in degrees per second squared. */
+function exportedAngularAcceleration({ samples }: PlannerResult): number {
+  const exported = densifyRobotSamples(samples, samples.map((sample) => sample.headingRad)).samples;
+  return Math.max(...exported.slice(1).map((sample, index) => {
+    const before = exported[index], duration = sample.t - before.t;
+    return duration > 1e-9 ? Math.abs(sample.angularVelocityRadps - before.angularVelocityRadps) / duration / DEG : 0;
+  }));
+}
+
+it("slows only a little to repair a turn that is slightly too sharp beside a stop", () => {
+  const planned = input([
+    { x: 1, y: 3, theta: -163 }, { x: 2.52, y: 3.74, theta: -56 }, { x: 4.07, y: 3.94, theta: -169 },
+    { x: 6.61, y: 3.26, theta: 151, stop: true },
+  ], { targets: [{ f: 0.966, deg: -72 }, { f: 0.628, deg: 80 }] });
+  // The repair used to pull every sample beside the stop almost to a standstill, which took this path to 8.5 s.
+  expect(plan(planned).totalTimeS).toBeLessThan(5);
+});
+
+describe("angular acceleration in the robot file", () => {
+  // Handles a third of the leg long, so that a short path does not double back on itself.
+  const straight = (lengthM: number, endHeading: number, changes: Partial<PathDoc> = {}) => {
+    const planned = input([{ x: 0, y: 2, theta: 0, stop: true }, { x: lengthM, y: 2, theta: endHeading, stop: true }], changes);
+    planned.path.waypoints[0].nextC = { x: lengthM / 3, y: 2 };
+    planned.path.waypoints[1].prevC = { x: lengthM * 2 / 3, y: 2 };
+    return planned;
+  };
+
+  it.each([
+    ["a short path with a large turn", straight(0.5, 135, { headingMode: "manual" })],
+    ["a target just after the start", straight(4, 0, { targets: [{ f: 0.0003 / 4, deg: 90 }] })],
+    ["a short path that doubles back", input([{ x: 0, y: 2, theta: 0, stop: true }, { x: 0.5, y: 2, theta: 135, stop: true }], { headingMode: "manual" })],
+  ])("stays within the limit on %s", (_name, planned) => {
+    expect(exportedAngularAcceleration(plan(planned))).toBeLessThanOrEqual(planned.path.constraints.maxAngAccel * 1.02);
   });
 });

@@ -304,6 +304,16 @@ function nearestFractionIndex(samples: readonly TrajectorySample[], fraction: nu
   return low;
 }
 
+/**
+ * The speed limit that repairs a violation for a sample near it: `centerSpeed * ratio` at the violation, blending back to
+ * the sample's own speed as `blend` goes from 0 to 1. Beside a stop, the violation's own speed is zero and says nothing
+ * about how fast to drive up to it, so the sample's speed is scaled instead.
+ */
+export function repairedSpeed(speed: number, centerSpeed: number, ratio: number, blend: number) {
+  const slowed = (centerSpeed > 1e-6 ? centerSpeed : speed) * ratio;
+  return slowed + (speed - slowed) * blend;
+}
+
 function locallyRetimeViolations(
   input: PlannerInput,
   geometrySamples: TrajectorySample[],
@@ -328,7 +338,6 @@ function locallyRetimeViolations(
       if (fraction === undefined) continue;
       const center = nearestFractionIndex(geometrySamples, fraction);
       const ratio = Math.max(0.05, Math.min(0.95, violation.limit / violation.measured));
-      const centerLimit = Math.abs(samples[center].velocityMps) * Math.sqrt(ratio) * 0.97;
       // A heading-law seam is spatial, so its repair window must not shrink
       // when dense validation raises the samples-per-segment count.
       const radius = violation.kind === "angular-acceleration"
@@ -338,7 +347,7 @@ function locallyRetimeViolations(
         const index = center + offset;
         if (index <= 0 || index >= velocityLimits.length - 1) continue;
         const blend = Math.abs(offset) / (radius + 1);
-        const localLimit = centerLimit + (Math.abs(samples[index].velocityMps) - centerLimit) * blend;
+        const localLimit = repairedSpeed(Math.abs(samples[index].velocityMps), Math.abs(samples[center].velocityMps), Math.sqrt(ratio) * 0.97, blend);
         const next = Math.max(0, localLimit);
         if (next < velocityLimits[index] - 1e-6) {
           velocityLimits[index] = next;
