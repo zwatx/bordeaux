@@ -30,6 +30,23 @@ function panel(nodes, extra = {}, planning = { status: 'pending', values: {} }) 
 }
 
 describe('routine flow closings follow authored outcomes', () => {
+  it('lets the fallback wrapper own its nested path row’s indentation', () => {
+    const fallback = { ...path('fallback', 'a'), startPoseCheck: { distanceM: 0.2, headingRad: 0.1 } };
+    const { html } = panel([repeat('outer', [{ id: 'generate', type: 'generateAndFollow', fallback }])]);
+    expect(html).toMatch(/rt-motion-failure" style="--depth:1">If generation fails[\s\S]*?data-id="fallback" style="--depth:0"/);
+  });
+
+  it('puts the flow step number inside the focused row and gives its stop rule once', () => {
+    const nodes = [repeat('loop', [wait('nested')], { until: { source: 'condition', conditionId: 'full' } }), wait('after')];
+    const { html } = panel(nodes);
+    const bodies = [...html.matchAll(/<button class="rt-step-body"[^>]*>([\s\S]*?)<\/button>/g)].map((match) => text(match[1]));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toMatch(/^Step 1: .*Until Enough pieces/);
+    expect(bodies[0].match(/Until Enough pieces/g)).toHaveLength(1);
+    expect(bodies[1]).toMatch(/^Step 2: Wait/);
+    expect(bodies[2]).toMatch(/^Step 3: Wait/);
+  });
+
   it('joins only the route that falls through and names the shared continuation', () => {
     const { closings, html } = panel([decision('d', [end('stop')], [path('p', 'b')], { thenLabel: 'Full', elseLabel: 'Keep collecting' }), path('after', 'c')]);
     expect(closings).toEqual(['Only Keep collecting continues to Return path']);
@@ -84,7 +101,7 @@ describe('routine flow closings follow authored outcomes', () => {
     // A timed body gives a complete trace, so the chosen preview pass count is known.
     const { closings, html } = panel([repeat('loop', [wait('w')], { until: { source: 'condition', conditionId: 'full' } })], {}, null);
     expect(closings).toEqual(['Back to the top until Enough pieces · up to 3 passes · previewing 1']);
-    expect(html).toMatch(/rt-step-meta">Until Enough pieces · checked after each pass</);
+    expect(html).toMatch(/rt-step-kind">Until Enough pieces<\/span><span class="rt-step-meta">Checked after each pass</);
     expect(panel([repeat('loop', [path('p', 'a')])]).closings).toEqual(['Back to the top · 3 passes']);
   });
 });

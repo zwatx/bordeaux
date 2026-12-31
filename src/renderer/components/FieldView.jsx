@@ -1699,7 +1699,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       ref: svgRef, className: 'fieldsvg', tabIndex: routine ? undefined : 0, 'aria-label': 'Path field', onKeyDown: onFieldKeyDown, viewBox: vb, preserveAspectRatio: 'xMidYMid meet',
       onPointerDown: onFieldPointerDown, onPointerMove: onFieldPointerMove, onPointerUp: onFieldPointerEnd,
       onPointerLeave: () => { setTagHover(null); setRoutineHover(null); hoverStore?.clear('field', hoverContext); },
-      onPointerCancel: (event) => { onFieldPointerEnd(event); setTagHover(null); hoverStore?.clear('field', hoverContext); },
+      onPointerCancel: (event) => { onFieldPointerEnd(event); setTagHover(null); setRoutineHover(null); hoverStore?.clear('field', hoverContext); },
       onLostPointerCapture: () => hoverStore?.clear('field', hoverContext),
       onDoubleClick: onDbl,
       style: { cursor, userSelect: 'none', WebkitUserSelect: 'none', touchAction: 'none' },

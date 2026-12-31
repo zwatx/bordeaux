@@ -195,6 +195,16 @@ describe('insertion strip', () => {
     expect(first.props.onClose).not.toHaveBeenCalled();
     expect(first.view.all((node) => node.props.className === 'rt-slot-x')).toEqual([]);
   });
+  it('announces why Path is unavailable only after it is activated', () => {
+    const reason = 'Paths cannot run inside a group. Add the path before or after the group.';
+    const { view } = strip({ allowPath: false, source: 'command', pathBlocked: reason });
+    const status = () => view.all((node) => node.props.className === 'rt-slot-why')[0];
+    expect(status().props.role).toBe('status');
+    expect(view.text(status())).toBe('');
+    view.key('p');
+    expect(view.text(status())).toBe(reason);
+  });
+
   it('announces keep-open adds', () => {
     const { view } = strip({ added: ['Wait', 'Repeat'] });
     expect(view.text(view.all((node) => node.props.role === 'status')[0])).toBe('Added Repeat and 1 more. Keep adding, or press Esc when done.');

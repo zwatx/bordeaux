@@ -200,6 +200,20 @@ app.whenReady().then(async () => {
       await key('Escape');
       assert.ok(!(await previewHelp()).open, 'Escape closes preview help beside the inspector');
       await click('[data-id="choice"] .rt-step-body');
+      const nestedRow = '[data-id="score"]';
+      const hoverNested = await evaluate((selector) => {
+        const row = document.querySelector(selector);
+        row.scrollIntoView({ block: 'nearest' });
+        const rect = row.getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+      }, nestedRow);
+      win.webContents.sendInputEvent({ type: 'mouseMove', ...hoverNested });
+      await wait(() => evaluate((selector) => document.querySelector(selector).matches(':hover'), nestedRow), 'hover the nested path row');
+      assert.match(await evaluate((selector) => getComputedStyle(document.querySelector(selector)).backgroundImage, nestedRow), /repeating-linear-gradient/, 'Hover keeps the nesting guides');
+      assert.deepEqual(await evaluate(() => {
+        const style = getComputedStyle(document.querySelector('[data-id="cycle"] .rt-step-kind'));
+        return [style.flex, style.minWidth, style.whiteSpace, style.overflowWrap];
+      }), ['0 1 auto', '0px', 'normal', 'anywhere'], 'Long stop text can wrap');
       await snapshot('branch-' + width);
       // A lane header opens its route's editor in the inspector; only the lane's radio chooses the preview route.
       const keepLane = '.rt-brprev[aria-label="Preview Keep collecting along the wall route"]';
@@ -499,6 +513,8 @@ app.whenReady().then(async () => {
         && route.name.startsWith(pathHover.names[0].name.split(' · ')[1].replace(/…$/, '')), 'The hovered path shows its number and name inside the field: ' + JSON.stringify(pathHover.names));
       assert.equal(await evaluate(() => document.querySelectorAll('.routine-workspace-field .routine-hover').length > 0), true, 'The hovered path is brightened');
       await snapshot('field-path-hover-' + width);
+      await evaluate(() => document.querySelector('.routine-workspace-field svg').dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })));
+      await wait(() => evaluate(() => !document.querySelector('.routine-workspace-field .routine-hover')), 'pointer cancellation clears the routine path hover');
       win.webContents.sendInputEvent({ type: 'mouseMove', x: Math.round(idle.field.left + 6), y: Math.round(idle.field.top + 6) });
       await wait(async () => (await fieldMarks()).names.length === 0 && !(await evaluate(() => document.querySelector('.routine-workspace-field .routine-hover'))), 'leaving the path hides its name');
       // Clicking a step's path on the field selects that step, and the flow scrolls to it.
@@ -886,6 +902,7 @@ app.whenReady().then(async () => {
       assert.equal(await evaluate(() => document.querySelector('[aria-label="Position tolerance"]')?.textContent
         || document.querySelector('.routine-insp .numunit')?.textContent), units === 'imperial' ? 'ft' : 'm');
       await snapshot('generate-and-follow-' + width);
+      assert.equal(await evaluate(() => getComputedStyle(document.querySelector('.rt-motion-failure .rt-step .rt-step-ic')).marginLeft), '0px', 'The fallback row uses the wrapper’s indent');
       await click('[data-id="motion-return"] .rt-step-body');
       await click('[aria-label="Require a start-pose check"]');
       await wait(async () => (await source())[0].nodes[3].startPoseCheck?.distanceM === .1, 'fixed path pose check saved');
@@ -900,8 +917,7 @@ app.whenReady().then(async () => {
       assert.equal(saved.schemaVersion, '1.4');
       await load('motion-start');
       assert.deepEqual(await source(), motionSource, 'motion draft reopened exactly');
-      // Inside a group, Path stays in the strip, unavailable: pressing it says why and opens the path beside the group
-      // at its Commands lane in Paths. Nothing is added.
+      // Inside a group, the unavailable Path action explains where paths can be added.
       activeCatalog = catalog;
       saved.routines = [{ ...routine, nodes: [{ id: 'drive', type: 'path', ref: spare.id },
         { id: 'together', type: 'group', mode: 'parallel', nodes: [{ id: 'together-wait', type: 'builtin', builtinId: 'bordeaux.wait', arguments: { durationS: .5 } }] }] }];
@@ -912,31 +928,25 @@ app.whenReady().then(async () => {
         'A group holds commands, waits and other groups. Paths, repeats and commands that branch stay outside it.', 'The group inspector states its rule in one reading');
       await click('[data-id="together-wait"] .rt-step-body'); await key('A');
       await wait(() => evaluate(() => document.activeElement?.matches('.rt-slot [data-action="command"]')), 'A in a group opens a slot on Command');
-      const pathWhy = "Paths cannot run inside a group. To run commands while driving, add them to the path's Commands lane in Paths.";
+      const pathWhy = 'Paths cannot run inside a group. Add the path before or after the group.';
       const blockedPath = () => evaluate(() => {
         const button = document.querySelector('.rt-slot [data-action="path"]'), why = document.getElementById(button?.getAttribute('aria-describedby'));
-        return button && { disabled: button.getAttribute('aria-disabled'), label: button.getAttribute('aria-label'), title: button.title, why: why?.querySelector('p')?.textContent,
-          shown: Boolean(why && !why.classList.contains('sr-only') && why.getBoundingClientRect().height > 0), open: why?.querySelector('button')?.textContent || null,
-          focused: document.activeElement === button ? 'path' : document.activeElement?.closest('.rt-slot-why') ? 'open' : document.activeElement?.dataset.action };
+        const status = document.querySelector('.rt-slot-why[role="status"]');
+        return button && { disabled: button.getAttribute('aria-disabled'), label: button.getAttribute('aria-label'), title: button.title, why: why?.textContent,
+          announced: status?.textContent, focused: document.activeElement?.dataset.action };
       });
-      assert.deepEqual(await blockedPath(), { disabled: 'true', label: 'Path, unavailable here', title: pathWhy, why: pathWhy, shown: false, open: null, focused: 'command' },
+      assert.deepEqual(await blockedPath(), { disabled: 'true', label: 'Path, unavailable here', title: pathWhy, why: pathWhy, announced: '', focused: 'command' },
         'Path is listed as unavailable in a group, with its reason as its description');
       await key('Left');
       assert.equal((await blockedPath()).focused, 'path', 'ArrowLeft reaches the unavailable Path');
       await key('Enter');
-      await wait(async () => (await blockedPath()).focused === 'open', 'Enter on Path shows why and focuses the way out');
-      assert.deepEqual(await blockedPath(), { disabled: 'true', label: 'Path, unavailable here', title: pathWhy, why: pathWhy, shown: true, focused: 'open',
-        open: 'Open “Return to the alliance zone” in Paths' }, 'The reason shows under the strip with the path beside the group');
+      await wait(async () => (await blockedPath()).announced === pathWhy, 'Enter on Path announces its reason');
+      assert.equal((await blockedPath()).focused, 'path', 'Focus remains on Path while the reason is announced');
       assert.ok(await evaluate(() => { const why = document.querySelector('.rt-slot-why').getBoundingClientRect(), scroll = document.querySelector('.rt-scroll').getBoundingClientRect();
         return why.right <= scroll.right + 1 && why.left >= scroll.left; }), 'The reason fits the flow');
       await snapshot('group-path-why-' + width);
       assert.deepEqual(await source(), groupBaseline, 'Pressing the unavailable Path adds nothing');
-      await key('Enter');
-      await wait(() => evaluate(() => document.activeElement?.matches('.stage-plan .pt-lane')), 'Open in Paths focuses the Commands lane');
-      assert.equal(await evaluate(() => document.querySelector('.stage-plan [data-library-item][aria-current="true"]')?.dataset.libraryItem), spare.id, 'The path beside the group is open in Paths');
-      await snapshot('group-path-commands-lane-' + width);
-      assert.deepEqual(await source(), groupBaseline, 'Opening the path changes no routine');
-      await click('.places .place', 'Routines'); await wait(() => evaluate(() => Boolean(document.querySelector('.stage-auto'))), 'back to Routines');
+      await key('Escape');
       // Placeholder commands take a name: "Add a command to bind later" opens on it, two placeholders read apart, Change
       // command keeps a team's name (the row then says what it runs) while a default title follows the command, an
       // empty name returns to the default, and names survive save and reload. Each rename is one Undo step.
@@ -1107,7 +1117,7 @@ app.whenReady().then(async () => {
       activeCatalog = catalog;
       saved.routines = structuredClone(baseline);
       assert.equal(await evaluate(() => Boolean(document.querySelector('.push-button,.push-all'))), false, 'Routine has no robot Push');
-      scenarios.push({ width, height, units, passed: true, layout, checks: ['nested repeat and convergence', 'long labels', 'inspector open/closed', 'native arrow/Space', 'preview source isolation', 'slot and left-rail library', 'native insert/Escape/focus', 'Shift+A insert before', 'path folders and one-click insert', 'Change path from the library', 'command library search one-pick', 'strip letters', 'unavailable Path in a group, its reason and Commands lane', 'placeholder names through binding, Undo and reload', 'no header row, Power and About in the transport row, flow-row counts, readable summary facts, empty group closing, compact path inspector, Delete step, Duplicate, slot in the rail', 'lane header route focus', 'preview radio keyboard', 'footer rules', 'step drag card, gap, Escape and one Undo', 'exact Undo', 'field over flow: divider drag, keys, reload, field selects step, playback row', 'field route: flow numbers apart, no end squares, one name pill on select/hover/playback, focus dims, number selects', 'pose jumps: one size on field, flow and inspector, one warning line with Why by pointer and Enter, self-follow without link, link as one Undo', 'distance chip on the selected jump', 'path picker: start hints in units, ghost on hover and focus, no row movement, first step ghost only', 'local Save/reopen', 'motion draft binding, fallback, pose guard and save/reopen', 'no Push'] });
+      scenarios.push({ width, height, units, passed: true, layout, checks: ['nested repeat and convergence', 'long labels', 'inspector open/closed', 'native arrow/Space', 'preview source isolation', 'slot and left-rail library', 'native insert/Escape/focus', 'Shift+A insert before', 'path folders and one-click insert', 'Change path from the library', 'command library search one-pick', 'strip letters', 'unavailable Path in a group and its announced reason', 'placeholder names through binding, Undo and reload', 'no header row, Power and About in the transport row, flow-row counts, readable summary facts, empty group closing, compact path inspector, Delete step, Duplicate, slot in the rail', 'lane header route focus', 'preview radio keyboard', 'footer rules', 'step drag card, gap, Escape and one Undo', 'exact Undo', 'field over flow: divider drag, keys, reload, field selects step, playback row', 'field route: flow numbers apart, no end squares, one name pill on select/hover/playback, focus dims, number selects', 'pose jumps: one size on field, flow and inspector, one warning line with Why by pointer and Enter, self-follow without link, link as one Undo', 'distance chip on the selected jump', 'path picker: start hints in units, ghost on hover and focus, no row movement, first step ghost only', 'local Save/reopen', 'motion draft binding, fallback, pose guard and save/reopen', 'no Push'] });
     }
     assert.deepEqual(errors, []); assert.deepEqual(confirms, []); assert.deepEqual(robotCalls, []);
     await fs.writeFile(path.join(output, 'result.json'), JSON.stringify({ passed: true, scenarios, errors, confirms, robotCalls }, null, 2));

@@ -168,20 +168,6 @@ function insideGroup(routine, where) {
   if (anchorId) return A.locate(routine, anchorId)?.parent?.type === 'group';
   return where.list?.kind === 'group';
 }
-/**
- * For an Add inside a group, the path step a team most likely means when it wants commands to run while driving:
- * the step just before the outermost group, else the one just after it. Null when neither is an available path.
- */
-function pathBesideGroup(routine, where, paths) {
-  const anchorId = where.afterId || where.beforeId || where.list?.nodeId;
-  const at = anchorId && A.locate(routine, anchorId);
-  if (!at) return null;
-  const groupId = at.groupIds[0] || (where.list?.kind === 'group' ? anchorId : null);
-  const group = groupId && A.locate(routine, groupId);
-  if (!group) return null;
-  return [group.siblings[group.index - 1], group.siblings[group.index + 1]]
-    .find((node) => node?.type === 'path' && paths.some((path) => path.id === node.ref)) || null;
-}
 function insideRepeat(routine, where) {
   const anchorId = where.afterId || where.beforeId;
   if (anchorId) return Boolean(A.locate(routine, anchorId)?.repeatIds.length);
@@ -900,7 +886,7 @@ export function RoutinePanel(props) {
     if (warning) return { ...warning, dur: durationOf(node, seg) };
     if (node.type === 'builtin') return { meta: endsPhrase(node, routine, catalog), dur: durationOf(node) };
     if (node.type === 'decision') return { meta: 'Checked once when reached' };
-    if (node.type === 'repeat') return { meta: node.until ? 'Until ' + describeStop(node.until, routine, catalog) + ' · checked after each pass' : 'Same steps every pass', dur: durationOf(node) };
+    if (node.type === 'repeat') return { meta: node.until ? 'Checked after each pass' : 'Same steps every pass', dur: durationOf(node) };
     if (node.type === 'group') return { meta: !node.nodes.length ? 'No steps yet' : node.mode === 'sequential' ? 'Runs ' + plural(node.nodes.length, 'step') + ' in order' : 'Starts ' + plural(node.nodes.length, 'step') + ' together and finishes when every one finishes', dur: durationOf(node) };
     if (node.type === 'end') {
       if (node.scope === 'routine') return { meta: 'Ends the routine here; later steps never run' };
@@ -995,6 +981,7 @@ export function RoutinePanel(props) {
       h('button', { className: 'rt-step-body', type: 'button', 'data-nav': 'row:' + node.id, tabIndex: stop('row:' + node.id), 'aria-pressed': sel, 'aria-keyshortcuts': readOnly ? undefined : 'Shift+F10 A Shift+A Delete Alt+ArrowUp Alt+ArrowDown', 'aria-expanded': kids.length ? !isCollapsed : undefined,
         onClick: () => { setRange([]); onSelect(sel && selId === node.id ? null : node.id); },
         onKeyDown: onBodyKeyDown(node), title: isCollapsed ? undefined : info.meta },
+        h('span', { className: 'sr-only' }, 'Step ' + stepNumbers.get(node.id) + ': '),
         // A looping command carries the loop mark after its name, wrapping with its last word; the sentence is in the tooltip.
         h('span', { className: 'rt-step-title' }, title, loop && h('span', { className: 'rt-step-loop', 'aria-hidden': true }, h(Glyph, { name: 'loop', size: 12 }))),
         // A named group still says how it runs; an unnamed one already does in its name.
@@ -1013,14 +1000,8 @@ export function RoutinePanel(props) {
         'aria-label': 'Actions for ' + title, ...deletionInput((e) => { if (acq.preflight?.() === false) return; setAdd(null); setMenu({ id: node.id, anchor: e.currentTarget }); }) }, h(Glyph, { name: 'more', size: 15 }))));
   }
 
-  /**
-   * The slot's action strip. Paths stay outside groups, so inside one Path says why and, when the group sits beside a
-   * path step, opens that path's Commands lane in Paths, where commands that run while driving belong.
-   */
   function inserter() {
-    const beside = addInGroup ? pathBesideGroup(routine, adding.where, paths) : null;
-    const pathBlocked = addInGroup ? { reason: A.groupChildError({ type: 'path' }),
-      open: beside && { label: 'Open “' + stepTitle(beside, paths, catalog) + '” in Paths', run: () => acq.openInEditor(beside.ref, { focus: 'commands' }) } } : null;
+    const pathBlocked = addInGroup ? A.groupChildError({ type: 'path' }) : null;
     return h(InsertStrip, { key: adding.slot || 'first', steps: stepItems.filter((item) => item.group === 'steps' && item.kind !== 'command'), allowPath: !addInGroup, pathBlocked,
       motionSources: stepItems.filter(item => item.group === 'motion').map(item => item.kind),
       source: adding.source, onSource: setSource, focusLibrary, onPick: pick, onClose: closeAdd,
@@ -1067,7 +1048,7 @@ export function RoutinePanel(props) {
     if (node.type === 'generateAndFollow') return h('div', { key: node.id, className: 'rt-step-wrap' }, row,
       (!node.fallback || open) && h('div', { className: 'rt-motion-failure', style: { '--depth': depth } },
         'If generation fails', node.fallback
-          ? renderList([node.fallback], kids[0].ref, { ...ctx, depth: depth + 1, offPreview: true, readOnly: true })
+          ? renderList([node.fallback], kids[0].ref, { ...ctx, depth: 0, offPreview: true, readOnly: true })
           : h('strong', null, 'End routine')));
     if (!open) return h('div', { key: node.id, className: 'rt-step-wrap' }, row);
     const body = [];
@@ -1118,7 +1099,7 @@ export function RoutinePanel(props) {
       h('button', { type: 'button', className: 'qbtn quiet', onClick: () => { setRange([]); focusStep(selId); } }, 'Clear')),
     h('div', { className: 'rt-scroll', ref: scrollRef, onFocusCapture: (e) => { const key = e.target.dataset?.nav; if (key && key !== tabStop) setTabStop(key); } },
       // An empty routine is the same list holding only its first step's Add, so a keep-open pick keeps Add in place.
-      h('div', { className: 'rt-list' + (routine.nodes.length ? '' : ' rt-empty') + (running && run.total > 0 ? ' playing' : ''), role: 'list', 'aria-label': 'Routine run order' },
+      h('div', { className: 'rt-list' + (routine.nodes.length ? '' : ' rt-empty'), role: 'list', 'aria-label': 'Routine run order' },
         renderList(routine.nodes, { kind: 'root' }, { depth: 0, offPreview: false, readOnly: false, after: { kind: 'end' }, exitTo: null }, 'Add step at the end'))),
     h('div', { className: 'rt-flow-note', role: 'status', 'aria-live': 'polite' }, note),
     dnd.drag && dragCard(dnd.drag),

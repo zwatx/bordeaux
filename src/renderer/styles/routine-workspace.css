@@ -41,10 +41,8 @@
 :is(.rt-step,.rt-route,.rt-close,.rt-addwrap){background-image:repeating-linear-gradient(90deg,var(--line-3) 0 1px,transparent 1px var(--indent));background-position:calc(var(--glyph-x) + 11px) 0;background-size:calc(var(--depth,0) * var(--indent)) 100%;background-repeat:no-repeat}
 .rt-step.grp :is(.rt-step-ic,.rt-collapse-kind){color:var(--txt-2)}
 /* Quiet meta after the name ("In parallel", the command a named step runs, "Branches on Has piece"), at the line's end. */
-.rt-step-kind{flex:none;order:2;margin-left:auto;color:var(--txt-3);font-size:11px;line-height:17px}
+.rt-step-kind{flex:0 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere;order:2;margin-left:auto;color:var(--txt-3);font-size:11px;line-height:17px}
 .rt-step-kind~.rt-step-kind{margin-left:0}
-/* A bound command's label beside a team's name can be long; it wraps instead of widening the row. */
-.rt-step-kind.runs{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
 .rt-step-loop{display:inline-flex;align-items:center;height:17px;margin-left:6px;vertical-align:top;color:var(--cmd)}
 
 .rt-step{position:relative;display:grid;grid-template-columns:14px 20px auto minmax(0,1fr) 76px 28px;align-items:center;column-gap:6px;
@@ -79,7 +77,7 @@
 .rt-step-flag[data-jump="large"]{width:8px;height:8px;background:var(--bad);box-shadow:0 0 0 2px var(--bad-soft)}
 /* Explanations are tooltips and screen-reader text; errors and a collapsed group's contents stay visible. */
 .rt-step-meta,.rt-close.quiet{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.rt-step-meta.motion,.rt-collapse.on~.rt-step-body .rt-step-meta{position:static;order:2;width:auto;height:auto;margin-left:auto;clip-path:none;color:var(--txt-3);font-size:11px;line-height:17px}
+.rt-step-meta.motion,.rt-collapse.on~.rt-step-body .rt-step-meta{position:static;order:2;width:auto;height:auto;margin-left:auto;clip-path:none;min-width:0;white-space:normal;overflow-wrap:anywhere;color:var(--txt-3);font-size:11px;line-height:17px}
 .rt-step-meta.bad{position:static;order:3;flex-basis:100%;width:auto;height:auto;clip-path:none;white-space:normal;color:var(--bad-txt);font-size:11px;line-height:15px;overflow-wrap:anywhere}
 .rt-motion-failure{margin:0 0 6px calc(36px + var(--depth) * 12px);padding:3px 8px 3px 10px;border-left:1px solid var(--line-2);color:var(--txt-3);font-size:11px}
 .rt-motion-failure>strong{margin-left:6px;color:var(--txt-2);font-weight:500}
@@ -96,7 +94,7 @@
    a rejected target opens nothing and says why below the flow on release. */
 .rt-panel{--settle:cubic-bezier(.2,.8,.2,1)}
 .rt-panel.dragging :is(.rt-step,.rt-group,.rt-route,.rt-addwrap){interpolate-size:allow-keywords;transition:height .18s var(--settle),min-height .18s var(--settle),margin .18s var(--settle),padding .18s var(--settle),border-width .18s var(--settle)}
-.rt-panel.dragging :is(.rt-step,.rt-group).dragging{background:oklch(0 0 0/.16);box-shadow:inset 0 0 0 1px var(--line-2)}
+.rt-panel.dragging :is(.rt-step,.rt-group).dragging{background-color:oklch(0 0 0/.16);box-shadow:inset 0 0 0 1px var(--line-2)}
 :is(.rt-step,.rt-group).dragging>*{visibility:hidden}
 .rt-step.away{height:0;min-height:0;padding-block:0;overflow:hidden}
 .rt-panel.dragging .rt-group.away{height:0;overflow:hidden;box-shadow:none}
@@ -175,9 +173,8 @@
 /* Path inside a group: shown, dimmed and dashed, so the strip says it cannot go here instead of leaving it out. */
 .rt-slot-src.blocked{border-style:dashed;background:none;color:var(--txt-3)}
 .rt-slot-src.blocked .rt-slot-label{text-decoration:line-through;text-decoration-color:var(--txt-3)}
-.rt-slot-why{display:flex;flex-basis:100%;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:4px 2px 2px;color:var(--txt-2);font-size:12px;line-height:1.4}
-.rt-slot-why p{flex:1 1 220px;margin:0}
-.rt-slot-why .qbtn{white-space:normal;text-align:left}
+.rt-slot-why:not(:empty){flex-basis:100%;padding:4px 2px 2px;color:var(--txt-2);font-size:12px;line-height:1.4}
+.rt-slot-why p{margin:0}
 .rt-slot-x{display:flex;flex:none;align-items:center;justify-content:center;align-self:flex-start;width:26px;height:28px;border-radius:var(--r-s);color:var(--txt-3)}
 /* The first step's slot is where step 1 goes: the same strip, a little larger. */
 .rt-addwrap.empty.open{padding:8px 4px 8px 36px}
@@ -191,7 +188,7 @@
   .rt-slot-steps{flex-basis:100%}
 }
 /* A path step whose path is being changed carries the same caret as a slot: the library's pick lands here. */
-.rt-step.replacing{background:var(--bg-3);box-shadow:inset 2px 0 0 var(--txt)}
+.rt-step.replacing{background-color:var(--bg-3);box-shadow:inset 2px 0 0 var(--txt)}
 
 /* The source library takes the routine list's place in the left rail while a slot (or Change path) is open. */
 .rt-source-host{display:flex;flex:0 0 264px;flex-direction:column;width:264px;min-height:0;overflow:hidden;background:var(--bg-1);border-right:1px solid var(--line-2)}
@@ -250,7 +247,7 @@
 .rt-row-menu .rt-menu-label small{color:var(--txt-3);font-size:11px;line-height:1.35;white-space:normal}
 
 @media (hover:hover){
-  .rt-step:not(.sel):hover{background:var(--bg-2)}
+  .rt-step:not(.sel):hover{background-color:var(--bg-2)}
   .rt-grip:hover{color:var(--txt)}
   .rt-tool:hover,.rt-collapse:hover{background:var(--bg-4);color:var(--txt)}
   .rt-brlbl:not(.static):hover .rt-brname{color:var(--txt)}

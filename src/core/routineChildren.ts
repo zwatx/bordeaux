@@ -63,7 +63,7 @@ export function routineGroupChildError(node: unknown): string | null {
   if (value.type === 'function' && value.cat === 'command') {
     return value.outputBranch === undefined ? null : 'A command in a group cannot branch on its output.';
   }
-  if (value.type === 'path') return "Paths cannot run inside a group. To run commands while driving, add them to the path's Commands lane in Paths.";
+  if (value.type === 'path') return "Paths cannot run inside a group. Add the path before or after the group.";
   if (value.type === 'generateAndFollow') return 'Generate and follow cannot run inside a group.';
   if (value.type === 'repeat') return 'Repeats cannot go inside a group.';
   if (value.type === 'end') return 'End routine and Exit repeat cannot go inside a group.';
