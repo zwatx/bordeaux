@@ -15,9 +15,10 @@ export function problemBadgeIndexes(issues, selected, maximum = 12) {
   return indexes;
 }
 
-/** One placement result serves badges and the field's other label collision checks. Values are SVG units. */
-export function placeProblemBadges(issues, indexes, pointAt, bounds, scale, obstacles = []) {
-  const placed = [], r = 12 * scale;
+/** One placement result serves badges and the field's other label collision checks. Values are SVG units.
+ * `badges` are boxes already placed, which a new badge avoids even when obstacles cover every slot. */
+export function placeProblemBadges(issues, indexes, pointAt, bounds, scale, obstacles = [], badges = []) {
+  const placed = [...badges], r = 12 * scale;
   return indexes.map(index => {
     const issue = issues[index], point = pointAt((issue.f0 + issue.f1) / 2);
     // An off-screen problem searches from the nearest edge, or every slot would clamp onto the same spot.

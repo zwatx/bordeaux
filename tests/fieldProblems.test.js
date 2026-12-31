@@ -57,4 +57,10 @@ describe('field problem placement and original indices', () => {
     const badges=placeProblemBadges(issues,[0,1,2,3],()=>({x:400,y:300}),bounds,1,[bounds]);
     badges.forEach((a,i)=>badges.slice(i+1).forEach(b=>expect(problemBoxesOverlap(a.box,b.box)).toBe(false)));
   });
+  it('keeps a chosen problem past the badge limit off the badges already shown', () => {
+    const bounds={x:0,y:0,w:800,h:600}, issues=Array.from({length:12},()=>({f0:.5,f1:.5})), at=()=>({x:400,y:300});
+    const shown=placeProblemBadges(issues,[0,1,2,3,4,5,6,7,8,9,10],at,bounds,1,[bounds]).map(b=>b.box);
+    const [chosen]=placeProblemBadges(issues,[11],at,bounds,1,[bounds],shown);
+    shown.forEach(box=>expect(problemBoxesOverlap(chosen.box,box)).toBe(false));
+  });
 });

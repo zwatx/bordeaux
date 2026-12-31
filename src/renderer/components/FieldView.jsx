@@ -1259,7 +1259,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
     const problemBadges = useMemo(() => problemOverflow == null ? baseProblemBadges : [
       ...baseProblemBadges.slice(0, 11),
       ...placeProblemBadges(fieldIssues, [problemOverflow], f => W2P(PM.pointAtFraction(f, pts)), problemBounds, upp,
-        [...problemFootprints, ...baseProblemBadges.map(b => b.box), ...staticScene.labels]),
+        [...problemFootprints, ...staticScene.labels], baseProblemBadges.slice(0, 11).map(b => b.box)),
     ], [baseProblemBadges, staticScene, problemOverflow, fieldIssues, pts, problemFootprints, view.x, view.y, view.w, view.h, cw]);
     const selectedBadge = problemBadges.find(badge => badge.index === selectedProblem);
     const selectedCaption = useMemo(() => selectedBadge ? problemCaption(selectedBadge.issue, doc.waypoints.length, selectedBadge, problemBounds, upp,
