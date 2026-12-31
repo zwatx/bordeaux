@@ -39,6 +39,19 @@ function fastestTurn(result: PlannerResult): number {
   }));
 }
 
+/** The samples of the robot file, which follow the planned ones at most 20 ms apart. */
+const exportedSamples = ({ samples }: PlannerResult) => densifyRobotSamples(samples, samples.map((sample) => sample.headingRad)).samples;
+
+function expectExportedTurnsWithinLimits(planned: PlannerInput) {
+  const exported = exportedSamples(plan(planned));
+  const { maxAngVel, maxAngAccel } = planned.path.constraints;
+  exported.slice(1).forEach((sample, index) => {
+    const previous = exported[index], durationS = sample.t - previous.t;
+    expect(Math.abs(sample.angularVelocityRadps) / DEG).toBeLessThan(maxAngVel * 1.02);
+    if (durationS > 1e-6) expect(Math.abs(sample.angularVelocityRadps - previous.angularVelocityRadps) / DEG / durationS).toBeLessThan(maxAngAccel * 1.03);
+  });
+}
+
 function waypointAnchors(path: PathDoc, f0: number, f1: number) {
   const fractions = PM.waypointFracs(path, PM.sample(path.waypoints, 56, true));
   const [start, end] = [f0, f1].map((fraction) => {
@@ -147,19 +160,40 @@ describe("heading targets and Zones", () => {
     expect(plan(planned).totalTimeS).toBeLessThan(4);
   });
 
-  it("keeps the exported turn within the limits on arrival at a stop", () => {
+  it.each([undefined, 60])("keeps the exported turn within the limits on arrival at a stop (turn limit %s)", (maxAngVel) => {
     const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 0, stop: true }, { x: 2, y: 2, theta: 0 }]);
     planned.path.waypoints.forEach((waypoint) => { waypoint.segType = "line"; });
     Object.assign(planned.path.waypoints[1], { thetaOn: true, segmentHeadingMode: "tangent" });
     planned.path.targets = [{ f: 0.49975, deg: 60 }];
+    if (maxAngVel) planned.path.constraints.maxAngVel = maxAngVel;
+    expectExportedTurnsWithinLimits(planned);
+  });
+
+  it("keeps the exported turn within the limits when leaving a turn in place that ends a degree off the path", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 0, stop: true }, { x: 2, y: 0.5, theta: 90 }], { headingMode: "tangent" });
+    planned.path.waypoints.forEach((waypoint) => { waypoint.segType = "line"; });
+    planned.path.waypoints[1].turnInPlace = { headingDeg: 89, direction: "shortest" };
+    expectExportedTurnsWithinLimits(planned);
+  });
+
+  it("does not swing the exported heading away from the plan before a sudden turn", () => {
+    const planned = input([{ x: -3, y: 0, theta: 0 }, { x: 0, y: 0.5, theta: 0 }, { x: 3, y: 0, theta: 0 }]);
+    planned.path.waypoints[1].thetaOn = true;
+    planned.path.targets = [{ f: waypointFraction(planned.path, 1, 0.01), deg: 90 }];
+    // Every planned heading lies between 0 and 90 degrees. The robot file used to turn 60 degrees the other way first.
+    const headings = exportedSamples(plan(planned)).map((sample) => sample.headingRad / DEG);
+    expect(Math.min(...headings)).toBeGreaterThan(-1.5);
+    expect(Math.max(...headings)).toBeLessThan(91.5);
+  });
+
+  it("turns to a target at a stop before turning to the next one", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, stop: true }, { x: 4, y: 0, theta: 0 }], { targets: [{ f: 0.5, deg: 90 }, { f: 0.75, deg: 0 }] });
+    planned.path.waypoints.forEach((waypoint) => { waypoint.segType = "line"; });
+    planned.path.waypoints[0].segmentHeadingMode = "tangent";
+    planned.path.waypoints[1].thetaOn = false;
     const { samples } = plan(planned);
-    const exported = densifyRobotSamples(samples, samples.map((sample) => sample.headingRad)).samples;
-    const { maxAngVel, maxAngAccel } = planned.path.constraints;
-    exported.slice(1).forEach((sample, index) => {
-      const previous = exported[index], durationS = sample.t - previous.t;
-      expect(Math.abs(sample.angularVelocityRadps) / DEG).toBeLessThan(maxAngVel * 1.02);
-      if (durationS > 1e-6) expect(Math.abs(sample.angularVelocityRadps - previous.angularVelocityRadps) / DEG / durationS).toBeLessThan(maxAngAccel * 1.03);
-    });
+    expect(Math.max(...samples.map((sample) => sample.headingRad / DEG))).toBeCloseTo(90, 0);
+    expect(samples.at(-1)!.headingRad).toBeCloseTo(0, 6);
   });
 
   it("joins a Zone edge saved a hair past a waypoint to that waypoint", () => {
@@ -207,6 +241,19 @@ describe("heading targets and Zones", () => {
     expect(violations(driven)).toEqual([]);
     const jump = driven.map((sample, index) => index === arrival ? { ...sample, headingRad: sample.headingRad + 90 * DEG } : sample);
     expect(violations(jump)).toHaveLength(1);
+  });
+
+  it("rejects an exported turn that peaks above the limit between two samples", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 4, y: 0, theta: 90 }]);
+    planned.path.constraints.maxAngAccel = 1e5;
+    const { samples } = plan(planned);
+    const middle = Math.floor(samples.length / 2);
+    // Both ends turn slowly, so the whole turn between them has to peak at 1.5 times its average.
+    const uneven = samples.map((sample, index) => ({ ...sample, t: sample.t + (index > middle ? 0.2 : 0),
+      headingRad: index > middle ? 0.8 * planned.path.constraints.maxAngVel * DEG * 0.2 : 0, angularVelocityRadps: 0 }));
+    const messages = validateOptimizedTrajectory(canonicalPlanningInput(planned).planningInput, uneven, { angularKinematics: "sample", exportedTurns: true })
+      .violations.map((violation) => violation.message.split(" is ")[0]);
+    expect(messages).toContain("Exported angular velocity");
   });
 
   it("keeps the previewed heading near the target when a law starts just before it", () => {

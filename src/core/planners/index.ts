@@ -157,7 +157,7 @@ function localVelocityLimitsForViolations(
       const index = center + offset;
       if (index <= 0 || index >= limits.length - 1) continue;
       const blend = Math.abs(offset) / (radius + 1);
-      const localLimit = repairedSpeed(Math.abs(base.samples[index].velocityMps), ratio, blend);
+      const localLimit = repairedSpeed(Math.abs(base.samples[index].velocityMps), Math.abs(base.samples[center].velocityMps), ratio, blend);
       if (localLimit < limits[index] - 1e-6) {
         limits[index] = Math.max(0, localLimit);
         changed = true;

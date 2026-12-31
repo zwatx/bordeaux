@@ -20,7 +20,7 @@ import { driveContacts } from "../loadTransfer";
 import { peakMechanismCurrent, electricalConfigurationError, physicalPlannerInput, robotHardLimits } from "../robotLimits";
 import { pathCommandReserveA } from "../commandLoads";
 import { wrapRadians } from "../math/angles";
-import { exportedTurnSteps } from "../math/turnRate";
+import { exportedPeakTurnRate, exportedTurnSteps } from "../math/turnRate";
 
 const EPSILON = 1e-9;
 const DEG = Math.PI / 180;
@@ -334,24 +334,36 @@ export function validateOptimizedTrajectory(
         pushViolation(violations, "angular-acceleration", index + 1, worst.measured, worst.limit, true, "Sample angular acceleration");
         refinableIntervals.add(index);
       }
-    }
-    // An automatic turn at a stop happens after arrival, so the robot must still be able to turn to the arrival heading.
-    // A turn in place already stores its final heading at the stop.
-    if (usesSampleAngularKinematics && !options.skipAngular && distance > EPSILON
-      && stationaryTurnBoundary(index + 1) && !stationaryTurnBoundary(index)
-      && !input.path.waypoints[state.points[index + 1].waypointIndex!]?.turnInPlace && after.t > before.t + EPSILON) {
-      const limits = angularLimitsForInterval(input, ranges, before.f, after.f);
-      const steps = options.exportedTurns ? exportedTurnSteps(before, { ...after, angularVelocityRadps: 0 }) : [];
-      const measured = Math.max(Math.abs(wrapRadians(after.headingRad - before.headingRad)) / (after.t - before.t),
-        ...steps.map(({ from, to }) => Math.max(Math.abs(from), Math.abs(to))));
-      if (measured > limits.velocity + tolerance(limits.velocity, 2e-3, 0.02)) {
-        pushViolation(violations, "angular-velocity", index + 1, measured, limits.velocity, true, "Angular velocity arriving at a stop");
+      const peak = options.exportedTurns ? exportedPeakTurnRate(before, after) : 0;
+      if (peak > angular.velocity + tolerance(angular.velocity, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, peak, angular.velocity, true, "Exported angular velocity");
         refinableIntervals.add(index);
       }
-      const acceleration = Math.max(0, ...steps.map(({ from, to, durationS }) => Math.abs(to - from) / durationS));
+    }
+    // The robot is still at a stop that turns it, so the driven intervals on either side start and end without turning.
+    // An automatic turn happens after arrival and ends at the next sample's heading. A turn in place ends at its own
+    // heading, which the stop's sample can already hold, so the interval before it is not checked.
+    const turnInPlace = (at: number) => input.path.waypoints[state.points[at].waypointIndex!]?.turnInPlace;
+    const arrives = stationaryTurnBoundary(index + 1), departs = stationaryTurnBoundary(index);
+    if (usesSampleAngularKinematics && !options.skipAngular && distance > EPSILON && after.t > before.t + EPSILON
+      && (arrives ? !departs && !turnInPlace(index + 1) : departs && options.exportedTurns)) {
+      const turn = departs ? turnInPlace(index) : undefined;
+      const departureHeading = turn ? turn.headingDeg * DEG + (input.path.driveBackward ? Math.PI : 0) : after.headingRad;
+      const from = departs ? { ...before, headingRad: departureHeading, angularVelocityRadps: 0 } : before;
+      const to = arrives ? { ...after, angularVelocityRadps: 0 } : after;
+      const where = arrives ? "arriving at" : "leaving";
+      const limits = angularLimitsForInterval(input, ranges, before.f, after.f);
+      const measured = Math.max(Math.abs(wrapRadians(to.headingRad - from.headingRad)) / (to.t - from.t),
+        options.exportedTurns ? exportedPeakTurnRate(from, to) : 0);
+      if (measured > limits.velocity + tolerance(limits.velocity, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, measured, limits.velocity, true, `Angular velocity ${where} a stop`);
+        refinableIntervals.add(index);
+      }
+      const steps = options.exportedTurns ? exportedTurnSteps(from, to) : [];
+      const acceleration = Math.max(0, ...steps.map((step) => Math.abs(step.to - step.from) / step.durationS));
       const limit = Math.min(limits.acceleration, limits.deceleration);
       if (acceleration > limit * 1.02 + EPSILON) {
-        pushViolation(violations, "angular-acceleration", index + 1, acceleration, limit, true, "Angular acceleration arriving at a stop");
+        pushViolation(violations, "angular-acceleration", index + 1, acceleration, limit, true, `Angular acceleration ${where} a stop`);
         refinableIntervals.add(index);
       }
     }
