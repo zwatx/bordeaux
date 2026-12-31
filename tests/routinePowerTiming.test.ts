@@ -89,6 +89,24 @@ describe('routine Power report timing', () => {
     expect(report).toEqual(analyzeRoutinePower(r, job.segments, job.totalTimeS, job.commandSteps));
   });
 
+  it.each([false, true])('counts a saved Generate preview separately from its source path, Generate first=%s', (generateFirst) => {
+    const r = robot(), path = pathWith([use('drive-command', 10)]), reference = pathWith([use('missing')]);
+    const generate = { id: 'generated', type: 'function', cat: 'generate', title: 'Generate', preview: reference } as RoutineNode;
+    const follow = { id: 'follow', type: 'path', ref: path.id } as RoutineNode;
+    const again = { ...follow, id: 'again' };
+    const nodes = generateFirst ? [generate, follow, again] : [follow, generate, again];
+    const plan = (doc: PathDoc) => ({ finalTrajectory: getPlanner('profiledSpline').generate({ robot: r, path: doc }) });
+    const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined,
+      { ['path:' + path.id]: plan(path), 'generate:generated': plan(reference) });
+    const job = structuredClone(powerJob({ robot: r, run: routinePowerRun(run, r).run }));
+    expect(job.segments[0].doc.id).toBe(job.segments[1].doc.id);
+    expect(job.segments[generateFirst ? 1 : 0].doc).toBe(job.segments[2].doc);
+    expect(job.segments[0].doc).not.toBe(job.segments[1].doc);
+    expect(processPathPreviewJob(job).value).toMatchObject({
+      commandsWithoutLoad: ['missing'], commandUses: { uses: 2, estimated: 1, stale: 0 },
+    });
+  });
+
   it('times loops and step time limits the way the step\'s load window does', () => {
     const r = robot();
     expect(routineCommandStepRunS(r, { invocation: use('a', 10, 0.4, timeLoop) })).toBeCloseTo(1.2, 9);
