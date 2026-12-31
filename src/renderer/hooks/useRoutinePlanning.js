@@ -23,7 +23,7 @@ export function useRoutinePlanning(enabled, routine, projectPaths, robot, field,
   const paths = useMemo(() => {
     const next = AUTO.planningPaths(routine, projectPaths);
     const previous = referencedPaths.current;
-    if (next.length !== previous.length || next.some((path, index) => path !== previous[index])) referencedPaths.current = next;
+    if (next.length !== previous.length || next.some(({ key, path }, index) => path !== previous[index].path || key !== previous[index].key)) referencedPaths.current = next;
     return referencedPaths.current;
   }, [routine, projectPaths]);
   const missingPathIds = useMemo(() => {
@@ -40,10 +40,10 @@ export function useRoutinePlanning(enabled, routine, projectPaths, robot, field,
   const reused = useMemo(() => {
     if (!enabled) return null;
     const values = {};
-    for (const path of paths) {
+    for (const { key, path } of paths) {
       const value = reusablePlan(readyPlans.current, path, robot, field, plannerId);
       if (!value) return null;
-      values[path.id] = value;
+      values[key] = value;
     }
     return { paths, robot, field, plannerId, status: 'ready', values, error: '' };
   }, [enabled, paths, robot, field, plannerId]);
@@ -52,17 +52,17 @@ export function useRoutinePlanning(enabled, routine, projectPaths, robot, field,
     let active = true;
     let currentRequest = null;
     const values = {};
-    const unplanned = paths.filter((path) => {
+    const unplanned = paths.filter(({ key, path }) => {
       const value = reusablePlan(readyPlans.current, path, robot, field, plannerId);
-      if (value) values[path.id] = value;
+      if (value) values[key] = value;
       return !value;
     });
     setPlanningState({ paths, robot, field, plannerId, status: 'pending', values, error: '' });
     void (async () => {
-      for (const path of unplanned) {
+      for (const { key, path } of unplanned) {
         if (!active) return;
         currentRequest = planner.request(
-          { key: path.id, path, robot, field, plannerId },
+          { key, path, robot, field, plannerId },
           { deadline: 'common', failureNote: 'Routine preview is unavailable.' },
         );
         const result = await currentRequest.promise;
@@ -76,7 +76,7 @@ export function useRoutinePlanning(enabled, routine, projectPaths, robot, field,
         readyPlans.current.set(path, { robot, field, plannerId, value: outcome.value });
         setPlanningState((current) => ({
           ...current,
-          values: { ...current.values, [path.id]: outcome.value },
+          values: { ...current.values, [key]: outcome.value },
         }));
       }
       if (active) setPlanningState((current) => ({ ...current, status: 'ready' }));

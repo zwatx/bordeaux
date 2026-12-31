@@ -209,6 +209,7 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
             icon: 'bolt', placeholder: 'No command', searchThreshold: 0, activateFirstMatch: true, defaultOpen: commandPickFor != null && commandPickFor === marker.id,
             disabled: robotProject.status === 'loading',
             onChange: (commandId) => {
+              if (commandId === marker.invocation?.commandId) return;
               const command = commands.find((candidate) => candidate.id === commandId);
               const tag = marker.actionIntent?.semanticTag;
               actions.setMarker(i, {
@@ -265,8 +266,8 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
       h(Num, { label: 'Turn speed', value: doc.constraints.maxAngVel, unit: '°/s', step: 1, format: formatAngularLimit, min: 1, ceiling: ceilings.maxAngVel, ceilingName: 'turn speed', follow: actions.followFor && { ...actions.followFor('maxAngVel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxAngVel: v }) }),
       startStopped ? h(Row, { label: 'Entry speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', 0) }, 'Stopped'))
         : h(Num, { label: 'Entry speed', value: doc.startVel || 0, unit: 'm/s', min: 0, max: limits.maxVel, onChange: (v) => actions.setDoc({ startVel: v }) }),
-      endStopped ? h(Row, { label: 'Exit speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', n - 1) }, 'Stopped'))
-        : h(Num, { label: 'Exit speed', value: doc.goalVel || 0, unit: 'm/s', min: 0, max: limits.maxVel, onChange: (v) => actions.setDoc({ goalVel: v }) }),
+      n > 1 && (endStopped ? h(Row, { label: 'Exit speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', n - 1) }, 'Stopped'))
+        : h(Num, { label: 'Exit speed', value: doc.goalVel || 0, unit: 'm/s', min: 0, max: limits.maxVel, onChange: (v) => actions.setDoc({ goalVel: v }) })),
       h('div', { className: 'pp-actions' },
         h('button', { type: 'button', className: 'qbtn pp-action', onClick: () => actions.addRangeAt(tl.empty ? 0.5 : fractionAt(playbackStore.getSnapshot().time)) }, h(Icon, { name: 'plus', size: 13 }), 'Add zone')));
   }

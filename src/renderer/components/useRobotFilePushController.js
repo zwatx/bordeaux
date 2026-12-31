@@ -200,7 +200,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     }
     update({ open: false });
   };
-  const requestPush = async (scope) => {
+  const requestPush = async (scope, robotFileChoice = null) => {
     show();
     if (working(state.current.phase) && state.current.phase !== 'loading') return;
     const reading = readScope(scope);
@@ -214,7 +214,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     discardRead();
     const project = structuredClone(source.current()), pathIds = [...(scope.pathIds ?? [])];
     const captured = intent.current = { project, scope: structuredClone(scope), pathIds, projectKey, linked: scope.kind === 'paths' ? linkedOutside(project, pathIds) : [],
-      robotFile: reading ? null : selectedRobotFile(project), robotFileChoice: null };
+      robotFile: reading ? null : selectedRobotFile(project), robotFileChoice };
     const request = generation.current;
     const wasLoading = state.current.phase === 'loading';
     const detail = scope.kind === 'compare' && scope.fileName;
@@ -225,6 +225,11 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     if (request !== generation.current || intent.current !== captured) return;
     if (state.current.connection) await prepare();
     else if (!wasLoading) update({ phase: 'idle' });
+  };
+  // The connection view, not the receipt of a finished push. A review waiting for confirmation stays.
+  const openConnection = () => {
+    if (state.current.phase === 'transferred') { intent.current = null; update({ ...emptyReview, phase: 'idle', error: '' }); }
+    show();
   };
   const openRobotFiles = () => requestPush({ kind: 'inventory' });
   const openRobotRow = (row) => requestPush(row.robot
@@ -432,6 +437,6 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     itemStatus: (kind, id) => working(view.phase) && !readScope(intent.current?.scope) && intent.current?.projectKey === projectKey && (kind === 'path' ? intent.current.pathIds.includes(id) : kind === 'routine' && intent.current.scope.routineId === id)
       ? { label: view.phase === 'uploading' ? 'Uploading' : 'Preparing', detail: 'Selected for SFTP upload.', tone: 'pending' }
       : { label: 'Local', detail: 'Saved locally. Push uploads the selected files over SFTP.', tone: 'muted' },
-    openConnection: show, close, returnFocus, useEndpoint, saveDirectory, requestPush, probeRobot, saveSettings, saveCopy, openRobotFiles, openRobotRow, backToRobotFiles, confirmPairing, confirmPush, cancel, includeLinked, includeRobotFile, chooseAnotherRobot, editConnection, connectionHome,
-    retry: () => intent.current && requestPush(intent.current.scope) };
+    openConnection, close, returnFocus, useEndpoint, saveDirectory, requestPush, probeRobot, saveSettings, saveCopy, openRobotFiles, openRobotRow, backToRobotFiles, confirmPairing, confirmPush, cancel, includeLinked, includeRobotFile, chooseAnotherRobot, editConnection, connectionHome,
+    retry: () => intent.current && requestPush(intent.current.scope, intent.current.robotFileChoice) };
 }

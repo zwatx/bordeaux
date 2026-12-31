@@ -750,7 +750,15 @@ export function RoutinePanel(props) {
     }
     if (event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && selId) {
       event.preventDefault();
-      const next = moveFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1);
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      const anchor = A.locate(routine, selId), at = A.locate(routine, node.id);
+      if (anchor && at && anchor.siblings === at.siblings) {
+        // A range holds steps of one list, so it passes over the steps inside an open repeat, group or branch.
+        const sibling = at.siblings[at.index + delta];
+        if (sibling) { [...document.querySelectorAll('.rt-panel .rt-step')].find((row) => row.dataset.id === sibling.id)?.querySelector('.rt-step-body')?.focus(); extendTo(sibling.id); }
+        return;
+      }
+      const next = moveFocus(event.currentTarget, delta);
       const id = next?.closest('.rt-step')?.dataset.id;
       if (id) extendTo(id);
       return;

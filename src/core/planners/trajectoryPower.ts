@@ -99,14 +99,17 @@ export function analyzeRoutinePower(robot: RobotConfig, segments: readonly {
 }[], totalTimeS: number, commandSteps: readonly RoutineCommandStepTiming[] = []): PowerAnalysis | null {
   const commands: CommandLoadWindow[] = routineCommandWindows(robot, commandSteps, totalTimeS);
   const unloaded = new Set<string>();
-  const coverage = routineCommandCoverage(robot, commandSteps);
+  // Each authored use counts once: a repeat's later passes run the same steps and paths, and one estimate covers them all.
+  const coverage = routineCommandCoverage(robot, [...new Map(commandSteps.map((step) => [step.invocation, step])).values()]);
+  const counted = new Set<PathDoc>();
   for (const step of commandSteps) if (!commandUseEstimate(step.invocation, robot)) unloaded.add(step.invocation.commandId);
   let time = 0;
   for (const segment of segments) {
     if (!segment.trajectory || segment.t0 < time - 1e-9) return null;
     for (const window of commandLoadWindows(robot, segment.doc, segment.trajectory, segment.t0)) commands.push(window);
     commandsWithoutLoad(robot, segment.doc.markers).forEach(id => unloaded.add(id));
-    addCoverage(coverage, pathCommandCoverage(robot, segment.doc.markers));
+    if (!counted.has(segment.doc)) addCoverage(coverage, pathCommandCoverage(robot, segment.doc.markers));
+    counted.add(segment.doc);
     time = segment.t1;
   }
   const intervals: PowerInterval[] = [];

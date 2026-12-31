@@ -134,12 +134,14 @@ export function preflightRoutine(routine: AutonomousRoutine, commands: Map<strin
       if (isRoutineMotion(node) || (node.type === 'path' && node.startPoseCheck !== undefined)) throw new Error(ROUTINE_MOTION_EXPORT_ERROR);
       if (node.type === 'path') { if (!paths.has(node.ref)) throw new Error('Routine path is unavailable'); }
       else if (node.type === 'builtin') {
-        if (node.builtinId !== 'bordeaux.wait' || !Number.isFinite(node.arguments?.durationS) || node.arguments.durationS < .02 || node.arguments.durationS > 15 || Object.keys(node.arguments).length !== 1 || node.ends !== undefined) throw new Error('Unsupported Wait instruction');
+        if (node.builtinId !== 'bordeaux.wait' || !Number.isFinite(node.arguments?.durationS) || node.arguments.durationS < .02 || node.arguments.durationS > 15 || Object.keys(node.arguments).length !== 1) throw new Error('Unsupported Wait instruction');
+        if (node.ends !== undefined) throw new Error('A Wait has a saved condition ending, which robots can’t run yet. Remove it to export this routine');
       } else if (node.type === 'function' && node.cat === 'command') {
         const command = commands.get(node.invocation?.commandId || '');
         const args = node.invocation?.arguments;
         if (!args || typeof args !== 'object' || Array.isArray(args) || ![Object.prototype, null].includes(Object.getPrototypeOf(args))) throw new Error('Command arguments must be a JSON object');
-        if (!command || !node.invocation || commandInvocationValueErrors(node.invocation, command).length || node.ends !== undefined) throw new Error('Command is unavailable, invalid, or has unsupported ending rules');
+        if (!command || !node.invocation || commandInvocationValueErrors(node.invocation, command).length) throw new Error('Command is unavailable or its saved arguments are invalid');
+        if (node.ends !== undefined) throw new Error(`${command.label} has a time limit or condition ending, which robots can’t run yet. Remove it to export this routine`);
         if (node.outputBranch) checkBranch(node.outputBranch, command);
         if (node.invocation.loop !== undefined) checkLoop(node.invocation.loop, command, node.outputBranch !== undefined);
       } else if (node.type === 'group') {

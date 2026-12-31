@@ -608,10 +608,14 @@ import { filterPickerItems } from "../lib/pickerSearch";
     const origin = useRef(returnFocus || null);
     const [pos, setPos] = useState({ x, y });
     useLayoutEffect(() => {
-      const el = ref.current; if (!el) return;
-      const r = el.getBoundingClientRect();
-      const top = above ? y - r.height : y;
-      setPos({ x: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(top, window.innerHeight - r.height - 8)) });
+      const place = () => {
+        const el = ref.current; if (!el) return;
+        const r = el.getBoundingClientRect();
+        const top = above ? y - r.height : y;
+        setPos({ x: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(top, window.innerHeight - r.height - 8)) });
+      };
+      place(); window.addEventListener('resize', place);
+      return () => window.removeEventListener('resize', place);
     }, [x, y, above]);
     useEffect(() => {
       const el = ref.current;

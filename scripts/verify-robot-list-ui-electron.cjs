@@ -220,6 +220,8 @@ app.whenReady().then(async () => {
     assert.deepEqual(await menuItems(), [['RenameF2', false], ['Duplicate', false], ['Set up connection…', false], ['Pull from robot…', true], ['Delete…', false]]);
     for (const [width, height] of [[1440, 900], [1100, 720]]) {
       win.setContentSize(width, height); await delay(200);
+      const menuBox = await evaluate(() => { const box = document.querySelector('.ctxmenu').getBoundingClientRect(); return { inside: box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth }; });
+      assert.equal(menuBox.inside, true, `The open tab menu stays inside the window at ${width}`);
       await fs.writeFile(path.join(output, `tab-menu-${width}.png`), (await capture()).toPNG());
     }
     win.setContentSize(1440, 900); await delay(150);

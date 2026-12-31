@@ -13,6 +13,8 @@ export interface ProjectDepartureDependencies {
   isRendererAlive(windowEpoch: string): boolean;
   isTrustedSender(sender: unknown, context: ProjectDurabilityContext): boolean;
   getTransitionId(): string | null;
+  /** Whether the document was never edited, saved or recovered. */
+  hasNothingToSave?(): boolean;
   onRequest(request: ProjectDepartureRequest): void;
   onCheckpoint(update: ProjectCheckpointUpdate): void;
   onCancelled(requestId: string): void;
@@ -164,19 +166,25 @@ export class ProjectDepartureCoordinator {
       this.deadline(active, () => this.fallback(active, "busy-timeout"));
       return true;
     }
+    if (response.outcome === "clean") {
+      if (!["requesting", "draining"].includes(active.phase) || active.operation || !this.deps.hasNothingToSave?.()) return false;
+      this.approve(active, "clean"); return true;
+    }
     const operation = active.operation;
-    if (!operation?.terminal) return false;
+    if (operation && !operation.terminal) return false;
     if (response.outcome === "choosing") {
-      if (active.phase === "waiting-transition" || operation.update.source === "saved") return false;
+      // Without an operation the drain's checkpoint was refused before it began (a project that can't be encoded), so nothing was saved.
+      if (operation ? active.phase === "waiting-transition" || operation.update.source === "saved" : !["draining", "native-fallback"].includes(active.phase)) return false;
       this.dismissFallback(active);
       active.phase = "choosing";
       this.clearDeadline();
       return true;
     }
     if (response.outcome === "discard") {
-      if (active.phase !== "choosing" || response.confirmed !== true || operation.update.recovery === "saved") return false;
+      if (active.phase !== "choosing" || response.confirmed !== true || operation?.update.recovery === "saved") return false;
       this.approve(active, "discard"); return true;
     }
+    if (!operation) return false;
     if (response.outcome !== "saved" && response.outcome !== "recovery") return false;
     if (response.outcome === "recovery" && active.phase !== "choosing" && active.phase !== "native-fallback") return false;
     const receipt = response.outcome === "saved" ? operation.update.sourceReceipt : operation.update.recoveryReceipt;

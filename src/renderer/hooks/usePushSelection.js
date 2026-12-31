@@ -57,12 +57,12 @@ export function usePushSelection({ preferenceKey, paths, activePathId }) {
     const entry = pending.current; pending.current = null;
     if (entry) { try { localStorage.setItem(storageKey(entry.key), JSON.stringify(entry.value)); } catch (_) { /* Session-only is acceptable. */ } }
   };
-  const write = (next) => {
+  const write = (next, key = preferenceKey) => {
     const value = clean(next);
-    memory.set(preferenceKey, value);
-    setState({ key: preferenceKey, ...value });
-    if (pending.current && pending.current.key !== preferenceKey) persist();
-    pending.current = { key: preferenceKey, value };
+    memory.set(key, value);
+    setState({ key, ...value });
+    if (pending.current && pending.current.key !== key) persist();
+    pending.current = { key, value };
     clearTimeout(timer.current);
     timer.current = setTimeout(persist, 200);
   };
@@ -94,6 +94,9 @@ export function usePushSelection({ preferenceKey, paths, activePathId }) {
   return {
     selected,
     multiple: selected.length > 1,
+    rememberFor: (key) => {
+      if (key !== preferenceKey) write(readPushSelection(preferenceKey), key);
+    },
     /** Choose exactly these paths for the open path (an empty list means the open path alone). */
     set: (ids) => write({ checked: ids, selectionActiveId: activePathId }),
     /** A plain choice of one path, which is about to become the open path. */

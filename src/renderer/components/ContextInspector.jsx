@@ -3,13 +3,14 @@ import { inspectorCommandChoices } from "../lib/commandPick";
 import { emptyCatalogFact, rankCommandChoices } from "../lib/commandIndex";
 import { SharedWaypointPosition } from "./SharedWaypointPosition";
 import * as React from "react";
+import { commandArgumentsMismatch, parameterValueError, schemaValueError } from "../lib/commandArguments";
 import { PM } from "../lib/pathMath";
 import { tangentDirectionDeg, tangentHandleUse } from "../lib/pathEditing";
 import { UnitPrefs, formatAngularLimit } from "../lib/unitPreferences";
 import { FIELD_X_MIN, FIELD_X_MAX, FIELD_Y_MIN, FIELD_Y_MAX } from "../../core/math/fieldBounds";
 import { UI } from "./ui";
 import { CommandPowerEditor } from "./CommandPower";
-import { compareExactDecimals, robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
+import { compareExactDecimals } from "../../core/robotCommands";
 import { MAX_GROUP_COMMANDS, markerUsesEventExtension } from "../../core/markerCommands";
 import { onTurnOf, wrapDegrees } from "../../core/math/angles";
 
@@ -117,31 +118,6 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
 
   function robotIntegerRange(valueType) {
     return { I8: [-128, 127], U8: [0, 255], I16: [-32768, 32767], U16: [0, 65535], I32: [-2147483648, 2147483647], U32: [0, 4294967295] }[valueType] || null;
-  }
-
-  // Shared validation accepts any finite number; the SGL encoder also needs it to fit float32.
-  function sglOverflowPath(value, schema, location) {
-    if (value == null) return null;
-    if (schema.kind === 'number') return schema.valueType === 'SGL' && !Number.isFinite(Math.fround(value)) ? location : null;
-    if (schema.kind === 'optional') return sglOverflowPath(value, schema.element, location);
-    if (schema.kind === 'array') return value.map((item, index) => sglOverflowPath(item, schema.element, location + '[' + index + ']')).find(Boolean) || null;
-    if (schema.kind === 'map') return Object.entries(value).map(([key, item]) => sglOverflowPath(item, schema.value, location + '.' + key)).find(Boolean) || null;
-    if (schema.kind === 'object') return (schema.fields || []).map((field) => sglOverflowPath(value[field.name], field.schema, location + '.' + field.name)).find(Boolean) || null;
-    return null;
-  }
-
-  function schemaValueError(value, schema, location) {
-    const error = robotSchemaValueError(value, schema, location);
-    if (error) return error + '.';
-    const overflow = sglOverflowPath(value, schema, location);
-    return overflow ? overflow + ' must fit the SGL range.' : '';
-  }
-
-  function parameterValueError(value, parameter) {
-    const schemaError = schemaValueError(value, parameter.schema, parameter.label || parameter.name);
-    if (schemaError) return schemaError;
-    const limitError = robotParameterValueError(value, parameter);
-    return limitError ? limitError + '.' : '';
   }
 
   function parameterMetadata(parameter, valueType) {
@@ -480,12 +456,9 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       const saved = Object.prototype.hasOwnProperty.call(invocationArguments, parameter.name) ? invocationArguments[parameter.name] : undefined;
       return [parameter.name, parameterValueError(saved, parameter) ? parameterDefaultValue(parameter) : saved];
     }));
-    const argumentNames = new Set(argumentParameters.map((parameter) => parameter.name));
-    const argumentSchemaMismatch = !!selectedCommand && (
-      Object.keys(invocationArguments).some((name) => !argumentNames.has(name))
-      || argumentParameters.some((parameter) => parameterValueError(invocationArguments[parameter.name], parameter))
-    );
-    const update = (patch) => onInvocation({ ...invocation, commandId: selectedCommand.id, arguments: reconciledArguments, ...patch });
+    const savedInvocation = { ...invocation, commandId: invocationId, arguments: invocationArguments };
+    const argumentSchemaMismatch = selectedCommand && commandArgumentsMismatch(savedInvocation, selectedCommand);
+    const update = (patch) => onInvocation({ ...savedInvocation, ...patch });
     return h(React.Fragment, null,
       h(ChoiceBrowser, {
         id: ids.command, resetKey, label,
@@ -497,7 +470,9 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         icon: 'bolt',
         searchThreshold: 6,
         disabled: !catalog || robotProject.status === 'loading',
-        onChange: (commandId) => onCommand(commands.find((candidate) => candidate.id === commandId) || null),
+        onChange: (commandId) => {
+          if (commandId !== invocation?.commandId) onCommand(commands.find((candidate) => candidate.id === commandId) || null);
+        },
       }),
       catalog && commands.length === 0 && h('div', { className: 'seg-hint', role: 'status' }, emptyCatalogFact(catalog, 'No command VIs found. Check the linked project or refresh commands.')),
       unresolved && h('div', { className: 'cmd-project-error', role: 'status' }, 'Command missing. Saved arguments are kept.'),
@@ -511,7 +486,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       selectedCommand && dependencyParameters.length > 0 && h('div', { className: 'seg-hint' }, simpleRobotName(dependencyParameters[0].valueType) + (dependencyParameters.length > 1 ? ' and ' + (dependencyParameters.length - 1) + ' more dependencies are supplied by robot code.' : ' is supplied by robot code.')),
       argumentSchemaMismatch && h('div', { className: 'cmd-schema-warning', role: 'status' },
         h('span', null, 'Saved arguments no longer match this command.'),
-        h('button', { className: 'qbtn', type: 'button', onClick: () => update({}) }, 'Use current defaults')),
+        h('button', { className: 'qbtn', type: 'button', onClick: () => update({ arguments: reconciledArguments }) }, 'Use current defaults')),
       selectedCommand && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         argumentParameters.length === 0
           ? h('div', { className: 'cmd-empty-params' }, 'No parameters')
@@ -522,7 +497,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
               schema: parameter.schema,
               parameter,
               value: reconciledArguments[parameter.name],
-              onChange: (value) => update({ arguments: { ...reconciledArguments, [parameter.name]: value } }),
+              onChange: (value) => update({ arguments: { ...invocationArguments, [parameter.name]: value } }),
               depth: 0,
             })),
         h('label', { className: 'cmd-toggle-row', htmlFor: ids.cancel },
@@ -542,7 +517,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       invocation && invocation.commandId && h(CommandPowerEditor, { key: resetKey, invocation, onInvocation, power }),
       selectedCommand && invocation && h(CommandLoopEditor, {
         loop: invocation.loop, maxDistance,
-        onChange: (loop) => onInvocation(withLoop({ ...invocation, commandId: selectedCommand.id, arguments: reconciledArguments }, loop)),
+        onChange: (loop) => onInvocation(withLoop(savedInvocation, loop)),
       }));
   }
 
@@ -775,7 +750,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
 
         h('div', { className: 'cgroup-h' }, 'Endpoints'),
         h('div', { className: 'grid2' },
-          endpointSpeed(0), endpointSpeed(n - 1)),
+          endpointSpeed(0), n > 1 && endpointSpeed(n - 1)),
         h(ConstraintsBody, {
           c: doc.constraints,
           ceilings: PM.limitCeilings(robot, doc),
@@ -843,7 +818,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
           : waypointHeadingMode === 'tangent'
             ? h(React.Fragment, null,
                 h('div', { className: 'hint' }, h(Icon, { name: 'compass', size: 14 }), 'Follows the path tangent. A manual heading overrides this segment.'),
-                h('button', { className: 'qbtn wide', type: 'button', style: { marginTop: '4px' }, onClick: () => { actions.setSegmentHeadingMode(headingSegment, 'manual'); actions.faceWaypoint(i, 'tangent'); } }, h(Icon, { name: 'compass', size: 14 }), 'Set manual heading on segment'))
+                h('button', { className: 'qbtn wide', type: 'button', style: { marginTop: '4px' }, onClick: () => actions.faceWaypoint(i, 'tangent', headingSegment) }, h(Icon, { name: 'compass', size: 14 }), 'Set manual heading on segment'))
             : isAnchor
               ? h(React.Fragment, null,
                   h(Num, { label: isStart ? 'Initial robot facing' : 'Final robot facing', value: wrapDegrees((w.theta || 0) + facingOffset), unit: '\u00b0', step: 1, precision: 1, onChange: (v) => actions.setWp(i, { theta: onTurnOf((w.theta || 0) + facingOffset, v) - facingOffset }) }),

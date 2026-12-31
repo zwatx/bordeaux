@@ -57,7 +57,7 @@ function pathWith(invocations: CommandInvocation[] = []): PathDoc {
 }
 function preview(nodes: RoutineNode[], path = pathWith()) {
   const r = robot(), trajectory = getPlanner('profiledSpline').generate({ robot: r, path });
-  const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { [path.id]: { finalTrajectory: trajectory } });
+  const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { ["path:" + path.id]: { finalTrajectory: trajectory } });
   return { r, run, trajectory, routine: { id: 'auto', name: 'Auto', nodes } };
 }
 type Step = { nodeId: string; t0: number; t1: number; timing: string };
@@ -87,6 +87,24 @@ describe('routine Power report timing', () => {
     expect(report.durationS).toBeCloseTo(1.5 + T, 9);
     expect(report.commandUses).toEqual({ uses: 1, estimated: 1, stale: 0 });
     expect(report).toEqual(analyzeRoutinePower(r, job.segments, job.totalTimeS, job.commandSteps));
+  });
+
+  it.each([false, true])('counts a saved Generate preview separately from its source path, Generate first=%s', (generateFirst) => {
+    const r = robot(), path = pathWith([use('drive-command', 10)]), reference = pathWith([use('missing')]);
+    const generate = { id: 'generated', type: 'function', cat: 'generate', title: 'Generate', preview: reference } as RoutineNode;
+    const follow = { id: 'follow', type: 'path', ref: path.id } as RoutineNode;
+    const again = { ...follow, id: 'again' };
+    const nodes = generateFirst ? [generate, follow, again] : [follow, generate, again];
+    const plan = (doc: PathDoc) => ({ finalTrajectory: getPlanner('profiledSpline').generate({ robot: r, path: doc }) });
+    const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined,
+      { ['path:' + path.id]: plan(path), 'generate:generated': plan(reference) });
+    const job = structuredClone(powerJob({ robot: r, run: routinePowerRun(run, r).run }));
+    expect(job.segments[0].doc.id).toBe(job.segments[1].doc.id);
+    expect(job.segments[generateFirst ? 1 : 0].doc).toBe(job.segments[2].doc);
+    expect(job.segments[0].doc).not.toBe(job.segments[1].doc);
+    expect(processPathPreviewJob(job).value).toMatchObject({
+      commandsWithoutLoad: ['missing'], commandUses: { uses: 2, estimated: 1, stale: 0 },
+    });
   });
 
   it('times loops and step time limits the way the step\'s load window does', () => {

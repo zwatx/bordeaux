@@ -26,7 +26,7 @@ describe('routine path preview status', () => {
       const routine = { name: 'Routine', nodes: [{ id: 'drive', type: 'path', ref: path.id }] };
       expect(renderMetadata(project, routine, { status: 'pending', values: {} })('drive')).toBe('Preparing preview…');
       const trajectory = getPlanner('profiledSpline').generate({ path, robot: project.robot, samplesPerSegment: 14 });
-      const ready = { status: 'ready', values: { [path.id]: { finalTrajectory: trajectory, sample: { length: trajectory.totalDistanceM } } } };
+      const ready = { status: 'ready', values: { ["path:" + path.id]: { finalTrajectory: trajectory, sample: { length: trajectory.totalDistanceM } } } };
       // Distance reads under the name; the exact planned duration sits in the duration column.
       const ready_ = renderMetadata(project, routine, ready);
       expect(ready_('drive')).toMatch(/^\d+\.\d{2} m$/);

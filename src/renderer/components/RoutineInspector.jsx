@@ -4,8 +4,9 @@ import { CommandBranches } from "./CommandBranches";
 import "../styles/command-branches.css";
 import { AUTO } from "../lib/routineModel";
 import { UnitPrefs } from "../lib/unitPreferences";
-import { CommandParameterEditor, DeleteAction, InspectorShell, commandArguments, parameterValueError, safeControlId } from "./ContextInspector";
+import { CommandParameterEditor, DeleteAction, InspectorShell, commandArguments, safeControlId } from "./ContextInspector";
 import { UI } from "./ui";
+import { commandArgumentsMismatch, parameterValueError } from "../lib/commandArguments";
 import { CommandPowerEditor } from "./CommandPower";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { DEFAULT_START_POSE_CHECK, ROUTINE_MOTION_TIMEOUT } from "../../core/routineMotion";
@@ -48,6 +49,22 @@ function StartPoseFields({ check, onChange }) {
     Hint('End the routine if the measured pose is outside either tolerance.'));
 }
 
+/** The saved arguments that still fit `command`, with its defaults for the rest. */
+function usableArguments(saved, command) {
+  const defaults = commandArguments(command);
+  return Object.fromEntries((command.parameters || []).filter((parameter) => parameter.role === 'argument')
+    .map((parameter) => {
+      const value = Object.hasOwn(saved ?? {}, parameter.name) ? saved[parameter.name] : undefined;
+      return [parameter.name, parameterValueError(value, parameter) ? defaults[parameter.name] : value];
+    }));
+}
+
+function ArgumentsMismatch({ onRepair }) {
+  return h('div', { className: 'cmd-schema-warning', role: 'status' },
+    h('span', null, 'Saved arguments no longer match this command.'),
+    h('button', { className: 'qbtn', type: 'button', onClick: onRepair }, 'Use current defaults'));
+}
+
 function MotionInspector({ node, paths, robotProject, catalog, usage, set }) {
   const driving = node.type === 'driveCommand';
   const commands = catalog?.commands || [];
@@ -55,6 +72,7 @@ function MotionInspector({ node, paths, robotProject, catalog, usage, set }) {
   const command = commands.find(item => item.id === commandId);
   const parameters = command?.parameters?.filter(parameter => parameter.role === 'argument') || [];
   const id = safeControlId(node.id);
+  const values = command ? usableArguments(node.invocation.arguments, command) : {};
   const chooseCommand = (value) => {
     const next = commands.find(item => item.id === value);
     if (next && next.id !== commandId) {
@@ -71,11 +89,12 @@ function MotionInspector({ node, paths, robotProject, catalog, usage, set }) {
       : h('button', { type: 'button', className: 'qbtn wide', disabled: !robotProject?.link || robotProject.status === 'loading', onClick: () => robotProject.link() },
           robotProject?.status === 'loading' ? 'Loading…' : 'Link robot code…'),
     !command && commandId && Hint('Saved command: ' + (node.title || commandId)),
+    command && commandArgumentsMismatch(node.invocation, command) && h(ArgumentsMismatch, { onRepair: () => set({ invocation: { ...node.invocation, arguments: values } }) }),
     parameters.length > 0 && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
       parameters.map(parameter => h(CommandParameterEditor, { key: commandId + ':' + parameter.name,
         id: 'motion-param-' + id + '-' + safeControlId(parameter.name), label: parameter.label || parameter.name,
-        schema: parameter.schema, parameter, value: node.invocation.arguments[parameter.name],
-        onChange: (value) => set({ invocation: { commandId, arguments: { ...node.invocation.arguments, [parameter.name]: value } } }) }))),
+        schema: parameter.schema, parameter, value: values[parameter.name],
+        onChange: (value) => set({ invocation: { ...node.invocation, arguments: { ...node.invocation.arguments, [parameter.name]: value } } }) }))),
     driving
       ? Section('Drive control',
           Hint('This command controls translation and rotation. On completion, the routine waits for drive control to be released.'),
@@ -127,7 +146,8 @@ function EndsSection({ node, routine, catalog, set }) {
         onChange: (timeoutS) => write({ timeoutS }) }),
       FieldLabel('When the limit is reached'),
       h(Seg, { ariaLabel: 'When the limit is reached', value: ends.onTimeout || '', onChange: (onTimeout) => write({ onTimeout }),
-        options: [{ v: 'continue', label: 'Continue', disabled: consumer, title: consumer ? 'A result needs the command to finish.' : undefined }, { v: 'endRoutine', label: 'End routine' }] })));
+        options: [{ v: 'continue', label: 'Continue', disabled: consumer, title: consumer ? 'A result needs the command to finish.' : undefined }, { v: 'endRoutine', label: 'End routine' }] }),
+      Hint('Robot runtime support is required before export.')));
 }
 
 /** Check a completed command's typed result at the end of each pass. */
@@ -255,7 +275,7 @@ export function StepInspector(props) {
   const usage = React.useMemo(() => commandUsage(props.routines, paths, routine), [props.routines, paths, routine]);
   if (!node) return null;
   // Command and output problems are explained once, beside their recovery control (picker or branch editor).
-  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only'] : node.type === 'repeat' ? ['stop-schema-changed'] : [];
+  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only', 'command-arguments'] : node.type === 'repeat' ? ['stop-schema-changed'] : A.isRoutineMotion(node) ? ['command-arguments'] : [];
   const issues = (props.issues || []).filter((issue) => issue.nodeId === node.id && !OWNED.includes(issue.code));
   const set = (patch) => acq.set(node.id, patch);
   const seg = (run?.segs || []).find((s) => s.nodeId === node.id);
@@ -330,8 +350,13 @@ export function StepInspector(props) {
     body = h(React.Fragment, null,
       FieldLabel('Repeat mode'),
       h(Seg, { ariaLabel: 'Repeat mode', value: dynamic ? 'dynamic' : 'fixed', options: [{ v: 'fixed', label: 'Fixed count' }, { v: 'dynamic', label: 'Until output', title: 'Repeat until a completed command output matches' }],
-        onChange: (mode) => set(mode === 'dynamic' ? { times: undefined, until: node.until?.source === 'output' ? node.until
-          : { source: 'output', nodeId: node.nodes.findLast(child => child.type === 'function' && child.cat === 'command')?.id || '', output: '', operator: 'eq' } } : { times: 2 }) }),
+        onChange: (mode) => {
+          if ((mode === 'dynamic') === dynamic) return;
+          if (mode === 'dynamic' && acq.fixedCounts) acq.fixedCounts[node.id] = node.times;
+          const stop = node.until, unfinished = stop?.source === 'output' && !(stop.nodeId && stop.output && stop.schema && stop.value !== undefined);
+          set(mode === 'dynamic' ? { times: undefined, until: node.until?.source === 'output' ? node.until
+          : { source: 'output', nodeId: node.nodes.findLast(child => child.type === 'function' && child.cat === 'command')?.id || '', output: '', operator: 'eq' } } : { times: acq.fixedCounts?.[node.id] ?? 2, ...(unfinished ? { until: undefined } : {}) });
+        } }),
       !dynamic && h(CommandParameterEditor, { key: node.id + ':times', id: 'routine-repeat-times-' + safeControlId(node.id), label: node.until ? 'Most passes' : 'Passes',
         schema: { kind: 'integer' }, parameter: { min: 1, max: 50 }, value: node.times, onChange: (times) => set({ times }) }),
       h(RepeatStop, { node, catalog, set }),
@@ -402,10 +427,7 @@ export function StepInspector(props) {
       : node.invocation?.loop ? 'A looping command can’t branch on its output, since each run could pick a different route. Turn off Loop to add routes.' : '';
     // A command reporting the same output with the same value type keeps the routes; the note names that output.
     const branchOutput = node.outputBranch && (A.branchOutputs(selected).find((output) => output.name === node.outputBranch.output)?.label || node.outputBranch.output);
-    const argumentsValue = selected ? Object.fromEntries(parameters.map((parameter) => {
-      const value = Object.prototype.hasOwnProperty.call(saved, parameter.name) ? saved[parameter.name] : undefined;
-      return [parameter.name, parameterValueError(value, parameter) ? commandArguments(selected)[parameter.name] : value];
-    })) : saved;
+    const argumentsValue = selected ? usableArguments(saved, selected) : saved;
     body = h(React.Fragment, null,
       catalog
         ? h(ChoiceBrowser, { id: 'routine-command', resetKey: node.id, label: 'Command', value: invocationId,
@@ -426,6 +448,7 @@ export function StepInspector(props) {
       // A catalog LabVIEW couldn't read hasn't lost the command; its reason names the fix.
       catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, emptyCatalogFact(catalog, 'This saved command is missing from the linked catalog.')),
       selected && !selected.labviewConnector && h('div', { className: 'cmd-project-error', role: 'status' }, 'Refresh commands to load this command’s inputs before exporting.'),
+      selected && commandArgumentsMismatch(node.invocation, selected) && h(ArgumentsMismatch, { onRepair: () => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: argumentsValue } }) }),
       selected && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         parameters.length === 0 ? h('div', { className: 'cmd-empty-params' }, 'No parameters')
           : parameters.map((parameter) => h(CommandParameterEditor, {
@@ -435,7 +458,7 @@ export function StepInspector(props) {
               schema: parameter.schema,
               parameter,
               value: argumentsValue[parameter.name],
-              onChange: (value) => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: { ...argumentsValue, [parameter.name]: value } } }),
+              onChange: (value) => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: { ...saved, [parameter.name]: value } } }),
             }))),
       node.invocation?.commandId && h(CommandPowerEditor, { key: node.id, place: 'step', power: props.power,
         invocation: node.invocation, onInvocation: (invocation) => set({ invocation }) }),

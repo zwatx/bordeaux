@@ -25,3 +25,10 @@ describe("renderer style tokens", () => {
     expect(missing).toEqual([]);
   });
 });
+
+it("keeps disabled danger menu items dimmed on hover", () => {
+  const css = fs.readFileSync(path.join(root, "styles", "app.css"), "utf8");
+  // These selectors tie on specificity, so the disabled rules must win by source order.
+  expect(css.indexOf(".ctxmenu-i:disabled{color:var(--txt-3)")).toBeGreaterThan(css.indexOf(".ctxmenu-i.danger{color:var(--bad-txt)"));
+  expect(css.indexOf(".ctxmenu-i:disabled:hover{background:none}")).toBeGreaterThan(css.indexOf(".ctxmenu-i.danger:hover{background:var(--bad-soft)"));
+});

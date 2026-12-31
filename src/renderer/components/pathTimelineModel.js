@@ -98,6 +98,17 @@ export function fAtT(tl, t) {
   return span < 1e-9 ? b.f : a.f + ((t - a.t) / span) * (b.f - a.f);
 }
 
+/**
+ * The path fraction `dt` seconds from fraction f. During a stop's wait time passes but the place doesn't, so a step
+ * forward that would stay at the stop counts from the end of the wait instead.
+ */
+export function stepFraction(tl, f, dt) {
+  const from = tAtF(tl, f), next = fAtT(tl, from + dt);
+  if (dt < 0 || tAtF(tl, next) - from > 0.01) return next;
+  const wait = tl.points.findLast((point) => point.f <= next);
+  return fAtT(tl, (wait || tl.points[0]).t + dt);
+}
+
 /** Speed (or another sampled value, by key) at time t, linear between samples. */
 export function vAtT(tl, t, key = 'v') {
   const p = tl.points;

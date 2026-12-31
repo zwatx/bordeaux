@@ -79,7 +79,7 @@ export function useProjectDeparture(deps) {
     const d = deps.current;
     advance(entry, terminal);
     entry.recovery = terminal.recovery === 'saved' && terminal.recoveryReceipt ? terminal.recoveryReceipt : null;
-    const session = await Promise.resolve(d.api.getProjectSession()).catch(() => null);
+    const session = await d.readSession().catch(() => null);
     if (active.current !== entry) return;
     const restored = d.restored(), untitled = terminal.source === 'unavailable' && d.isUntitled();
     const outcome = {
@@ -168,7 +168,16 @@ export function useProjectDeparture(deps) {
     // Nothing is checkpointed against a save target this window has not taken (a failed startup detach).
     void Promise.resolve(d.checkpointTargetReady(request.context)).then((ready) => {
       if (active.current !== next) return;
-      if (ready) { void drain(next); return; }
+      if (ready) {
+        // An untouched new project leaves nothing to recover or ask about. Main checks too; refused, it drains as usual.
+        const clean = d.nothingToSave() ? reply(d.api, request, 'clean') : Promise.resolve(false);
+        void clean.then((approved) => {
+          if (active.current !== next) return;
+          if (!approved) { void drain(next); return; }
+          next.phase = 'approved'; update({ phase: 'approved' });
+        });
+        return;
+      }
       void reply(d.api, request, 'cancelled');
       release(next);
     });

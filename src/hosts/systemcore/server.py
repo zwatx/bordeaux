@@ -544,10 +544,21 @@ class Handler(SimpleHTTPRequestHandler):
             return {"contents": data.decode("utf-8"), "directory": directory}
         match = re.match(r"^/api/projects/([^/]+)/workspace$", route)
         if method == "GET" and match:
-            data = read_regular(os.path.join(store.project_dir(match.group(1), reading=True), WORKSPACE))
+            folder = store.project_dir(match.group(1), reading=True)
+            data = read_regular(os.path.join(folder, WORKSPACE))
             if data is None:
                 return HTTPStatus.NOT_FOUND, {"error": "No project with this name on the robot"}
-            return {"contents": data.decode("utf-8"), "sha256": sha256(data)}
+            result = {"contents": data.decode("utf-8"), "sha256": sha256(data)}
+            # A browser that lost its save reply also needs to know which BDX files were kept.
+            if parse_qs(urlparse(self.path).query).get("checkBinaries") == ["1"]:
+                kept = []
+                for file, expected in json.loads(data).get("generatedFiles", {}).items():
+                    if MANAGED_FILE.fullmatch(file) and file.lower().endswith(".bdx"):
+                        stored = read_regular(store.contained(os.path.join(folder, file)))
+                        if stored is None or sha256(stored) != expected:
+                            kept.append(file)
+                result["keptBinaries"] = kept
+            return result
         if method == "POST" and route == "/api/commit":
             # Read before locking: a slow or stalled upload must never hold up other browsers' saves and pushes.
             body = self.read_json()
