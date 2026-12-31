@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { ProjectChip } from '../src/renderer/components/ProjectChip';
+import { emptyCatalogFact, withRefreshFailure } from '../src/renderer/lib/commandIndex';
 import { createPersistenceQueue } from '../src/renderer/lib/projectLifecycle';
 import { withRobotLink } from '../src/renderer/lib/projectRobotLink';
 import { createDemoProject } from '../src/core/project/defaults';
@@ -13,7 +14,7 @@ const gate = () => { let resolve; const promise = new Promise(done => { resolve 
 function callbacks() {
   const source = fs.readFileSync('src/renderer/app/App.jsx', 'utf8');
   const ast = ts.createSourceFile('App.jsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-  const sandbox = { useCallback: fn => fn, withRobotLink, persistenceQueue: createPersistenceQueue(),
+  const sandbox = { useCallback: fn => fn, withRobotLink, withRefreshFailure, persistenceQueue: createPersistenceQueue(),
     robotRestoreGeneration: { current: 0 }, sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
     projectRef: { current: createDemoProject() }, robotProjectState: { status: 'missing', suggestion: { id: 'proposal', name: 'Robot.lvproj' } },
     window: { bordeauxAPI: { linkRobotProject: vi.fn(), openRecentRobotProject: vi.fn(), useSuggestedRobotCode: vi.fn(), refreshRobotProject: vi.fn(), buildRobotCatalog: vi.fn() } },
@@ -79,4 +80,34 @@ it('keeps a refreshing link and its catalog, and finishes Build quietly', async 
   s.window.bordeauxAPI.buildRobotCatalog.mockResolvedValue({ catalog: { projectName: 'Robot', commands: [], authoritative: true }, bookmarkId: 'a'.repeat(20) });
   await s.buildRobotCatalog();
   expect(s.robotProjectState).toMatchObject({ status: 'ready', operation: null, notice: '' });
+});
+
+// The pickers read the catalog's reason and the project menu reads the error; a failed rescan must not leave them naming different fixes.
+it('replaces the pickers’ LabVIEW reason with each newer rescan failure until a rescan succeeds', async () => {
+  const s = callbacks(), first = 'Open the selected project in LabVIEW 2026, then refresh commands.';
+  const picker = () => emptyCatalogFact(s.robotProjectState.catalog, 'No commands found');
+  s.robotProjectState = { status: 'ready', operation: null, error: '', notice: '', bookmarkId: 'a'.repeat(20), recentProjects: [],
+    catalog: { projectName: 'Robot', commands: [], warnings: ['Missing.vi was not found', first], labviewDiscovery: { viCount: 502, inspection: { status: 'unavailable', commandCount: 0, unsupported: [], reason: first } } } };
+  const rescan = s.window.bordeauxAPI.inspectLabviewCommands = vi.fn();
+  expect(picker()).toBe(first);
+  for (const reason of ['LabVIEW closed the VI Server connection.', 'LabVIEW did not answer in time.']) {
+    rescan.mockRejectedValueOnce(new Error(reason));
+    await s.refreshRobotProject(true);
+    expect(s.robotProjectState).toMatchObject({ status: 'stale', operation: null, error: reason });
+    expect(picker()).toBe(reason);
+    expect(s.robotProjectState.catalog).toMatchObject({ warnings: ['Missing.vi was not found', reason], labviewDiscovery: { viCount: 502 } });
+  }
+  rescan.mockResolvedValueOnce({ catalog: { projectName: 'Robot', commands: [], warnings: [], labviewDiscovery: { inspection: { status: 'available', commandCount: 0, unsupported: [] } } } });
+  await s.refreshRobotProject(true);
+  expect(s.robotProjectState).toMatchObject({ status: 'ready', error: '' });
+  expect(picker()).toBe('No commands found');
+});
+
+it('keeps commands LabVIEW already read when a rescan fails', async () => {
+  const s = callbacks(), catalog = { projectName: 'Robot', commands: [{ id: 'score' }], warnings: [], labviewDiscovery: { inspection: { status: 'available', commandCount: 1, unsupported: [] } } };
+  s.robotProjectState = { status: 'ready', operation: null, catalog, error: '', notice: '' };
+  s.window.bordeauxAPI.inspectLabviewCommands = vi.fn().mockRejectedValue(new Error('LabVIEW is closed.'));
+  await s.refreshRobotProject(true);
+  expect(s.robotProjectState).toMatchObject({ status: 'stale', error: 'LabVIEW is closed.' });
+  expect(s.robotProjectState.catalog).toBe(catalog);
 });

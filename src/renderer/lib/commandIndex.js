@@ -230,6 +230,14 @@ export function emptyCatalogFact(catalog, fallback) {
   return inspection?.status === 'unavailable' && inspection.reason ? inspection.reason : fallback;
 }
 
+/** The kept catalog after a failed refresh: the new failure replaces the reason LabVIEW couldn't be read before. */
+export function withRefreshFailure(catalog, reason) {
+  const discovery = catalog?.labviewDiscovery, inspection = discovery?.inspection;
+  if (inspection?.status !== 'unavailable') return catalog;
+  return { ...catalog, warnings: (catalog.warnings || []).map((warning) => warning === inspection.reason ? reason : warning),
+    labviewDiscovery: { ...discovery, inspection: { ...inspection, reason } } };
+}
+
 const choiceItems = new WeakMap();
 /** One current-choice item per command: its name, and its subsystem with the meta line. */
 export function commandChoiceItems(commands) {
