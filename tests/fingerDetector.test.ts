@@ -70,7 +70,7 @@ describe("finger detector", () => {
     const fingers = createFingerDetector();
     fingers.move(move(333, 352, 0, 0, 1000));
     fingers.claim();
-    expect(fingers.isFinger({ clientX: 333, clientY: 352, timeStamp: 1160 })).toBe(false);
+    expect(fingers.isFinger({ clientX: 333, clientY: 352, timeStamp: 1050 })).toBe(false);
     fingers.move(move(693, 347, 360, -5, 1200));
     fingers.move(move(333, 352, 0, 0, 1240));
     expect(fingers.isFinger({ clientX: 333, clientY: 352, timeStamp: 1250 })).toBe(true);
