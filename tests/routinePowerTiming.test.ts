@@ -57,7 +57,7 @@ function pathWith(invocations: CommandInvocation[] = []): PathDoc {
 }
 function preview(nodes: RoutineNode[], path = pathWith()) {
   const r = robot(), trajectory = getPlanner('profiledSpline').generate({ robot: r, path });
-  const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { [path.id]: { finalTrajectory: trajectory } });
+  const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { ["path:" + path.id]: { finalTrajectory: trajectory } });
   return { r, run, trajectory, routine: { id: 'auto', name: 'Auto', nodes } };
 }
 type Step = { nodeId: string; t0: number; t1: number; timing: string };

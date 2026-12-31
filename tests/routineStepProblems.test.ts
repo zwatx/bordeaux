@@ -100,7 +100,7 @@ describe("the robot before the first path", () => {
   path.waypoints = buildWaypoints([{ x: 1, y: 2, theta: 90 }, { x: 6, y: 2, theta: 90 }]);
   path.ranges = []; path.targets = []; path.markers = [];
   const trajectory = getPlanner("profiledSpline").generate({ robot, path });
-  const run = (nodes: unknown[]) => AUTO.buildRun({ id: "auto", name: "Auto", nodes }, [path], robot, {}, "profiledSpline", undefined, { [path.id]: { finalTrajectory: trajectory } });
+  const run = (nodes: unknown[]) => AUTO.buildRun({ id: "auto", name: "Auto", nodes }, [path], robot, {}, "profiledSpline", undefined, { ["path:" + path.id]: { finalTrajectory: trajectory } });
   const drive = { id: "drive", type: "path", ref: path.id };
   it("waits at the start of that path", () => {
     const preview = run([wait("first"), wait("second"), drive]);

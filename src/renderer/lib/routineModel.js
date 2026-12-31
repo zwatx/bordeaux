@@ -299,7 +299,8 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   function countSteps(routine) { let n = 0; walk(routine.nodes, () => n++); return n; }
 
   // A saved Generate reference keeps the ID of the path it was copied from, so its plan is stored under its step.
-  const planKey = (node, path) => node.type === 'path' ? path.id : 'generate:' + node.id;
+  // Both kinds are prefixed because imported path IDs can hold any text.
+  const planKey = (node, path) => node.type === 'path' ? 'path:' + path.id : 'generate:' + node.id;
   // Every path document the routine can follow in any branch, once each, with the key of its plan.
   function planningPaths(routine, paths) {
     const referenced = new Map();

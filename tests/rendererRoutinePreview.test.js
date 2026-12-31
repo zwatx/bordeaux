@@ -96,7 +96,7 @@ describe("routine planning", () => {
 
     render(true, routine, project.paths, project.robot, project.field, "profiledSpline");
     await settle();
-    expect(render(true, routine, project.paths, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "ready", values: { [path.id]: { pathId: path.id } } });
+    expect(render(true, routine, project.paths, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "ready", values: { ["path:" + path.id]: { pathId: path.id } } });
     expect(planning.request).toHaveBeenCalledOnce();
 
     const edited = AUTO.update(routine, "wait", { arguments: { durationS: 2.5 } });
@@ -122,13 +122,13 @@ describe("routine planning", () => {
     expect(planning.request).toHaveBeenCalledTimes(2);
 
     render(false, routine, paths, project.robot, project.field, "profiledSpline");
-    expect(render(true, routine, paths, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "ready", values: { [first.id]: { pathId: first.id }, second: { pathId: "second" } } });
+    expect(render(true, routine, paths, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "ready", values: { ["path:" + first.id]: { pathId: first.id }, "path:second": { pathId: "second" } } });
     await settle();
     expect(planning.request).toHaveBeenCalledTimes(2);
 
     const edited = [first, { ...second, waypoints: second.waypoints.map((waypoint) => ({ ...waypoint })) }];
     render(true, routine, edited, project.robot, project.field, "profiledSpline");
-    expect(render(true, routine, edited, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "pending", values: { [first.id]: { pathId: first.id } } });
+    expect(render(true, routine, edited, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "pending", values: { ["path:" + first.id]: { pathId: first.id } } });
     await settle();
     expect(render(true, routine, edited, project.robot, project.field, "profiledSpline")).toMatchObject({ status: "ready" });
     expect(planning.request).toHaveBeenCalledTimes(3);
