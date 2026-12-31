@@ -74,7 +74,7 @@ import { ProjectRecoveryStore } from "./projectRecoveryStore";
 import { ProjectRecoveryCatalog } from "./projectRecoveryCatalog";
 import { ProjectStartup } from "./projectStartup";
 import type { ProjectDepartureCoordinator } from "./projectDeparture";
-import { ProjectNativeDeparture } from "./projectNativeDeparture";
+import { ProjectNativeDeparture, hasNothingToSave } from "./projectNativeDeparture";
 import type { ProjectDepartureFallback, ProjectDurabilityContext } from "../core/project/projectDurability";
 import type { ProjectCheckpointRequest, ProjectCheckpointSaveResult, ProjectSaveCheckpointRequest, ProjectReloadRequest, ProjectRecoveredFrom, ProjectResumeDescriptor, ProjectStartupRequest, ProjectStartupDetachResult, ProjectTransitionToken } from "../core/project/projectPersistence";
 
@@ -321,10 +321,7 @@ const nativeDeparture = new ProjectNativeDeparture({
     try { assertTrustedSender(sender as Electron.IpcMainInvokeEvent); return sameProjectContext(context, projectContext()); } catch { return false; }
   },
   getTransitionId: getMainProjectTransitionId,
-  hasNothingToSave: () => {
-    const session = projectPersistence.getSession();
-    return !dirty && !session.location.folderPath && !session.recoveredFrom && !session.latestSource && !session.latestRecovery;
-  },
+  hasNothingToSave: () => hasNothingToSave(dirty, projectPersistence.getSession()),
   onRequest: request => { if (projectPersistence.isLifecycleReady()) sendProjectEvent("project:departure", request); },
   onCheckpoint: publishProjectDepartureCheckpoint,
   onCancelled: requestId => { cancelProjectDepartureCheckpoint(requestId); sendProjectEvent("project:departureCancelled", requestId); },
@@ -1028,7 +1025,7 @@ async function activateProjectSelection(selection: ProjectSelection, options: { 
 async function openProjectFile(filePath: string, assertCurrent = captureProjectActivation()) {
   assertCurrent();
   const physicalSource = await assertProjectSourceReadable(filePath, assertCurrent);
-  const selection = await loadProjectSelection(physicalSource, { assertCurrent });
+  const selection = await loadProjectSelection(physicalSource, { assertCurrent, requireSource: "if-authored" });
   return activateProjectSelection(selection, { assertCurrent });
 }
 
@@ -1224,7 +1221,7 @@ async function activateProjectFolder(folder: string, assertCurrent: () => void) 
   assertCurrent();
   await projectSources.assertReadable(folder, assertCurrent);
   const identity = await projectFolderIdentity(folder, { assertCurrent });
-  const selection = await loadProjectFolderSelection(identity.folderPath, { assertCurrent });
+  const selection = await loadProjectFolderSelection(identity.folderPath, { assertCurrent, requireSource: "if-authored" });
   return activateProjectSelection(selection, { assertCurrent });
 }
 

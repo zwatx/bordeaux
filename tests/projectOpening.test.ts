@@ -1,10 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDemoProject } from "../src/core/project/defaults";
 import { autosaveProjectFolder, readProject, projectWorkspacePath } from "../src/electron/projectFiles";
-import { loadProjectSelection } from "../src/electron/projectOpening";
+import { projectFolderIdentity } from "../src/electron/projectFolderIdentity";
+import { loadProjectFolderSelection, loadProjectSelection } from "../src/electron/projectOpening";
 
 const directories: string[] = [];
 async function folder() { const result = await fs.mkdtemp(path.join(os.tmpdir(), "bordeaux-opening-")); directories.push(result); return result; }
@@ -45,4 +48,25 @@ describe("project selection before activation", () => {
     expect(result.folderPath).toBe(directory);
     expect(extension === "path" ? result.project.editor?.activePathId : result.project.activeRoutineId).toBe(extension === "path" ? project.paths[0].id : project.routines[0].id);
   });
+});
+
+it.each(["activateProjectFolder", "openProjectFile", "restoreLast"].flatMap(door =>
+  ["authored", "blocked directory", "empty"].map(kind => [door, kind])))("%s handles missing workspace (%s)", async (door, kind) => {
+  const directory = await folder();
+  if (kind === "authored") {
+    await autosaveProjectFolder(directory, createDemoProject(), null);
+    await fs.unlink(projectWorkspacePath(directory));
+  } else if (kind === "blocked directory") await fs.writeFile(path.join(directory, "Routines"), "not a directory");
+  const source = ts.createSourceFile("main.ts", await fs.readFile("src/electron/main.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  const bodies = source.statements.filter(node => ts.isFunctionDeclaration(node) && ["activateProjectFolder", "openProjectFile"].includes(node.name?.text ?? "")
+    || ts.isExpressionStatement(node) && node.getText(source).startsWith('handle("project:restoreLast",'));
+  const sandbox: Record<string, unknown> = { projectSources: { assertReadable() {} }, projectFolderIdentity, loadProjectFolderSelection, loadProjectSelection,
+    captureProjectActivation: () => () => {}, assertProjectSourceReadable: (file: string) => file,
+    activateProjectSelection: (selection: unknown) => selection, recentFiles: [directory], console: { warn() {} },
+    handle: (_name: string, handler: unknown) => { sandbox.restoreLast = handler; } };
+  const activate = vm.runInNewContext(ts.transpileModule(bodies.map(node => node.getText(source)).join("\n"), {}).outputText + "\n" + door, sandbox);
+  const reading = activate(directory, () => {});
+  if (kind === "empty") await expect(reading).resolves.toMatchObject({ projectPath: null });
+  else if (door === "restoreLast") await expect(reading).resolves.toBeNull();
+  else await expect(reading).rejects.toThrow(kind === "authored" ? "project source is no longer available" : "Routines must be a regular directory");
 });

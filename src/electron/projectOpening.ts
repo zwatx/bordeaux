@@ -27,7 +27,8 @@ async function lstatIfPresent(filePath: string) {
 async function holdsProjectDocuments(folder: string): Promise<boolean> {
   for (const [directory, extension] of [["Paths", ".path"], ["Routines", ".routine"], ["Robots", ".robot"]]) {
     const names = await fs.readdir(path.join(folder, directory)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      if (error.code === "ENOTDIR") throw new Error(`${directory} must be a regular directory`);
+      if (error.code !== "ENOENT") throw error;
       return [] as string[];
     });
     if (names.some(name => name.toLowerCase().endsWith(extension))) return true;

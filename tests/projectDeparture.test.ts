@@ -1,3 +1,7 @@
+import fs from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import * as nativeDeparture from "../src/electron/projectNativeDeparture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectDepartureCoordinator } from "../src/electron/projectDeparture";
 import type { ProjectCheckpointUpdate, ProjectDepartureRequest, ProjectDepartureResponse, ProjectDurabilityContext, ProjectDurabilityReceipt } from "../src/core/project/projectDurability";
@@ -405,4 +409,38 @@ describe("an untouched new project", () => {
     const f = fixture(), r = f.request(); f.setNothingToSave(true); f.begin(r);
     expect(f.respond(r, { outcome: "clean" })).toBe(false); expect(f.callbacks.onContinue).not.toHaveBeenCalled();
   });
+});
+
+it("dismisses the native fallback when a live renderer can offer its own choice without a checkpoint", () => {
+  const f = fixture(), r = f.request();
+  expect(f.respond(r, { outcome: "draining" })).toBe(true);
+  vi.advanceTimersByTime(10_000);
+  expect(f.coordinator.snapshot().phase).toBe("native-fallback");
+  expect(f.respond(r, { outcome: "choosing" })).toBe(true);
+  expect(f.coordinator.snapshot().phase).toBe("choosing");
+  expect(f.callbacks.onDismissFallback).toHaveBeenCalledTimes(1);
+});
+
+it("only permits a clean departure for a pristine untitled session in main", async () => {
+  const source = ts.createSourceFile("main.ts", await fs.readFile("src/electron/main.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  let predicate: ts.Expression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === "hasNothingToSave") predicate = node.initializer;
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  const location = { folderPath: null, projectPath: null };
+  const projectPersistence = { getSession: vi.fn<() => object>() };
+  const sandbox = { ...nativeDeparture, projectPersistence, dirty: false };
+  const hasNothingToSave = vm.runInNewContext(ts.transpileModule("(" + predicate!.getText(source) + ")", {}).outputText, sandbox);
+  projectPersistence.getSession.mockReturnValue({ location });
+  expect(hasNothingToSave()).toBe(true);
+  sandbox.dirty = true;
+  expect(hasNothingToSave()).toBe(false);
+  sandbox.dirty = false;
+  for (const session of [{ location: { folderPath: "/team", projectPath: "/team/.bordeaux-workspace.json" } },
+    { location, recoveredFrom: {} }, { location, latestSource: {} }, { location, latestRecovery: {} }]) {
+    projectPersistence.getSession.mockReturnValue(session);
+    expect(hasNothingToSave()).toBe(false);
+  }
 });
