@@ -838,7 +838,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const [routineOutcomes, setRoutineOutcomes] = useState({});
     const [routinePasses, setRoutinePasses] = useState({});
     // A repeat's count while it runs until an output, by step, so switching back restores it.
-    const fixedCounts = useRef({});
+    const fixedCounts = useRef(Object.create(null)); // By routine, then step; imported IDs can hold any text.
     const [routineSel, setRoutineSel] = useState(null);
     // The routine's source library renders into this left-rail host while a step is added or a path changed; the flow
     // owns it, and the inspector's Change path reaches it through `routineSource`.
@@ -2185,7 +2185,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     };
     const acq = useMemo(() => ({
       outcomes: routineOutcomes,
-      passes: routinePasses, fixedCounts: routine ? (fixedCounts.current[routine.id] ??= {}) : {},
+      passes: routinePasses, fixedCounts: routine ? (fixedCounts.current[routine.id] ??= Object.create(null)) : {},
       // Generated-fallback descendants are read-only: no edit reaches them from any surface.
       set: (id, patch) => { if (!AUTO.locate(routine, id)?.readOnly) setRoutine((r) => AUTO.update(r, id, patch)); },
       branch: branchIntent({ routine, catalog: robotProjectState.catalog, epoch: deletionEpoch, generation: branchGeneration.current }),
@@ -2363,7 +2363,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A restored recovery loads detached: no target, dirty, with its origin kept only as display metadata.
     const loadProject = useCallback((incoming, location, { recoveredFrom: origin = null, session } = {}) => {
       bdxSaveFailure.current = null;
-      fixedCounts.current = {};
+      fixedCounts.current = Object.create(null);
       retireDeletion(true);
       documentEpoch.current += 1;
       exportJobs.current.clear(); exportShown.current = 0;
