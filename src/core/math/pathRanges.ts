@@ -23,6 +23,13 @@ export function waypointFracs(doc: Pick<PathDoc, "waypoints">, smp: Pick<Sampled
   return doc.waypoints.map((_, k) => { const i = Math.min(pts.length - 1, Math.round(k * perSeg)); return pts[i].s / total; });
 }
 
+/** Where a position tied to a waypoint, or to part of the segment after it, falls on this sampling of the path. */
+export function waypointAnchorFraction(fractions: readonly number[], waypoint: number | undefined, local: number | undefined, fallback = 0) {
+  if (local == null) return fractions[Math.max(0, Math.min(fractions.length - 1, waypoint != null ? waypoint : fallback))];
+  const segment = Math.max(0, Math.min(fractions.length - 2, Math.round(waypoint != null ? waypoint : 0)));
+  return fractions[segment] + (fractions[segment + 1] - fractions[segment]) * Math.max(0, Math.min(1, local));
+}
+
 export function effectiveRanges(doc: Pick<PathDoc, "waypoints" | "ranges">, smp: Pick<SampledPath, "pts" | "length" | "wpIdx">): ConstraintRange[] {
   const ranges = doc.ranges || []; const total = smp.length || 1;
   const wf = ranges.some((r) => r.anchor === 'wp') ? waypointFracs(doc, smp) : null;
@@ -30,20 +37,19 @@ export function effectiveRanges(doc: Pick<PathDoc, "waypoints" | "ranges">, smp:
     let f0 = r.f0, f1 = r.f1;
     if (r.anchor === 'dist') { f0 = (r.d0 != null ? r.d0 : (r.f0 || 0) * total) / total; f1 = (r.d1 != null ? r.d1 : (r.f1 || 0) * total) / total; }
     else if (r.anchor === 'wp' && wf) {
-      const localFraction = (waypoint: number | undefined, local: number | undefined, fallback: number) => {
-        if (local == null) return wf[Math.max(0, Math.min(wf.length - 1, waypoint != null ? waypoint : fallback))];
-        const segment = Math.max(0, Math.min(wf.length - 2, Math.round(waypoint != null ? waypoint : 0)));
-        const t = Math.max(0, Math.min(1, local));
-        return wf[segment] + (wf[segment + 1] - wf[segment]) * t;
-      };
-      f0 = localFraction(r.w0, r.t0, 0); f1 = localFraction(r.w1, r.t1, wf.length - 1);
+      f0 = waypointAnchorFraction(wf, r.w0, r.t0); f1 = waypointAnchorFraction(wf, r.w1, r.t1, wf.length - 1);
     }
     f0 = Math.max(0, Math.min(1, f0 || 0)); f1 = Math.max(0, Math.min(1, f1 || 0));
     return { f0, f1, maxVel: r.maxVel, maxAccel: r.maxAccel, maxDecel: r.maxDecel, maxAngVel: r.maxAngVel, maxAngAccel: r.maxAngAccel, anchor: r.anchor || 'param', name: r.name };
   });
 }
 
-export function featureFraction(feature: { anchor?: string; d?: number; f?: number } | null | undefined, smp: { length: number }) {
+export function featureFraction(
+  feature: { anchor?: string; d?: number; f?: number; w?: number; t?: number } | null | undefined,
+  smp: { length: number },
+  waypointFractions: readonly number[] = [],
+) {
+  if (feature?.anchor === 'wp' && waypointFractions.length) return waypointAnchorFraction(waypointFractions, feature.w, feature.t);
   const total = smp.length || 1;
   const raw = feature && feature.anchor === 'dist'
     ? (feature.d != null ? feature.d : (feature.f || 0) * total) / total
@@ -69,7 +75,7 @@ export function directedHeadingSampleFractions(doc: Pick<PathDoc, "waypoints" | 
   });
   authoredTargets.forEach(t => {
     if (!t || !Number.isFinite(t.deg)) return;
-    const f = featureFraction(t, smp);
+    const f = featureFraction(t, smp, fractions);
     if (Number.isFinite(f)) targets.push({ f, rotationDirection: t.rotationDirection });
   });
   const result = new Set<number>();
@@ -124,11 +130,17 @@ export function directedHeadingSampleFractions(doc: Pick<PathDoc, "waypoints" | 
   return [...result];
 }
 
+/** A knot this close to a grid sample takes its place, so no interval is too short to time accurately. */
+export const KNOT_MERGE_DISTANCE_M = 1e-4;
+
 export function insertHeadingTargetSamples(smp: SampledPath, fractions: readonly number[], waypointIndices: number[]) {
   if (!smp.pts.length || !fractions.length || smp.length <= 1e-9) return waypointIndices;
   const source = smp.pts;
   const output: typeof source = [];
   const sourceIndices: number[] = [];
+  const waypointSamples = new Set(waypointIndices);
+  const replaceable = (index: number, distance: number) => index > 0 && index < source.length - 1
+    && !waypointSamples.has(index) && Math.abs(source[index].s - distance) <= KNOT_MERGE_DISTANCE_M;
   let cursor = 0;
   const targets = fractions.filter(Number.isFinite).map((fraction) => Math.max(0, Math.min(1, fraction)))
     .sort((a, b) => a - b);
@@ -144,6 +156,8 @@ export function insertHeadingTargetSamples(smp: SampledPath, fractions: readonly
     const before = output.at(-1)!, after = source[cursor];
     const ratio = (distance - before.s) / Math.max(1e-9, after.s - before.s);
     const crossesSegment = before.seg !== after.seg;
+    if (output.at(-1) === source[cursor - 1] && replaceable(cursor - 1, distance)) output.pop();
+    while (replaceable(cursor, distance)) cursor += 1;
     output.push({
       ...before,
       x: lerp(before.x, after.x, ratio),

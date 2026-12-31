@@ -15,6 +15,7 @@ import { buildCanonicalPathState, isStationaryHeadingTransition } from "./pathSt
 import { orderedWaypointSampleIndices } from "./waypointSamples";
 import { resolveCgHeightM } from "../loadTransfer";
 import { rememberByInput } from "./rememberByInput";
+import { wrapRadians } from "../math/angles";
 
 const R = (value: number, places = 4) => Number(value.toFixed(places));
 const MAX_REFINEMENT_PASSES = 2;
@@ -26,11 +27,16 @@ export function remapWaypointIndices(base: PlannerResult, samples: readonly Traj
   const boundaries = new Set(base.waypointSampleIndices);
   let cursor = 0;
   base.samples.forEach((source, index) => {
-    while (cursor < samples.length && (samples[cursor].s !== source.s
-      || samples[cursor].x !== source.x || samples[cursor].y !== source.y)) cursor += 1;
-    if (cursor === samples.length) throw new Error("Optimization lost a source geometry sample");
-    if (boundaries.has(index)) remapped.set(index, cursor);
-    cursor += 1;
+    let match = cursor;
+    while (match < samples.length && (samples[match].s !== source.s
+      || samples[match].x !== source.x || samples[match].y !== source.y)) match += 1;
+    if (match === samples.length) {
+      // A constraint knot may take the place of the grid sample beside it, but never of a waypoint.
+      if (boundaries.has(index)) throw new Error("Optimization lost a waypoint sample");
+      return;
+    }
+    if (boundaries.has(index)) remapped.set(index, match);
+    cursor = match + 1;
   });
   return base.waypointSampleIndices.map((index) => remapped.get(index)!);
 }
@@ -46,23 +52,18 @@ export function remapTiming(samples: TrajectorySample[], velocities: number[], f
     times[i] = times[i - 1] + ds / avgV;
   }
 
-  const intervalAngularVelocities = samples.slice(1).map((sample, index) => {
-    const headingDelta = Math.atan2(
-      Math.sin(sample.headingRad - samples[index].headingRad),
-      Math.cos(sample.headingRad - samples[index].headingRad),
-    );
-    return headingDelta / Math.max(1e-6, times[index + 1] - times[index]);
-  });
-  const angularVelocities = samples.map((_sample, index) => {
-    if (Math.abs(velocities[index]) <= 1e-6) return 0;
-    if (index === 0) return intervalAngularVelocities[0];
-    if (index === samples.length - 1) return intervalAngularVelocities.at(-1)!;
-    if (Math.abs(velocities[index - 1]) <= 1e-6) return intervalAngularVelocities[index];
-    if (Math.abs(velocities[index + 1]) <= 1e-6) return intervalAngularVelocities[index - 1];
-    const beforeDt = Math.max(1e-6, times[index] - times[index - 1]);
-    const afterDt = Math.max(1e-6, times[index + 1] - times[index]);
-    return (intervalAngularVelocities[index - 1] * afterDt
-      + intervalAngularVelocities[index] * beforeDt) / (beforeDt + afterDt);
+  // The robot's heading is planned along the path, so its angular velocity is the heading change per metre times the speed.
+  const headingSlopes = samples.slice(1).map((sample, index) => wrapRadians(sample.headingRad - samples[index].headingRad)
+    / Math.max(1e-6, sample.s - samples[index].s));
+  const stopped = (index: number) => Math.abs(velocities[index]) <= 1e-6;
+  const angularVelocities = samples.map((sample, index) => {
+    if (stopped(index)) return 0;
+    // An interval that touches a stop can hold a heading jump, so a sample beside one uses only the slope on its other side.
+    if (index === 0 || (index < samples.length - 1 && stopped(index - 1))) return headingSlopes[index] * velocities[index];
+    if (index === samples.length - 1 || stopped(index + 1)) return headingSlopes[index - 1] * velocities[index];
+    const before = Math.max(1e-6, sample.s - samples[index - 1].s);
+    const after = Math.max(1e-6, samples[index + 1].s - sample.s);
+    return (headingSlopes[index - 1] * after + headingSlopes[index] * before) / (before + after) * velocities[index];
   });
 
   return samples.map((sample, i) => {
@@ -171,13 +172,7 @@ function remapProfileForValidation(
   });
   const anchors = [...correspondence].sort(([left], [right]) => left - right);
   let anchorIndex = 0;
-  const stationaryTurnAt = (index: number) => (
-    isStationaryHeadingTransition(
-      input.path,
-      timedState.points[index],
-      timedState.points[index + 1]?.headingRad,
-    )
-  );
+  const stationaryTurnAt = (index: number) => isStationaryHeadingTransition(input.path, timedState.points, index);
   let sourceIndex = 0;
   const profile = geometrySamples.map((sample, index) => {
     while (anchorIndex < anchors.length - 2 && anchors[anchorIndex + 1][0] < index) anchorIndex += 1;
@@ -221,7 +216,11 @@ function remapProfileForValidation(
         );
     const distance = after.s - before.s;
     const startSlope = timedState.points[sourceIndex].headingDerivativeRadPerM;
-    const endSlope = timedState.points[Math.min(timedState.points.length - 1, sourceIndex + 1)].headingDerivativeRadPerM;
+    // The slope stored at a stop belongs to the path leaving it. Arrive with the incoming interval's own slope.
+    const arrivesAtStop = sourceIndex + 1 < timedSamples.length - 1 && Math.abs(after.velocityMps) <= 1e-9;
+    const endSlope = arrivesAtStop
+      ? headingDelta / Math.max(1e-6, distance)
+      : timedState.points[Math.min(timedState.points.length - 1, sourceIndex + 1)].headingDerivativeRadPerM;
     const t2 = ratio * ratio, t3 = t2 * ratio;
     // Preserve heading rate through sample boundaries. Linear densification
     // creates artificial rate jumps which validation mistakes for acceleration.

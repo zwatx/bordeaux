@@ -239,8 +239,12 @@ export interface RotationTarget {
   f: number;
   deg: number;
   rotationDirection?: RotationDirection;
-  anchor?: "param" | "dist";
+  /** "wp" exists only inside the planner; saved paths use the other two. */
+  anchor?: "param" | "dist" | "wp";
   d?: number;
+  /** With "wp", the waypoint, and how far through the segment after it. */
+  w?: number;
+  t?: number;
 }
 
 export interface Marker {

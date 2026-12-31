@@ -25,22 +25,25 @@ function trajectoryFingerprint(value: unknown): string {
 // Captured before extracting the anchor predicate. Four provisional PM timing
 // fingerprints were updated after removing the local angular-braking oscillation;
 // a pristine-PM comparison confirmed their Normal samples and geometry unchanged.
+// All were updated again when angular velocity began to follow the heading change per
+// metre; every other field was confirmed unchanged. The two moving changes to Tangent
+// (manual-tangent, targets-tangent) then changed when that turn got a distance.
 const normalHashes: Record<string, string> = {
-  "corpus-blue-table-trench": "b46a240c7b2671690b7e7f257f4ef0b259b0edadc73844918507d74b7b2f797b",
-  "corpus-blue-away-bump": "7d09787fb7d4a11a2f863e94ebb6128c1eeec3d44b15fbd50c9e3bcf73bbf7ac",
-  "corpus-neutral-slalom": "7f98bd0c4b357dd263462702ab55584208685426b06735b91bdd7ba18ed6b18e",
-  "corpus-red-away-trench": "f02a8cecc6b80289897a5f33ca3b43a0e3f798863d25f8901009801b0ad1a030",
-  "corpus-blue-table-bump": "8ec70c229d93ee9374e04cbafa35a9309f6fae30680a5a3e78ad8419ca795b19"
+  "corpus-blue-table-trench": "7987bd98ac652cfee384007004b3cc585e76969da270cb467ccf2f4961337a4e",
+  "corpus-blue-away-bump": "1b6fbe6d6513834d9da712a7c0a9faca5c6a1a9fd617386ab3c64ddd179c1de4",
+  "corpus-neutral-slalom": "55c85d1ee6659317df3d71dafa255a46cbc8ceb595c6468c0b7302b8ec25e2de",
+  "corpus-red-away-trench": "f1b34e270f1f5edeab0ee485a8aaaa829a19abcb228f0a484e542f2766711f3e",
+  "corpus-blue-table-bump": "637ef45b9ddcbdc2f5949150fa2521f6d9cb044568179071d4e2f0634ec97466"
 };
 const anchorHashes: Record<string, string> = {
-  "manual-false": "286213b2cf0d329919f078cf8f1ccf06a01c709a5da6ae1837e299c8532c16a3",
-  "manual-true": "3bed155bfef216fe2eaae59289ec0c6f73fb079c2b4c7f0fefb67f67dabdfbdc",
+  "manual-false": "39302fbf339926b57ce370c36c9675e3bf6217827aa2becd3c22b76f507cea31",
+  "manual-true": "48cd08060529e992a00a1e5341cddc12f987b01d83c9a6e3215948db95e3d41b",
   "tangent-turn-manual": "e65f58b6a8ef97b36579976074fd7e8d59e927137566620e9abccecd3311fac8",
-  "manual-tangent": "1ddff7b746b2494cae69df67e2af34ac24ddd37eaef42a20365f42ed7e7e5f52",
-  "targets-false": "af0b736b24413f0c791801eaf2672477dadd430320010a50c03e26e2f7b04350",
-  "targets-true": "e79d6280447bd62f04ebb42154ce24953ce289805e1d8ca3e289fa5f0c9a96ee",
+  "manual-tangent": "6bbff4f7771b293346ce9e0dd66ad666b0c21577f89a309f5c0be8be94290a80",
+  "targets-false": "4423db41e56aa061a9b85e752f540ea7020a2fd33cab122bb49cb1854868dad4",
+  "targets-true": "f70a91a6d062f5fbafa915f0644efde7c8cdc05e55c6fc68882916f63cc99d5a",
   "tangent-turn-targets": "e65f58b6a8ef97b36579976074fd7e8d59e927137566620e9abccecd3311fac8",
-  "targets-tangent": "882fada7bb3d554f10d572f852de7dc913fa1cecaf233920c30d06c3e22aa861"
+  "targets-tangent": "4146a801ef5b524547ac953236ca867a84accf9836cae33d3495d16dd7fd7bd6"
 };
 const tangentPaths = corpus.paths.filter((p) => p.headingMode === "tangent");
 const robot = createDemoProject().robot;

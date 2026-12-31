@@ -2,10 +2,9 @@ import { minimumRobotFieldClearance, observeRobotFieldPortalSequence } from "../
 import { robotFootprintAt, robotFootprintRadius } from "../agent/robotFootprint";
 import { PM } from "../math/pm";
 import { clone } from "../project/defaults";
-import { physicalPlannerInput } from "../robotLimits";
 import type { ControlPoint, PathDoc, PlannerInput, PlannerOptimizationDiagnostics, PlannerResult, TrajectorySample } from "../types";
 import { optimizeFixedGeometryFinal } from "./fixedGeometryFinal";
-import { fixedPathSamples, getPlanner } from "./index";
+import { canonicalPlanningInput, fixedPathSamples, getPlanner } from "./index";
 import { DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
 import { validateOptimizedTrajectory } from "./trajectoryValidation";
 
@@ -399,7 +398,7 @@ export function optimizeCorridorFinal(input: PlannerInput, requested: CorridorFi
           ?? "Candidate generation failed").slice(0, 240));
       }
       const validation = validateOptimizedTrajectory(
-        physicalPlannerInput({ ...input, path }),
+        canonicalPlanningInput({ ...input, path }).physicalInput,
         fixedPathSamples(result),
         { angularKinematics: "sample" },
       );

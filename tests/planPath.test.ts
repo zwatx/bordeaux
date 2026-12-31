@@ -139,7 +139,21 @@ describe("planPath", () => {
     expect(result.issues[0].limit).toBeLessThan(result.issues[0].measured!);
   });
 
-  it.each([0.01, 0.00001])("retains tiny angular limits and both units in real planner issues (%s)", (limit) => {
+  it("plans slowly through a Zone whose tiny angular limits can still be met", () => {
+    const limit = 0.01;
+    const source = project((path) => {
+      Object.assign(path, structuredClone(corpus.paths.find((entry) => entry.id === "corpus-neutral-slalom")!));
+      path.targets = [{ f: 0.5, deg: 135 }];
+      path.ranges = [{ anchor: "param", f0: 0.3, f1: 0.65, maxAngVel: limit, maxAngAccel: limit }];
+    });
+    const result = planPath(inputOf(source));
+    expect(result.status).toBe("ok");
+    const inZone = result.trajectory!.samples.filter((sample) => sample.f >= 0.3 && sample.f <= 0.65);
+    expect(inZone.length).toBeGreaterThan(10);
+    for (const sample of inZone) expect(Math.abs(sample.angularVelocityRadps) * 180 / Math.PI).toBeLessThan(limit * 1.02);
+  });
+
+  it.each([0.0001, 0.00001])("retains tiny angular limits and both units in real planner issues (%s)", (limit) => {
     // The native Details fixture: authored corpus slalom with a tiny angular zone.
     const source = project((path) => {
       Object.assign(path, structuredClone(corpus.paths.find((entry) => entry.id === "corpus-neutral-slalom")!));

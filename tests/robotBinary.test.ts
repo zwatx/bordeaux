@@ -411,13 +411,16 @@ it("keeps historical 1.1 bytes and robot-local force components across the frame
     expect(original.strings[5]).toBe("wpilib-blue-origin/2026-welded/1");
     expect(centered.strings[5]).toBe("wpilib-center-origin/2026-andymark/1");
     expect(centered.samples).toHaveLength(original.samples.length);
-    // These files predate distance-consistent subdivision (#187): forces at inserted samples moved slightly, planned samples did not.
+    // These files predate distance-consistent subdivision (#187) and angular velocities taken from the heading change per
+    // metre. On the curve, angular velocity and the forces that follow from it moved slightly; signs and module order did not.
     const plannedSamples = trajectory.buildRobotTrajectory(fixture.project, fixture.bindings.catalog).document.paths[0].samples;
     const planned = new Set(densifyRobotSamples(plannedSamples, plannedSamples.map(() => 0)).sourceIndices);
     original.samples.forEach((sample, index) => {
-      for (const column of planned.has(index) ? [0, 9, 11, 12, 13, 14] : [0, 9]) {
-        expect(centered.samples[index][column]).toBeCloseTo(sample[column], 7);
-      }
+      expect(centered.samples[index][0]).toBeCloseTo(sample[0], 7);
+      if (!planned.has(index)) return;
+      const tolerance = curved ? { angularVelocity: 0.03, force: 6 } : { angularVelocity: 5e-8, force: 5e-8 };
+      expect(Math.abs(centered.samples[index][9] - sample[9])).toBeLessThan(tolerance.angularVelocity);
+      for (const column of [11, 12, 13, 14]) expect(Math.abs(centered.samples[index][column] - sample[column])).toBeLessThan(tolerance.force);
     });
   }
 });
@@ -435,7 +438,8 @@ it("retains the historical 1.0 fixture layout and trajectory values for reader m
     const result = trajectory.buildRobotTrajectory(fixture.project, fixture.bindings.catalog).document.paths[0];
     const dense = densifyRobotSamples(result.samples, buildCanonicalPathState(fixture.path, result.samples).points.map(point => point.tangentRad));
     expect(old.samples).toHaveLength(dense.samples.length);
-    // Rows inserted by the retired time-linear subdivision (#187) keep only their time-linear columns.
+    // Rows inserted by the retired time-linear subdivision (#187) keep only their time-linear columns. Angular velocity
+    // now comes from the heading change per metre, which moved it slightly on the curve.
     const planned = new Set(dense.sourceIndices);
     old.samples.forEach((values, index) => {
       const sample = dense.samples[index];
@@ -443,7 +447,7 @@ it("retains the historical 1.0 fixture layout and trajectory values for reader m
         sample.velocityMps, sample.accelerationMps2, sample.angularVelocityRadps, sample.curvatureInvM];
       expect(values).toHaveLength(11);
       if (!planned.has(index)) {
-        for (const column of [0, 7, 8, 9]) expect(values[column]).toBeCloseTo(expected[column], 9);
+        for (const column of [0, 7, 8]) expect(values[column]).toBeCloseTo(expected[column], 9);
         return;
       }
       const point = rotateBlueOriginPoint({ x: values[3], y: values[4] });
@@ -453,7 +457,8 @@ it("retains the historical 1.0 fixture layout and trajectory values for reader m
         const delta = expected[column] - values[column] - Math.PI;
         expect(Math.atan2(Math.sin(delta), Math.cos(delta))).toBeCloseTo(0, 10);
       }
-      for (const column of [0, 1, 2, 7, 8, 9, 10]) expect(values[column]).toBeCloseTo(expected[column], 9);
+      for (const column of [0, 1, 2, 7, 8, ...(curved ? [] : [9]), 10]) expect(values[column]).toBeCloseTo(expected[column], 9);
+      expect(Math.abs(values[9] - expected[9])).toBeLessThan(0.03);
       expect(expected[3]).toBeCloseTo(0, 10);
       expect(expected[4]).toBeCloseTo(0, 10);
     });

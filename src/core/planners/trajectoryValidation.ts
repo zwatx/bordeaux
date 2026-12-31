@@ -19,6 +19,7 @@ import { minimumBusVoltage } from "../electricalPower";
 import { driveContacts } from "../loadTransfer";
 import { peakMechanismCurrent, electricalConfigurationError, physicalPlannerInput, robotHardLimits } from "../robotLimits";
 import { pathCommandReserveA } from "../commandLoads";
+import { wrapRadians } from "../math/angles";
 
 const EPSILON = 1e-9;
 const DEG = Math.PI / 180;
@@ -170,7 +171,7 @@ export function validateOptimizedTrajectory(
   const hasModules = driveContacts(input.robot).length > 0;
   const ranges = effectiveRanges(input.path, samples, state.totalDistanceM);
   const stationaryTurnBoundary = (index: number) => (
-    isStationaryHeadingTransition(input.path, state.points[index], state.points[index + 1]?.headingRad)
+    isStationaryHeadingTransition(input.path, state.points, index)
   );
   const skipsAngularAt = (index: number) => Boolean(options.skipAngular)
     || Boolean(skipAngularIntervals[index - 1] || skipAngularIntervals[index])
@@ -327,6 +328,18 @@ export function validateOptimizedTrajectory(
       const measured = Math.abs(current - previous) / (after.t - before.t);
       if (measured > limit * 1.02 + EPSILON) {
         pushViolation(violations, "angular-acceleration", index + 1, measured, limit, true, "Sample angular acceleration");
+        refinableIntervals.add(index);
+      }
+    }
+    // An automatic turn at a stop happens after arrival, so the robot must still be able to turn to the arrival heading.
+    // A turn in place already stores its final heading at the stop.
+    if (usesSampleAngularKinematics && !options.skipAngular && distance > EPSILON
+      && stationaryTurnBoundary(index + 1) && !stationaryTurnBoundary(index)
+      && !input.path.waypoints[state.points[index + 1].waypointIndex!]?.turnInPlace && after.t > before.t + EPSILON) {
+      const limit = angularLimitsForInterval(input, ranges, before.f, after.f).velocity;
+      const measured = Math.abs(wrapRadians(after.headingRad - before.headingRad)) / (after.t - before.t);
+      if (measured > limit + tolerance(limit, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, measured, limit, true, "Angular velocity arriving at a stop");
         refinableIntervals.add(index);
       }
     }

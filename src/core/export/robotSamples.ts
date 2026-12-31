@@ -20,6 +20,19 @@ function distanceRatio(before: number, after: number, ratio: number) {
   return ratio * (2 * before + (after - before) * ratio) / sum;
 }
 
+/**
+ * How much to bend the angular velocity between two samples so that it turns the robot through the planned heading
+ * change. The planner's endpoint rates average the turns on either side, so where the turn rate changes quickly, a
+ * straight line between them can miss the planned heading by several degrees. Point `step` of `divisions` gets
+ * `step * (divisions - step)` times this value: both endpoint rates stay as planned, and the trapezoid sum of the
+ * points equals `turned`. One undivided interval has no interior point to adjust.
+ */
+function turnRateCorrection(turned: number, duration: number, before: number, after: number, divisions: number) {
+  if (divisions < 2 || !(duration > 0)) return 0;
+  const missingRate = turned / duration - (before + after) / 2;
+  return missingRate * 6 / (divisions ** 2 - 1);
+}
+
 /** Subdivide timestamp intervals to the 20 ms BDX spacing without removing velocity corners or authored boundaries. */
 export function densifyRobotSamples(samples: readonly TrajectorySample[], headings: readonly number[], curvatures: readonly number[] = samples.map(sample => sample.curvatureInvM)) {
   if (samples.length < 2 || samples.length > MAX_SAMPLES || headings.length !== samples.length || curvatures.length !== samples.length) {
@@ -43,6 +56,9 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
   const sourceIndices = [0];
   for (let index = 1; index < samples.length; index += 1) {
     const before = samples[index - 1], after = samples[index];
+    const duration = after.t - before.t, turned = angleBetween(before.headingRad, after.headingRad, 1) - before.headingRad;
+    const correction = turnRateCorrection(turned, duration, before.angularVelocityRadps, after.angularVelocityRadps, divisions[index]);
+    let heading = before.headingRad, rate = before.angularVelocityRadps;
     for (let step = 1; step < divisions[index]; step += 1) {
       const ratio = step / divisions[index];
       const travelled = distanceRatio(before.velocityMps, after.velocityMps, ratio);
@@ -54,11 +70,11 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
         const share = travelFields.has(field) ? travelled : ratio;
         sample[field] = before[field] + (after[field] - before[field]) * share;
       }
-      // Rotation is planned in time, so heading integrates the exported angular velocity the same way and keeps
-      // both ends exact. Any planned mismatch between the heading change and that velocity spreads evenly over the
-      // interval, as with plain time-linear interpolation.
-      sample.headingRad = angleBetween(before.headingRad, after.headingRad, ratio)
-        + (after.t - before.t) * (after.angularVelocityRadps - before.angularVelocityRadps) * ratio * (ratio - 1) / 2;
+      // Heading integrates the exported angular velocity as the timestamped reader interpolates it.
+      sample.angularVelocityRadps += correction * step * (divisions[index] - step);
+      heading += (rate + sample.angularVelocityRadps) / 2 * duration / divisions[index];
+      rate = sample.angularVelocityRadps;
+      sample.headingRad = heading;
       output.push(sample);
       travelHeadings.push(angleBetween(headings[index - 1], headings[index], travelled));
       outputCurvatures.push(curvatures[index - 1] + (curvatures[index] - curvatures[index - 1]) * travelled);
