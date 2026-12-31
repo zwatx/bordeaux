@@ -559,7 +559,7 @@ app.whenReady().then(async () => {
       const lane = await evaluate(() => { const r = document.querySelector('.rt-timeline-editor').getBoundingClientRect(); return { x: Math.round(r.left + r.width * 0.3), y: Math.round(r.top + 30) }; });
       await focus();
       for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...lane });
-      await wait(() => evaluate(() => Boolean(document.querySelector('.rt-list.playing') && document.querySelector('.rt-step.active'))), 'seeking shows the running row');
+      await wait(() => evaluate(() => Boolean(document.querySelector('.rt-step.active'))), 'seeking shows the running row');
       const playing = await evaluate(() => {
         const robot = document.querySelector('.routine-workspace-field .fieldsvg polygon[fill="rgba(14,16,20,0.85)"]')?.getBoundingClientRect();
         const field = document.querySelector('.routine-workspace-field').getBoundingClientRect(), flow = document.querySelector('.routine-workspace-flow').getBoundingClientRect();

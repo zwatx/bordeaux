@@ -127,17 +127,17 @@ app.whenReady().then(async () => {
           { id: 'e-par-wait', type: 'builtin', builtinId: 'bordeaux.wait', arguments: { durationS: 0.5 } }] },
         command('e-untimed', 'Run the intake until a game piece is seated'),
       ] },
-      // Groups, loops and instant commands for the scrubber's rows and chips.
+      // Groups, loops and instant commands for the scrubber's rows and chips. The loops run the feed for its 0.8 s estimate.
       { id: 'groups-routine', name: 'Groups and loops', nodes: [
         { id: 'g-leave', type: 'path', ref: wall },
         { id: 'g-par', type: 'group', mode: 'parallel', nodes: [
-          command('g-spin', 'Spin up the shooter', { loop: { until: { kind: 'time', seconds: 1.5 } } }),
+          command('g-spin', 'Spin up the shooter', { commandId: 'feed', loop: { until: { kind: 'time', seconds: 1.5 } } }),
           { id: 'g-wait', type: 'builtin', builtinId: 'bordeaux.wait', arguments: { durationS: 1 } },
           command('g-lights', 'Lights on')] },
         command('g-aim', 'Aim at the goal'), command('g-feed', 'Feed note'), command('g-stow', 'Arm stow'),
         { id: 'g-seq', type: 'group', mode: 'sequential', nodes: [
           { id: 'g-settle', type: 'builtin', builtinId: 'bordeaux.wait', arguments: { durationS: 0.5 } },
-          command('g-intake', 'Run the intake until a game piece is seated', { loop: { until: { kind: 'time', seconds: 0.8 } } })] },
+          command('g-intake', 'Run the intake until a game piece is seated', { commandId: 'feed', loop: { until: { kind: 'time', seconds: 0.8 } } })] },
         { id: 'g-score', type: 'path', ref: trench },
         command('g-end', 'Celebrate with every light on the robot'),
       ] },
@@ -423,7 +423,7 @@ app.whenReady().then(async () => {
       assert.equal(shown.summary, 'Using time limits · 3 steps estimated from Runs for · 1 untimed step not counted');
       assert.match(shown.summaryTitle, /Runs for/);
       assert.equal(shown.blocks.length, 3, 'estimate blocks: ' + shown.blocks.join(' | '));
-      assert.ok(shown.blocks.every((title) => /about \d+\.\d\d s from its run time/.test(title)), 'estimate block titles');
+      assert.ok(shown.blocks.every((title) => /about \d+\.\d\d s from its Runs for/.test(title)), 'estimate block titles');
       assert.ok(shown.groups.length === 1 && shown.groups[0].cls.includes('estimate') && shown.groups[0].title === 'Parallel group, estimated', 'group span: ' + JSON.stringify(shown.groups));
       await snapshot('estimates-' + width);
       await click('[data-id="e-loop"] .rt-step-body');
