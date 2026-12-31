@@ -39,7 +39,10 @@ const LOCAL_IDENTITY = "SystemCore local folder";
 async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, body === undefined ? { signal }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const value: unknown = await response.json().catch(() => null);
+  const value: unknown = await response.json().catch((error: unknown) => {
+    if (response.ok) throw error; // The connection dropped partway through the answer.
+    return null;
+  });
   if (!response.ok) {
     const error = value && typeof value === "object" && "error" in value && typeof value.error === "string" ? value.error : `The robot answered ${response.status}`;
     throw new Error(error);

@@ -5,12 +5,13 @@ import { createSystemcoreHost } from "../src/hosts/systemcore/webHost";
 const reply = (value: unknown, status = 200) => ({ ok: status < 400, status, json: async () => value });
 const info = { projectsRoot: "/robot/projects", pushDirectory: "/robot/push", defaultPushDirectory: "/robot/push", lastProject: null };
 
-/** A robot holding the projects committed to it. `fail` names requests that lose the connection. */
+/** A robot holding the projects committed to it. `fail` names requests that lose the connection, `cut` those that lose it partway through the answer. */
 function robotServer() {
-  const workspaces = new Map<string, string>(), fail = new Set<string>(), commits: string[] = [];
+  const workspaces = new Map<string, string>(), fail = new Set<string>(), cut = new Set<string>(), commits: string[] = [];
   const fetch = vi.fn(async (url: string, init?: { body?: string }) => {
     const path = url.split("?")[0];
     if (fail.has(path)) throw new TypeError("Failed to fetch");
+    if (cut.has(path)) return { ok: true, status: 200, json: async () => { throw new TypeError("Failed to fetch"); } };
     const body = init?.body ? JSON.parse(init.body) : null;
     if (path === "/api/info") return reply(info);
     if (path === "/api/projects") return reply([...workspaces.keys()].map((name) => ({ name })));
@@ -20,7 +21,7 @@ function robotServer() {
     const name = decodeURIComponent(path.match(/^\/api\/projects\/(.+)\/workspace$/)?.[1] ?? "");
     return workspaces.has(name) ? reply({ contents: workspaces.get(name), sha256: "saved" }) : reply({ error: "No such project" }, 404);
   });
-  return { fetch, fail, commits };
+  return { fetch, fail, cut, commits };
 }
 
 describe("SystemCore web host", () => {
@@ -49,7 +50,9 @@ describe("SystemCore web host", () => {
     server.fail.add("/api/info");
     await expect(host.getProjectCreationDefaults()).rejects.toThrow();
     await expect(host.restoreProjectRobotCode()).rejects.toThrow();
-    server.fail.clear();
+    server.fail.clear(); server.cut.add("/api/info");
+    await expect(host.getProjectCreationDefaults()).rejects.toThrow();
+    server.cut.clear();
     await expect(host.getProjectCreationDefaults()).resolves.toEqual({ parentDirectory: info.projectsRoot });
     await host.createNamedProject({ name: "Mine", parentDirectory: info.projectsRoot });
     await expect(host.saveProject(createStarterProject(), false)).resolves.not.toHaveProperty("exportError", expect.any(String));
@@ -57,9 +60,11 @@ describe("SystemCore web host", () => {
 
   it("checks the connection with the robot, not its own memory", async () => {
     await expect(host.checkRobotFileConnection()).resolves.toMatchObject({ endpoint: { directory: info.pushDirectory } });
+    server.cut.add("/api/info");
+    await expect(host.checkRobotFileConnection()).rejects.toThrow();
     server.fail.add("/api/info");
     await expect(host.checkRobotFileConnection()).rejects.toThrow();
-    server.fail.clear();
+    server.fail.clear(); server.cut.clear();
     await expect(host.checkRobotFileConnection()).resolves.toMatchObject({ endpoint: { host: "robot.local" } });
   });
 });
