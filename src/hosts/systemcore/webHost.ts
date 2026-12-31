@@ -30,22 +30,48 @@ interface ServerInfo { projectsRoot: string; pushDirectory: string; defaultPushD
 interface Opened { name: string; state: FolderState; workspaceSha256: string }
 /** `expectedSha256` is the hash Bordeaux last wrote to this file (null: no file yet); the server refuses other bytes. */
 interface FileWrite { file: string; base64: string; expectedSha256: string | null }
+interface CommitResult { workspaceSha256: string; keptBinaries?: string[] }
+interface CommitRequest { name: string; create: boolean; expectedWorkspaceSha256: string | null; writes: FileWrite[];
+  removes: { file: string; sha256: string }[]; workspace: string }
 
 /** Without a command list from the desktop, the robot exports paths that use no commands. */
 const NO_COMMANDS = bdxBindingsFromDefinitions(null, [], {});
 /** Shown where the desktop shows an SSH host key; the robot writes to its own disk. */
 const LOCAL_IDENTITY = "SystemCore local folder";
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, body === undefined ? undefined
+class RobotResponseError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, body === undefined ? { signal }
     : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const value: unknown = await response.json().catch(() => null);
+  const value: unknown = await response.json().catch((error: unknown) => {
+    if (response.ok) throw error; // The connection dropped partway through the answer.
+    return null;
+  });
   if (!response.ok) {
     const error = value && typeof value === "object" && "error" in value && typeof value.error === "string" ? value.error : `The robot answered ${response.status}`;
-    throw new Error(error);
+    throw new RobotResponseError(error, response.status);
   }
   // Our own server's reply; its shapes are defined in server.py beside this file.
   return value as T;
+}
+
+const workspaceRoute = (name: string) => `/api/projects/${encodeURIComponent(name)}/workspace`;
+
+async function commit(body: CommitRequest): Promise<CommitResult> {
+  try {
+    return await request<CommitResult>("/api/commit", body);
+  } catch (error) {
+    if (error instanceof RobotResponseError) throw error;
+    // The server may have committed before its reply was lost.
+    const checkBinaries = body.writes.some(({ file }) => /\.bdx$/i.test(file));
+    const stored = await request<{ sha256: string; keptBinaries?: string[] }>(
+      workspaceRoute(body.name) + (checkBinaries ? "?checkBinaries=1" : ""), undefined, AbortSignal.timeout(4_000)).catch(() => null);
+    if (stored?.sha256 !== sha256Hex(body.workspace)) throw error;
+    return { workspaceSha256: stored.sha256, keptBinaries: stored.keptBinaries };
+  }
 }
 
 function base64(bytes: Uint8Array): string {
@@ -94,7 +120,10 @@ function sharedFileName(files: readonly { fileName: string }[]): string | undefi
 
 export function createSystemcoreHost() {
   let info: Promise<ServerInfo> | null = null;
+  let confirmedDirectory: string | undefined;
   let current: Opened | null = null;
+  // A save whose reply was lost, and whether it reached the robot is still unknown.
+  let unconfirmed: Opened | null = null;
   // Save and autosave run one at a time, in call order, so each commit sees the previous one's workspace.
   let tail: Promise<unknown> = Promise.resolve();
   const serially = <T>(work: () => Promise<T>): Promise<T> => {
@@ -107,12 +136,20 @@ export function createSystemcoreHost() {
   // The command list a desktop Push left in this page's push folder, the same folder its pushes go to. Each project load
   // reads it again, so the catalog and the export bindings both pick up a list pushed after the page opened.
   let commands: Promise<{ bindings: BinaryBindings } | { error: string } | null> | null = null;
-  const robotCommands = () => commands ??= serverInfo().then((server) => fetch(`/api/commands?directory=${encodeURIComponent(server.pushDirectory)}`)).then(async (response) => {
-    if (response.status === 404) return null;
-    const value = await response.json() as { contents?: string; error?: string };
-    if (!response.ok || typeof value.contents !== "string") return { error: value.error || `The robot answered ${response.status}` };
-    try { return { bindings: decodeCommandsFile(value.contents) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
-  });
+  const robotCommands = () => {
+    if (commands) return commands;
+    const asked = commands = pushDirectory().then(async (directory) => {
+      const value = await request<{ contents?: string }>(`/api/commands?directory=${encodeURIComponent(directory)}`);
+      if (typeof value?.contents !== "string") return { error: "The robot did not return a command list" };
+      try { return { bindings: decodeCommandsFile(value.contents) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
+    }).catch((error) => {
+      if (!(error instanceof RobotResponseError)) throw error;
+      return error.status === 404 ? null : { error: error.message };
+    });
+    // A dropped connection is not an answer, so the next use asks again.
+    asked.catch(() => { if (commands === asked) commands = null; });
+    return asked;
+  };
   // Without a usable list, exports that need a command say why: nothing pushed yet, or the pushed list can't be read.
   const bindings = async (): Promise<BinaryBindings> => {
     const list = await robotCommands();
@@ -122,7 +159,15 @@ export function createSystemcoreHost() {
       : "Link the robot's LabVIEW project in the desktop app, then push from it to send the commands to this robot." };
   };
 
-  const serverInfo = (refresh = false) => (info && !refresh ? info : (info = request<ServerInfo>("/api/info")));
+  const serverInfo = (refresh = false) => {
+    if (info && !refresh) return info;
+    const asked = info = request<ServerInfo>("/api/info").then((server) => {
+      if (info === asked && (refresh || confirmedDirectory === undefined)) confirmedDirectory = server.pushDirectory;
+      return server;
+    });
+    asked.catch(() => { if (info === asked) info = null; });
+    return asked;
+  };
   const location = async (name: string | null): Promise<ProjectLocation> => {
     if (!name) return { folderPath: null, projectPath: null };
     const folderPath = `${(await serverInfo()).projectsRoot}/${name}`;
@@ -130,11 +175,23 @@ export function createSystemcoreHost() {
   };
 
   async function open(name: string): Promise<OpenedProject> {
-    const workspace = await request<{ contents: string; sha256: string }>(`/api/projects/${encodeURIComponent(name)}/workspace`);
+    const workspace = await request<{ contents: string; sha256: string }>(workspaceRoute(name));
     const { state } = decodeWorkspace(workspace.contents);
-    current = { name, state, workspaceSha256: workspace.sha256 };
+    const where = await location(name);
     await request("/api/settings", { lastProject: name });
-    return { project: { ...state.project, name }, location: await location(name) };
+    // Last: a failed open leaves the earlier project on screen, and its next save must not land in this folder.
+    current = { name, state, workspaceSha256: workspace.sha256 };
+    return { project: { ...state.project, name }, location: where };
+  }
+
+  /** Continues from a save that did reach the robot, instead of mistaking it for another browser's. */
+  async function settleUnconfirmed() {
+    if (!unconfirmed) return;
+    if (unconfirmed.name === current?.name) {
+      const stored = await request<{ sha256: string }>(workspaceRoute(unconfirmed.name));
+      if (stored.sha256 === unconfirmed.workspaceSha256) current = unconfirmed;
+    }
+    unconfirmed = null;
   }
 
   /**
@@ -143,6 +200,7 @@ export function createSystemcoreHost() {
    */
   async function write(project: unknown, options: { bdx: boolean; copy?: boolean; name?: string }) {
     const prepared = prepareProjectFile(project);
+    await settleUnconfirmed();
     const create = !current || options.copy === true || options.name !== undefined;
     const projects = create && options.name === undefined ? await request<Array<{ name: string }>>("/api/projects") : [];
     const name = options.name ?? (create ? freeName(options.copy ? `${prepared.name} copy` : prepared.name, projects.map((item) => item.name)) : current!.name);
@@ -174,8 +232,12 @@ export function createSystemcoreHost() {
     }
     const state: FolderState = { format: "bordeaux-folder/1", projectPath: where.projectPath, project: canonical, files,
       documentFiles: Object.fromEntries(documents.map((document) => [document.key, document.file])), ...(generatedFiles ? { generatedFiles } : {}) };
-    const committed = await request<{ workspaceSha256: string; keptBinaries?: string[] }>("/api/commit", {
-      name, create, expectedWorkspaceSha256: create ? null : current!.workspaceSha256, writes, removes, workspace: workspaceContents(state) });
+    const workspace = workspaceContents(state);
+    const committed = await commit({
+      name, create, expectedWorkspaceSha256: create ? null : current!.workspaceSha256, writes, removes, workspace }).catch((error) => {
+      if (!(error instanceof RobotResponseError)) unconfirmed = { name, state, workspaceSha256: sha256Hex(workspace) };
+      throw error;
+    });
     current = { name, state, workspaceSha256: committed.workspaceSha256 };
     // The server leaves a BDX alone when the robot's copy isn't the one Bordeaux wrote; the sources are saved regardless.
     const kept = committed.keptBinaries ?? [];
@@ -188,7 +250,7 @@ export function createSystemcoreHost() {
         if (prior) owned[file] = prior; else delete owned[file];
       }
       const corrected: FolderState = { ...state, generatedFiles: owned };
-      const recorded = await request<{ workspaceSha256: string }>("/api/commit", {
+      const recorded = await commit({
         name, create: false, expectedWorkspaceSha256: committed.workspaceSha256, writes: [], removes: [], workspace: workspaceContents(corrected) });
       current = { name, state: corrected, workspaceSha256: recorded.workspaceSha256 };
     }
@@ -200,9 +262,11 @@ export function createSystemcoreHost() {
     return { location: where, canonicalProject: canonical, bdxCount, exportError };
   }
 
-  async function connection(): Promise<RobotFileConnection> {
-    return { endpoint: { target: "systemcore", host: window.location.hostname, port: 22, directory: (await serverInfo()).pushDirectory }, hostKeyFingerprint: LOCAL_IDENTITY };
-  }
+  const connectionFor = (directory: string): RobotFileConnection => ({
+    endpoint: { target: "systemcore", host: window.location.hostname, port: 22, directory }, hostKeyFingerprint: LOCAL_IDENTITY,
+  });
+  const pushDirectory = async () => confirmedDirectory ?? (await serverInfo()).pushDirectory;
+  const connection = async () => connectionFor(await pushDirectory());
   async function useDirectory(directory: string): Promise<RobotFileConnection> {
     await request("/api/settings", { pushDirectory: directory.replace(/\/+$/, "") });
     commands = null; // The command list lives in the push folder; exports and pushes read the new folder's list.
@@ -283,7 +347,13 @@ export function createSystemcoreHost() {
     },
 
     getRobotFileConnection: connection,
-    checkRobotFileConnection: connection,
+    // Asks the robot now; one that lost power never answers, so the wait is short. The push folder stays this page's
+    // own, even after another browser changes the shared setting.
+    checkRobotFileConnection: async () => {
+      const server = await request<ServerInfo>("/api/info", undefined, AbortSignal.timeout(4_000));
+      confirmedDirectory ??= server.pushDirectory;
+      return connectionFor(confirmedDirectory);
+    },
     getRobotFilePassword: async () => ({ custom: false, persistent: false }),
     saveRobotFileSettings: (endpoint) => useDirectory(endpoint.directory),
     // The robot serving this page is always the connection, so a project robot's address contributes only its push folder.

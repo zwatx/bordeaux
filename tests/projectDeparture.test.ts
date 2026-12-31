@@ -1,3 +1,7 @@
+import fs from "node:fs/promises";
+import vm from "node:vm";
+import ts from "typescript";
+import * as nativeDeparture from "../src/electron/projectNativeDeparture";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectDepartureCoordinator } from "../src/electron/projectDeparture";
 import type { ProjectCheckpointUpdate, ProjectDepartureRequest, ProjectDepartureResponse, ProjectDurabilityContext, ProjectDurabilityReceipt } from "../src/core/project/projectDurability";
@@ -6,7 +10,7 @@ const digest = "a".repeat(64), capturedAt = "2026-10-12T12:00:00.000Z";
 function fixture() {
   vi.useFakeTimers(); vi.setSystemTime(new Date(capturedAt));
   let context: ProjectDurabilityContext | null = { windowEpoch: "window-1", documentSessionId: "document-1", targetGeneration: 1 };
-  let alive = true, transition: string | null = null, sequence = 0;
+  let alive = true, transition: string | null = null, sequence = 0, nothingToSave = false;
   const events: string[] = [];
   const callbacks = {
     onRequest: vi.fn(), onCheckpoint: vi.fn((_update: ProjectCheckpointUpdate) => { events.push("checkpoint"); }), onCancelled: vi.fn(),
@@ -14,7 +18,7 @@ function fixture() {
   };
   const coordinator = new ProjectDepartureCoordinator({ ...callbacks,
     getContext: () => context, isRendererAlive: () => alive, isTrustedSender: sender => sender === "main-frame",
-    getTransitionId: () => transition, id: () => `id-${++sequence}`,
+    getTransitionId: () => transition, hasNothingToSave: () => nothingToSave, id: () => `id-${++sequence}`,
   });
   const fence = vi.fn(() => { events.push("fence"); });
   const request = (reason: "close" | "quit" | "reload" | "reload-ignoring-cache" = "quit") => coordinator.request(reason)!;
@@ -28,7 +32,7 @@ function fixture() {
   });
   return { coordinator, callbacks, events, fence, request, respond, begin, recovery, source, approve,
     context: () => context!, setContext: (next: ProjectDurabilityContext | null) => { context = next; },
-    setAlive: (next: boolean) => { alive = next; }, setTransition: (next: string | null) => { transition = next; } };
+    setAlive: (next: boolean) => { alive = next; }, setTransition: (next: string | null) => { transition = next; }, setNothingToSave: (next: boolean) => { nothingToSave = next; } };
 }
 afterEach(() => vi.useRealTimers());
 
@@ -140,6 +144,24 @@ describe("project departure admission and receipts", () => {
     expect(f.respond(r, { outcome: "discard", confirmed: false })).toBe(false);
     expect(f.respond(r, { outcome: "discard", confirmed: true })).toBe(true);
     expect(f.coordinator.snapshot().permit?.basis).toBe("discard");
+  });
+
+  it("lets the person choose and confirm a discard when the checkpoint was refused before it began", () => {
+    const f = fixture(), r = f.request();
+    expect(f.respond(r, { outcome: "choosing" })).toBe(false);
+    f.respond(r, { outcome: "draining" });
+    expect(f.respond(r, { outcome: "discard", confirmed: true })).toBe(false);
+    expect(f.respond(r, { outcome: "choosing" })).toBe(true);
+    vi.advanceTimersByTime(30_000); expect(f.callbacks.onFallback).not.toHaveBeenCalled();
+    expect(f.respond(r, { outcome: "recovery", receiptId: "none", operationId: "none", snapshotRevision: 7 })).toBe(false);
+    expect(f.respond(r, { outcome: "discard", confirmed: false })).toBe(false);
+    expect(f.respond(r, { outcome: "discard", confirmed: true })).toBe(true);
+    expect(f.coordinator.snapshot().permit?.basis).toBe("discard");
+  });
+
+  it("cannot choose while a checkpoint is still being written", () => {
+    const f = fixture(), r = f.request(); f.respond(r, { outcome: "draining" }); f.begin(r);
+    expect(f.respond(r, { outcome: "choosing" })).toBe(false);
   });
 
   it("a new Save-copy checkpoint makes the prior receipt unusable", () => {
@@ -372,4 +394,53 @@ describe("busy, native fallback and update departure", () => {
   expect(f.coordinator.snapshot().checkpoint?.source).toBe("timed-out");
   expect(f.coordinator.snapshot().checkpoint?.sourceChange).toBeUndefined();
   f.coordinator.editingResumed(f.context().windowEpoch);
+});
+
+describe("an untouched new project", () => {
+  it("leaves without a checkpoint only while main also has nothing to save", () => {
+    const f = fixture(), r = f.request();
+    expect(f.respond(r, { outcome: "clean" })).toBe(false);
+    f.setNothingToSave(true); f.respond(r, { outcome: "draining" });
+    expect(f.respond(r, { outcome: "clean" })).toBe(true);
+    expect(f.coordinator.snapshot().permit).toMatchObject({ basis: "clean" });
+    expect(f.callbacks.onContinue).toHaveBeenCalledTimes(1);
+  });
+  it("cannot use the clean answer once a checkpoint has started", () => {
+    const f = fixture(), r = f.request(); f.setNothingToSave(true); f.begin(r);
+    expect(f.respond(r, { outcome: "clean" })).toBe(false); expect(f.callbacks.onContinue).not.toHaveBeenCalled();
+  });
+});
+
+it("dismisses the native fallback when a live renderer can offer its own choice without a checkpoint", () => {
+  const f = fixture(), r = f.request();
+  expect(f.respond(r, { outcome: "draining" })).toBe(true);
+  vi.advanceTimersByTime(10_000);
+  expect(f.coordinator.snapshot().phase).toBe("native-fallback");
+  expect(f.respond(r, { outcome: "choosing" })).toBe(true);
+  expect(f.coordinator.snapshot().phase).toBe("choosing");
+  expect(f.callbacks.onDismissFallback).toHaveBeenCalledTimes(1);
+});
+
+it("only permits a clean departure for a pristine untitled session in main", async () => {
+  const source = ts.createSourceFile("main.ts", await fs.readFile("src/electron/main.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  let predicate: ts.Expression | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === "hasNothingToSave") predicate = node.initializer;
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  const location = { folderPath: null, projectPath: null };
+  const projectPersistence = { getSession: vi.fn<() => object>() };
+  const sandbox = { ...nativeDeparture, projectPersistence, dirty: false };
+  const hasNothingToSave = vm.runInNewContext(ts.transpileModule("(" + predicate!.getText(source) + ")", {}).outputText, sandbox);
+  projectPersistence.getSession.mockReturnValue({ location });
+  expect(hasNothingToSave()).toBe(true);
+  sandbox.dirty = true;
+  expect(hasNothingToSave()).toBe(false);
+  sandbox.dirty = false;
+  for (const session of [{ location: { folderPath: "/team", projectPath: "/team/.bordeaux-workspace.json" } },
+    { location, recoveredFrom: {} }, { location, latestSource: {} }, { location, latestRecovery: {} }]) {
+    projectPersistence.getSession.mockReturnValue(session);
+    expect(hasNothingToSave()).toBe(false);
+  }
 });

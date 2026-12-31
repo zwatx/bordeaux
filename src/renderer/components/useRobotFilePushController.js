@@ -200,7 +200,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     }
     update({ open: false });
   };
-  const requestPush = async (scope) => {
+  const requestPush = async (scope, robotFileChoice = null) => {
     show();
     if (working(state.current.phase) && state.current.phase !== 'loading') return;
     const reading = readScope(scope);
@@ -214,7 +214,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     discardRead();
     const project = structuredClone(source.current()), pathIds = [...(scope.pathIds ?? [])];
     const captured = intent.current = { project, scope: structuredClone(scope), pathIds, projectKey, linked: scope.kind === 'paths' ? linkedOutside(project, pathIds) : [],
-      robotFile: reading ? null : selectedRobotFile(project), robotFileChoice: null };
+      robotFile: reading ? null : selectedRobotFile(project), robotFileChoice };
     const request = generation.current;
     const wasLoading = state.current.phase === 'loading';
     const detail = scope.kind === 'compare' && scope.fileName;
@@ -225,6 +225,11 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     if (request !== generation.current || intent.current !== captured) return;
     if (state.current.connection) await prepare();
     else if (!wasLoading) update({ phase: 'idle' });
+  };
+  // The connection view, not the receipt of a finished push. A review waiting for confirmation stays.
+  const openConnection = () => {
+    if (state.current.phase === 'transferred') { intent.current = null; update({ ...emptyReview, phase: 'idle', error: '' }); }
+    show();
   };
   const openRobotFiles = () => requestPush({ kind: 'inventory' });
   const openRobotRow = (row) => requestPush(row.robot
@@ -250,6 +255,8 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
         && saved.hostKeyFingerprint === probe.hostKeyFingerprint) await acceptPairing(probe, request);
     } catch (error) { if (request === generation.current) update({ phase: 'idle', error: message(error) }); }
   };
+  // An address belongs to the project and robot it was entered for. If either changed meanwhile, the project keeps its own.
+  const endpointChosen = (endpoint, owner) => { if (context.current.projectKey === owner) onEndpointChosen?.(endpoint); };
   const saveSettings = async () => {
     if (working(state.current.phase)) return;
     const request = ++generation.current;
@@ -262,7 +269,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
       trusted.current = connection;
       intent.current = null;
       setTarget(settings.endpoint.target); setHost(settings.endpoint.host); setPort(String(settings.endpoint.port)); setDirectory(settings.endpoint.directory);
-      onEndpointChosen?.(settings.endpoint);
+      endpointChosen(settings.endpoint, projectKey);
       update({ settings, connection, editing: false, probe: null, ...emptyReview, phase: 'idle', ...disconnected });
       await committedPassword();
     } catch (error) { if (request === generation.current) update({ phase: 'idle', error: message(error) }); }
@@ -288,16 +295,16 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
   // Makes a project robot's address active when the selected robot changes, or clears it (null) for a robot without
   // one. It never contacts the robot, and it waits for running work, its own switches included: it is busy while it
   // runs, and the caller asks again with the latest robot once `busy` clears. It also cancels a review that was
-  // waiting. After a failed switch it shows what this computer really has active.
+  // waiting. After a failed switch it shows what this computer really has active. Returns whether the switch succeeded.
   const useEndpoint = async (endpoint) => {
-    if (!api.useRobotFileEndpoint || working(state.current.phase)) return;
+    if (!api.useRobotFileEndpoint || working(state.current.phase)) return false;
     const request = ++generation.current;
     intent.current = null;
     update({ ...emptyReview, phase: 'saving', error: '' });
     let settings, error = '';
     try { settings = await api.useRobotFileEndpoint(endpoint); }
     catch (failure) { error = message(failure); settings = await api.getRobotFileConnection().catch(() => null); }
-    if (request !== generation.current) return;
+    if (request !== generation.current) return false;
     const connection = settings?.hostKeyFingerprint ? settings : null;
     trusted.current = connection;
     // A robot without an active address starts an empty form for its own address, keeping the robot type last chosen.
@@ -305,6 +312,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     else { setHost(''); setPort('22'); setDirectory(ROBOT_TARGETS[state.current.settings?.endpoint.target ?? target].defaultDirectory); }
     update({ settings, connection, editing: false, probe: null, ...emptyReview, phase: 'idle', error, ...disconnected });
     void refreshPassword();
+    return !error;
   };
   const acceptPairing = async (probe, request) => {
     update({ phase: 'trusting', error: '' });
@@ -312,7 +320,7 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
       const connection = await api.trustRobotFiles(probe.hostKeyFingerprint);
       if (request !== generation.current) return;
       trusted.current = connection;
-      onEndpointChosen?.(connection.endpoint);
+      endpointChosen(connection.endpoint, projectKey);
       update({ settings: connection, connection, editing: false, probe: null, phase: 'idle', monitoring: true, reachability: 'online' });
       await committedPassword();
       if (intent.current) await prepare();
@@ -429,6 +437,6 @@ export function useRobotFilePushController({ getProject, projectKey, catalogKey,
     itemStatus: (kind, id) => working(view.phase) && !readScope(intent.current?.scope) && intent.current?.projectKey === projectKey && (kind === 'path' ? intent.current.pathIds.includes(id) : kind === 'routine' && intent.current.scope.routineId === id)
       ? { label: view.phase === 'uploading' ? 'Uploading' : 'Preparing', detail: 'Selected for SFTP upload.', tone: 'pending' }
       : { label: 'Local', detail: 'Saved locally. Push uploads the selected files over SFTP.', tone: 'muted' },
-    openConnection: show, close, returnFocus, useEndpoint, saveDirectory, requestPush, probeRobot, saveSettings, saveCopy, openRobotFiles, openRobotRow, backToRobotFiles, confirmPairing, confirmPush, cancel, includeLinked, includeRobotFile, chooseAnotherRobot, editConnection, connectionHome,
-    retry: () => intent.current && requestPush(intent.current.scope) };
+    openConnection, close, returnFocus, useEndpoint, saveDirectory, requestPush, probeRobot, saveSettings, saveCopy, openRobotFiles, openRobotRow, backToRobotFiles, confirmPairing, confirmPush, cancel, includeLinked, includeRobotFile, chooseAnotherRobot, editConnection, connectionHome,
+    retry: () => intent.current && requestPush(intent.current.scope, intent.current.robotFileChoice) };
 }

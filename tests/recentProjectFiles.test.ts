@@ -136,3 +136,23 @@ describe("recent project files", () => {
     expect(rememberRecentProject(projects.slice(0, 8), projects[9])).toEqual([projects[9], ...projects.slice(0, 7)]);
   });
 });
+
+it("reports a project whose workspace was moved away instead of offering a new one", async () => {
+  const authored = await folder(), empty = await folder();
+  await autosaveProjectFolder(authored, createDemoProject(), projectWorkspacePath(authored));
+  await fs.rename(projectWorkspacePath(authored), path.join(empty, "..", path.basename(authored) + "-workspace.json"));
+  directories.push(path.join(empty, "..", path.basename(authored) + "-workspace.json"));
+  expect((await listRecentProjects([authored, empty])).map(entry => [entry.status, entry.code])).toEqual([["missing", "not-found"], ["available", undefined]]);
+  await expect(loadProjectSelection(authored, { requireSource: "if-authored" })).rejects.toThrow("no .bordeaux-workspace.json");
+  expect((await loadProjectSelection(empty, { requireSource: "if-authored" })).project.paths).toHaveLength(1);
+});
+
+it("reports a project folder it cannot read instead of opening an empty project there", async () => {
+  const directory = await folder(), readdir = fs.readdir.bind(fs) as (...args: unknown[]) => Promise<never>;
+  vi.spyOn(fs, "readdir").mockImplementation((async (target: unknown, ...rest: unknown[]) => {
+    if (path.basename(String(target)) === "Paths") throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    return readdir(target, ...rest);
+  }) as never);
+  try { await expect(loadProjectSelection(directory, { requireSource: "if-authored" })).rejects.toThrow("permission denied"); }
+  finally { vi.restoreAllMocks(); }
+});

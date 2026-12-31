@@ -1,5 +1,6 @@
 import { routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
+import { commandArgumentsMismatch } from "./commandArguments";
 import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
 import { turnBetween } from "../../core/math/turnRate";
 import { PM } from "./pathMath";
@@ -298,18 +299,21 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
   function findNode(routine, id) { let hit = null; walk(routine.nodes, (n) => { if (n.id === id) hit = n; }); return hit; }
   function countSteps(routine) { let n = 0; walk(routine.nodes, () => n++); return n; }
 
-  // Every path document the routine can follow in any branch, once each.
+  // A saved Generate reference keeps the ID of the path it was copied from, so its plan is stored under its step.
+  // Both kinds are prefixed because imported path IDs can hold any text.
+  const planKey = (node, path) => node.type === 'path' ? 'path:' + path.id : 'generate:' + node.id;
+  // Every path document the routine can follow in any branch, once each, with the key of its plan.
   function planningPaths(routine, paths) {
     const referenced = new Map();
     walk(routine.nodes, (node) => {
       if (node.type === 'path') {
         const path = paths.find((candidate) => candidate.id === node.ref);
-        if (path) referenced.set(path.id, path);
+        if (path) referenced.set(planKey(node, path), path);
       } else if (node.type === 'function' && node.cat === 'generate' && node.preview) {
-        referenced.set(node.preview.id, node.preview);
+        referenced.set(planKey(node, node.preview), node.preview);
       }
     });
-    return [...referenced.values()];
+    return [...referenced].map(([key, path]) => ({ key, path }));
   }
 
   // ---- derive a path-bearing node into a field trajectory ----
@@ -319,7 +323,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     else if (node.type === 'function' && node.cat === 'generate' && node.preview) doc = node.preview;
     if (!doc) return null;
     if (derivedPaths.has(doc)) return derivedPaths.get(doc);
-    const planned = plannedPaths && plannedPaths[doc.id];
+    const planned = plannedPaths && plannedPaths[planKey(node, doc)];
     if (plannedPaths && !planned) return null;
     const d = planned || derivePath(doc, robot, 56, plannerId);
     const trajectory = d.finalTrajectory || null;
@@ -497,6 +501,10 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
         result.segs.push({ nodeId: it.node.id, occurrenceId: it.occurrenceId, passStack: it.passStack, timing, kind: it.kind, label, idxLabel,
           pts: dp.pts, t0: t, t1: t + dur, deriv: dp.deriv, trajectory: dp.trajectory, doc: dp.doc });
         extras = { segIdx: result.segs.length - 1, idxLabel, label, dist: dp.trajectory ? dp.trajectory.totalDistanceM : dp.deriv.sample.length };
+        // The robot starts where its first path does, so steps before that path show it waiting there.
+        if (!previousPath && startPose && !result.steps.some((step) => step.kind === 'runtime')) {
+          for (const step of result.steps) if (step.segIdx == null) step.pose = { ...startPose, speed: 0 };
+        }
         lastPose = dp.trajectory ? trajectoryPoseAt(dp.trajectory, dp.total) : PM.poseAtTime(dp.total, dp.pts, dp.deriv.prof, dp.deriv.anchors, dp.deriv.mode, dp.deriv.rev);
         previousPath = it.node.id;
       } else if (it.kind === 'wait') {
@@ -916,7 +924,11 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       if (isRoutineMotion(node)) {
         if (node.type === 'generateAndFollow' && !node.pathResult?.trim()) add(node, 'path-result-missing', 'Enter the path result name.');
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
-        else if (!catalog?.commands?.some(command => command.id === node.invocation.commandId)) add(node, 'command-unavailable', unavailable('command'));
+        else {
+          const command = catalog?.commands?.find(command => command.id === node.invocation.commandId);
+          if (!command) add(node, 'command-unavailable', unavailable('command'));
+          else if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
+        }
         return;
       }
       if (node.type === 'decision') predicate(node, { conditionId: node.cond });
@@ -927,6 +939,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
         const command = catalog?.commands?.find(command => command.id === node.invocation?.commandId);
         if (node.invocation?.commandId && !command) add(node, 'command-unavailable', unavailable('command'));
+        if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
         const location = locations.get(node.id);
         const consumer = node.outputBranch || (location?.parent?.type === 'repeat' && location.parent.until?.source === 'output' && location.parent.until.nodeId === node.id);
         if (consumer && (node.ends?.endWhen || (node.ends?.timeoutS !== undefined && node.ends.onTimeout !== 'endRoutine'))) add(node, 'result-needs-completion', 'A result needs the command to finish.');

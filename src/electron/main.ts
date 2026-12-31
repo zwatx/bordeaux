@@ -39,7 +39,7 @@ import { ensureProjectsHomeForRequest, projectsHomePath } from "./projectsHome";
 import { completeProjectActivation } from "./projectActivation";
 import { describeUpdateFailure, freeUpdateSpace, OFFICIAL_RELEASES_URL, releasePageUrl } from "./updateFailure";
 import { GitHubReleaseProvider } from "./githubReleaseProvider";
-import { listRecentProjects, recentProjectPathById, readRecentProjectFiles, rememberRecentProject, removeRecentProjectById, writeRecentProjectFiles } from "./recentProjectFiles";
+import { listRecentProjects, recentProjectId, recentProjectPathById, readRecentProjectFiles, rememberRecentProject, removeRecentProjectById, writeRecentProjectFiles } from "./recentProjectFiles";
 import { revealRecentProject } from "./projectRecentActions";
 import { AgentBridgeClient, AgentBridgeServer } from "./agentBridge";
 import { appUpdateChannel, AppUpdateController, UpdateQuitCoordinator, usesGitHubAppUpdates } from "./appUpdates";
@@ -74,7 +74,8 @@ import { ProjectRecoveryStore } from "./projectRecoveryStore";
 import { ProjectRecoveryCatalog } from "./projectRecoveryCatalog";
 import { ProjectStartup } from "./projectStartup";
 import type { ProjectDepartureCoordinator } from "./projectDeparture";
-import { ProjectNativeDeparture } from "./projectNativeDeparture";
+import { ProjectNativeDeparture, hasNothingToSave } from "./projectNativeDeparture";
+import { deployTargetProblem, findSystemcoreRoot, LOCAL_INI, readDeployTarget, SHARED_INI, writeDeployTarget } from "./systemcoreDeployTarget";
 import type { ProjectDepartureFallback, ProjectDurabilityContext } from "../core/project/projectDurability";
 import type { ProjectCheckpointRequest, ProjectCheckpointSaveResult, ProjectSaveCheckpointRequest, ProjectReloadRequest, ProjectRecoveredFrom, ProjectResumeDescriptor, ProjectStartupRequest, ProjectStartupDetachResult, ProjectTransitionToken } from "../core/project/projectPersistence";
 
@@ -321,6 +322,7 @@ const nativeDeparture = new ProjectNativeDeparture({
     try { assertTrustedSender(sender as Electron.IpcMainInvokeEvent); return sameProjectContext(context, projectContext()); } catch { return false; }
   },
   getTransitionId: getMainProjectTransitionId,
+  hasNothingToSave: () => hasNothingToSave(dirty, projectPersistence.getSession()),
   onRequest: request => { if (projectPersistence.isLifecycleReady()) sendProjectEvent("project:departure", request); },
   onCheckpoint: publishProjectDepartureCheckpoint,
   onCancelled: requestId => { cancelProjectDepartureCheckpoint(requestId); sendProjectEvent("project:departureCancelled", requestId); },
@@ -893,7 +895,7 @@ function setKeyRecording(recording: boolean): void {
 function buildMenu() {
   const accelerator = (command: CommandId) => keyRecording ? undefined : menuAccelerator(keyRules, command);
   const recentSubmenu = recentFiles.length > 0
-    ? recentFiles.map((filePath, index) => ({ label: path.basename(filePath), sublabel: filePath, click: () => sendCommand("open-recent", index) }))
+    ? recentFiles.map((filePath) => ({ label: path.basename(filePath), sublabel: filePath, click: () => sendCommand("open-recent", recentProjectId(filePath)) }))
     : [{ label: "No recent projects", enabled: false }];
 
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -1024,7 +1026,7 @@ async function activateProjectSelection(selection: ProjectSelection, options: { 
 async function openProjectFile(filePath: string, assertCurrent = captureProjectActivation()) {
   assertCurrent();
   const physicalSource = await assertProjectSourceReadable(filePath, assertCurrent);
-  const selection = await loadProjectSelection(physicalSource, { assertCurrent });
+  const selection = await loadProjectSelection(physicalSource, { assertCurrent, requireSource: "if-authored" });
   return activateProjectSelection(selection, { assertCurrent });
 }
 
@@ -1048,11 +1050,6 @@ handle("project:openFile", async () => {
   return openProjectFile(result.filePaths[0], assertCurrent);
 });
 
-handle("project:openRecent", async (_event, rawIndex) => {
-  if (!Number.isInteger(rawIndex) || typeof rawIndex !== "number" || rawIndex < 0 || rawIndex >= recentFiles.length) throw new Error("Recent project is no longer available");
-  return openProjectFile(recentFiles[rawIndex]);
-});
-
 handle("project:listRecent", async () => listRecentProjects(await knownRecentProjectPaths()));
 
 handle("project:removeRecent", async (_event, id) => {
@@ -1074,7 +1071,7 @@ handle("project:revealRecent", (_event, target) => revealRecentProject(target, {
 handle("project:openRecentById", async (_event, id) => {
   const file = recentProjectPathById(recentFiles, id), assertCurrent = captureProjectActivation();
   const physicalSource = await assertProjectSourceReadable(file, assertCurrent);
-  const selection = await loadProjectSelection(physicalSource, { assertCurrent });
+  const selection = await loadProjectSelection(physicalSource, { assertCurrent, requireSource: "if-authored" });
   assertCurrent();
   if (recentProjectPathById(recentFiles, id) !== file) throw new Error("Recent project is no longer in the list");
   return activateProjectSelection(selection, { assertCurrent });
@@ -1225,7 +1222,7 @@ async function activateProjectFolder(folder: string, assertCurrent: () => void) 
   assertCurrent();
   await projectSources.assertReadable(folder, assertCurrent);
   const identity = await projectFolderIdentity(folder, { assertCurrent });
-  const selection = await loadProjectFolderSelection(identity.folderPath, { assertCurrent });
+  const selection = await loadProjectFolderSelection(identity.folderPath, { assertCurrent, requireSource: "if-authored" });
   return activateProjectSelection(selection, { assertCurrent });
 }
 
@@ -1718,12 +1715,41 @@ handle("robotFiles:check", () => robotFileDelivery.checkConnection());
 handle("robotFiles:password", () => robotFileDelivery.passwordStatus());
 handle("robotFiles:save", (_event, endpoint, password) => robotFileDelivery.saveSettings(endpoint as RobotFileEndpoint, password));
 handle("robotFiles:use", (_event, endpoint) => robotFileDelivery.use(endpoint));
+handle("robotFiles:systemcoreDeployTarget", (_event, context, sync) => syncSystemcoreDeployTarget(context as ProjectDurabilityContext, sync as RobotFileEndpoint | null));
 handle("robotFiles:probe", (_event, endpoint, password) => robotFileDelivery.probe(endpoint as RobotFileEndpoint, password));
 handle("robotFiles:cancelProbe", () => robotFileDelivery.cancelProbe());
 handle("robotFiles:trust", (_event, fingerprint) => {
   if (typeof fingerprint !== "string") throw new Error("Review the robot SSH identity first");
   return robotFileDelivery.trust(fingerprint);
 });
+
+/**
+ * Reads where LabVIEW's Systemcore deploy sends the linked robot code. With `sync`, the endpoint the open project's robot
+ * just made active, it first points the local override at that robot. A failed write is reported, never thrown.
+ */
+async function syncSystemcoreDeployTarget(context: ProjectDurabilityContext, sync: RobotFileEndpoint | null) {
+  const projectFile = linkedLabviewProjectFile, generation = robotConnectionGeneration, linkContext = linkedRobotContext;
+  if (!projectFile || !linkContext || !sameProjectContext(context, projectContext()) || !sameProjectContext(context, linkContext)) return null;
+  const endpoint = robotFileDelivery.settings()?.endpoint;
+  const endpointKey = JSON.stringify(endpoint);
+  const shouldWrite = sync?.target === "systemcore" && endpoint?.target === "systemcore" && Boolean(endpoint.host) && sync.host === endpoint.host;
+  const linkIsCurrent = () => sameProjectContext(context, projectContext())
+    && linkedRobotContext !== null && sameProjectContext(context, linkedRobotContext)
+    && generation === robotConnectionGeneration && projectFile === linkedLabviewProjectFile;
+  const canWrite = () => linkIsCurrent() && JSON.stringify(robotFileDelivery.settings()?.endpoint) === endpointKey;
+  let root: string | null;
+  try { root = await findSystemcoreRoot(projectFile); }
+  catch (error) { return linkIsCurrent() ? { problem: deployTargetProblem("read", SHARED_INI, error) } : null; }
+  if (!root || !linkIsCurrent()) return null;
+  let problem: string | undefined;
+  if (shouldWrite && canWrite()) {
+    try { await writeDeployTarget(root, endpoint.host, canWrite); }
+    catch (error) { problem = deployTargetProblem("update", LOCAL_INI, error); }
+  }
+  const target = await readDeployTarget(root);
+  return linkIsCurrent() ? (problem ? { ...target, problem } : target) : null;
+}
+
 /**
  * A SystemCore also receives the linked LabVIEW project's command list beside the pushed files, so the robot app can
  * author and export command events. It is part of the reviewed file set; other robots and unlinked projects get none.

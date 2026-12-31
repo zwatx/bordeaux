@@ -124,12 +124,16 @@ function LibraryMenu({ menu, close, children, id }) {
     const element = ref.current;
     const onToggle = (event) => { if (event.newState === 'closed') close(false); };
     element.addEventListener('toggle', onToggle);
-    const show = () => {
-      if (element.isConnected === false) return;
-      element.showPopover({ source: menu.trigger });
+    const place = () => {
       const bounds = element.getBoundingClientRect();
       element.style.top = Math.max(8, Math.min(menu.top, window.innerHeight - bounds.height - 8)) + 'px';
       element.style.left = Math.max(8, Math.min(menu.left, window.innerWidth - bounds.width - 8)) + 'px';
+    };
+    window.addEventListener('resize', place);
+    const show = () => {
+      if (element.isConnected === false) return;
+      element.showPopover({ source: menu.trigger });
+      place();
       element.querySelector('button:not(:disabled)')?.focus();
     };
     // macOS opens context menus on press; the release would light-dismiss the popover, so show it after the release.
@@ -137,7 +141,7 @@ function LibraryMenu({ menu, close, children, id }) {
     const release = () => { timer = setTimeout(show); };
     if (menu.held) window.addEventListener('pointerup', release, { capture: true, once: true }); else show();
     return () => {
-      element.removeEventListener('toggle', onToggle);
+      element.removeEventListener('toggle', onToggle); window.removeEventListener('resize', place);
       if (menu.held) { window.removeEventListener('pointerup', release, true); clearTimeout(timer); }
     };
   }, []);
@@ -416,7 +420,7 @@ function EditorLibrary({ mode, prefs, update, project, routines, activePathId, a
       h('div', { className: 'library-row' + (selected.includes(item.id) ? ' selected' : ''),
         onPointerDown: (event) => { if (!secondaryPress(event) && canDrag) { const ids = targetsFor(item); dnd.begin(event, { kind: 'path', id: item.id, ids, label: ids.length > 1 ? ids.length + ' paths' : item.name, meta: ids.length > 1 ? '' : durationText }); } },
         onContextMenu: (event) => openMenu(event, kind, item) },
-        h('button', { className: 'library-pick', type: 'button', 'data-library-item': item.id, 'aria-current': item.id === activeId ? 'true' : undefined, 'aria-pressed': selected.includes(item.id), title: item.name + '\n' + status.detail,
+        h('button', { className: 'library-pick', type: 'button', 'data-library-item': item.id, 'aria-current': item.id === activeId ? 'true' : undefined, 'aria-pressed': selected.includes(item.id), title: [item.name, status.detail].filter(Boolean).join('\n'),
           'aria-keyshortcuts': pathsMode ? 'Shift+ArrowUp Shift+ArrowDown Alt+ArrowUp Alt+ArrowDown F2 Delete' : 'F2 Delete',
           onClick: (event) => choose(item, event), onDoubleClick: () => rename(kind, item),
           onKeyDown: (event) => {

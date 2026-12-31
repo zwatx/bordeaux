@@ -17,6 +17,8 @@ const report = { url, checks: [], errors: [] };
 let win;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const evaluate = (fn, ...args) => win.webContents.executeJavaScript(`(${fn.toString()})(...${JSON.stringify(args)})`, true);
+/** Whether closing or reloading the page now would ask first. */
+const asksBeforeLeaving = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 async function wait(fn, label, timeoutMs = 20_000) {
   const end = Date.now() + timeoutMs;
   while (Date.now() < end) { if (await evaluate(fn).catch(() => false)) return; await delay(100); }
@@ -124,7 +126,9 @@ app.whenReady().then(async () => {
       await click('.place', 'Robot');
       await click('#robot-drive-motor');
       await click('#robot-drive-motor-listbox [data-value="rev-neo"]');
+      if (!await evaluate(asksBeforeLeaving)) throw new Error('Closing the page would drop an unsaved edit without asking');
       await wait(new Function(`return fetch('/api/projects/${encodeURIComponent(name)}/workspace').then((r) => r.json()).then((w) => JSON.parse(w.contents).project.robot.driveModel?.motorId === 'rev-neo')`), 'autosaved motor preset', 30_000);
+      await wait(new Function(`return !(${asksBeforeLeaving})()`), 'closing the page is free again once the edit is saved');
       await shot('03-motor-preset');
       check('a saved project without a drivetrain model keeps its source, and a Robot page edit autosaves to the robot');
       await click('.place', 'Paths');

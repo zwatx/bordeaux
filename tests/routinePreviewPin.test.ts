@@ -44,7 +44,7 @@ describe('routine preview timing', () => {
     const trajectory = getPlanner('profiledSpline').generate({ robot: r, path });
     const T = trajectory.totalTimeS;
     for (const [name, nodes] of Object.entries(CASES)) {
-      const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { [path.id]: { finalTrajectory: trajectory } });
+      const run = AUTO.buildRun({ id: 'auto', name: 'Auto', nodes }, [path], r, {}, 'profiledSpline', undefined, { ["path:" + path.id]: { finalTrajectory: trajectory } });
       const snapshot = () => {
         const rel = (t: number) => name === 'pathAndCommands' ? +(t - (t > 0.3 ? T : 0)).toFixed(12) : t;
         return { steps: run.steps.map((s: Record<string, number | string>) => [s.nodeId, s.kind, rel(s.t0 as number), rel(s.t1 as number), s.timing]),

@@ -593,8 +593,10 @@ details[open]>summary::after{transform:translateY(-2px) rotate(45deg)}
 .ctxmenu-i:hover{background:var(--bg-3)}
 .ctxmenu-i.danger{color:var(--bad-txt)}
 .ctxmenu-i.danger:hover{background:var(--bad-soft)}
+.ctxmenu-i:disabled{color:var(--txt-3);cursor:default}
+.ctxmenu-i:disabled:hover{background:none}
 .ctxmenu-ic{display:flex;color:var(--txt-3)}
-.ctxmenu-i:hover .ctxmenu-ic{color:var(--txt)}
+.ctxmenu-i:hover:not(:disabled) .ctxmenu-ic{color:var(--txt)}
 .ctxmenu-sep{height:1px;margin:4px 2px;background:var(--line)}
 .ctxmenu-k{margin-left:auto;color:var(--txt-3);font-size:11px}
 /* Only the first takes the free space, so a key hint ends at the check column in every row. */

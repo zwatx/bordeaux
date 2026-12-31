@@ -461,6 +461,16 @@ describe('a duplicated robot shares its original\'s estimates until it changes t
     expect(listCommandUses(copy).at(-1)!.estimate).toMatchObject({ currentA: 30, source: 'inherited' });
   });
 
+  it('counts a repeated step and path once, since one estimate covers every pass', () => {
+    const start = original(), plan = trajectory(), length = plan.samples.at(-1)!.t;
+    const invocation = use('spinUp', { robot: [30, 1] });
+    const pass = (t0: number) => ({ t0, t1: t0 + length, doc: start.paths[0], trajectory: plan });
+    const once = analyzeRoutinePower(start.robot, [pass(0)], length, [{ t0: 0, t1: 0, invocation }])!.commandUses;
+    const twice = analyzeRoutinePower(start.robot, [pass(0), pass(length)], 2 * length, [{ t0: 0, t1: 0, invocation }, { t0: length, t1: length, invocation }])!.commandUses;
+    expect(once.uses).toBeGreaterThan(1);
+    expect(twice).toEqual(once);
+  });
+
   it('saves which robots a robot shares estimates from, bounded like robot ids, and plans the same after reopening', () => {
     const copy = duplicateRobot(duplicateRobot(original(), 'robot'), 'robot');
     const second = copy.activeRobotId!;

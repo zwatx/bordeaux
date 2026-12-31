@@ -4,7 +4,10 @@ import { createStarterProject } from "../core/project/defaults";
 import { projectRobots, selectRobot } from "../core/project/robots";
 import type { BordeauxProject } from "../core/types";
 import { openProjectFolderSource, readProjectSource, saveTargetForOpenedProject, workspaceContinuesLegacyFile, PROJECT_WORKSPACE_FILE, type ProjectReadOptions, type ProjectSourceEvidence } from "./projectFiles";
-export interface ProjectSelectionReadOptions extends ProjectReadOptions { requireSource?: boolean }
+export interface ProjectSelectionReadOptions extends ProjectReadOptions {
+  /** Refuse a folder without a project source instead of starting a new one; "if-authored" still starts one in a folder that never held a project. */
+  requireSource?: boolean | "if-authored";
+}
 
 export interface ProjectSelection {
   project: BordeauxProject;
@@ -21,10 +24,25 @@ async function lstatIfPresent(filePath: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
 }
 
+async function holdsProjectDocuments(folder: string): Promise<boolean> {
+  for (const [directory, extension] of [["Paths", ".path"], ["Routines", ".routine"], ["Robots", ".robot"]]) {
+    const names = await fs.readdir(path.join(folder, directory)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOTDIR") throw new Error(`${directory} must be a regular directory`);
+      if (error.code !== "ENOENT") throw error;
+      return [] as string[];
+    });
+    if (names.some(name => name.toLowerCase().endsWith(extension))) return true;
+  }
+  return false;
+}
+
 export async function loadProjectFolderSelection(folder: string, options: ProjectSelectionReadOptions = {}): Promise<ProjectSelection> {
   const opened = await openProjectFolderSource(folder, options);
   options.assertCurrent?.();
-  if (options.requireSource && !opened.project) throw Object.assign(new Error("The project source is no longer available"), { code: "ENOENT" });
+  if (options.requireSource && !opened.project) {
+    if (options.requireSource === true) throw Object.assign(new Error("The project source is no longer available"), { code: "ENOENT" });
+    if (await holdsProjectDocuments(folder)) throw Object.assign(new Error(`This folder has path, routine or robot files but no ${PROJECT_WORKSPACE_FILE}, so it can't be opened as a project`), { code: "ENOENT" });
+  }
   return { project: { ...(opened.project ?? createStarterProject()), name: path.basename(path.resolve(folder)) },
     sourceEvidence: opened.sourceEvidence, projectPath: opened.projectPath, folderPath: folder, recentPath: folder, legacyFile: opened.legacyFile ?? null };
 }

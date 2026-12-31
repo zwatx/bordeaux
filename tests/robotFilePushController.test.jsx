@@ -257,6 +257,24 @@ describe('SFTP file push controller', () => {
     expect(bridge.useRobotFileEndpoint).not.toHaveBeenCalled();
     upload.resolve({ state: 'transferred', files: preview.files, directory: connection.endpoint.directory }); await confirming;
   });
+  it('keeps an address saved for one project out of the next', async () => {
+    props.onEndpointChosen = vi.fn();
+    const saved = deferred();
+    bridge.saveRobotFileSettings = vi.fn(() => saved.promise);
+    await ready();
+    const saving = render().saveSettings();
+    props.projectKey = 'next'; render();
+    saved.resolve(connection); await saving;
+    expect(render()).toMatchObject({ phase: 'idle', settings: connection });
+    expect(props.onEndpointChosen).not.toHaveBeenCalled();
+  });
+  it('reports whether a switch succeeded', async () => {
+    bridge.useRobotFileEndpoint = vi.fn(async () => connection);
+    await ready();
+    expect(await render().useEndpoint(connection.endpoint)).toBe(true);
+    bridge.useRobotFileEndpoint = vi.fn(async () => { throw new Error('refused'); });
+    expect(await render().useEndpoint(connection.endpoint)).toBe(false);
+  });
   it('saves only a new push folder, without reporting it as a robot address', async () => {
     props.onEndpointChosen = vi.fn();
     await ready();
@@ -612,6 +630,31 @@ describe('robot details in a push', () => {
     await render().requestPush({ kind: 'paths', pathIds: [pathId] });
     expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: true });
     expect(render().preview.robotFile).toMatchObject({ status: 'changed', included: true });
+  });
+  it('keeps the choice about the robot details when preparing again after a failure', async () => {
+    const { createDemoProject } = await import('../src/core/project/defaults');
+    project = createDemoProject();
+    const pathId = project.paths[0].id;
+    const c = await ready(); await c.requestPush({ kind: 'paths', pathIds: [pathId] });
+    bridge.prepareRobotFiles.mockRejectedValueOnce(new Error('Robot unreachable'));
+    const { operationId, robotFile: { included } } = render().preview;
+    await render().includeRobotFile(operationId, !included);
+    expect(render()).toMatchObject({ phase: 'failed', canRetry: true });
+    await render().retry();
+    expect(render().phase).toBe('review');
+    expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: !included });
+    render().close();
+    await render().requestPush({ kind: 'paths', pathIds: [pathId] });
+    expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: included });
+  });
+  it('opens the connection instead of the last push receipt, and keeps a waiting review', async () => {
+    await prepare();
+    render().close(); render().openConnection();
+    expect(render()).toMatchObject({ open: true, phase: 'review', preview });
+    await render().confirmPush();
+    expect(render().phase).toBe('transferred');
+    render().close(); render().openConnection();
+    expect(render()).toMatchObject({ open: true, phase: 'idle', result: null, connection });
   });
 
   it('forgets what the robot held under the robot file after a push that included it failed', async () => {

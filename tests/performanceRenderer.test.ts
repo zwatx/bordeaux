@@ -135,10 +135,10 @@ describe('routine performance', () => {
     const routine = { nodes: [{ id: 'first', type: 'path', ref: path.id }, { id: 'repeat', type: 'path', ref: path.id }] };
     const derive = vi.spyOn(PM, 'derivePath');
     const { trajectory } = fixture();
-    const plans = { [path.id]: { finalTrajectory: trajectory } };
+    const plans = { ["path:" + path.id]: { finalTrajectory: trajectory } };
     const build = () => AUTO.buildRun(routine, project.paths, project.robot, {}, project.plannerId, undefined, plans);
     expect(build().total).toBe(8);
-    plans[path.id] = { finalTrajectory: { ...trajectory, totalTimeS: 6 } };
+    plans["path:" + path.id] = { finalTrajectory: { ...trajectory, totalTimeS: 6 } };
     expect(build().total).toBe(12);
     expect(derive).not.toHaveBeenCalled();
   });

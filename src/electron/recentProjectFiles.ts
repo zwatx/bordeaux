@@ -96,7 +96,7 @@ export async function listRecentProjects(projects: readonly string[]): Promise<R
       if (!stat) {
         // A migrated legacy file may have been removed after its workspace was
         // committed. Keep the same recovery behavior as the legacy opener.
-        const selection = await loadProjectSelection(projectPath, { recordOpened: false });
+        const selection = await loadProjectSelection(projectPath, { recordOpened: false, requireSource: "if-authored" });
         return { ...entry, name: selection.project.name, location: { folderPath: selection.folderPath, projectPath: selection.projectPath, ...(selection.legacyFile ? { legacyFile: selection.legacyFile } : {}) } };
       }
       if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) return unavailable("invalid", "unsafe-entry", "Choose a regular project file or folder");
@@ -104,7 +104,7 @@ export async function listRecentProjects(projects: readonly string[]): Promise<R
       const limit = isWorkspace ? MAX_WORKSPACE_FILE_BYTES : MAX_PROJECT_FILE_BYTES;
       if (stat.isFile() && stat.size > limit) return unavailable("invalid", "size-limit", "Project exceeds the file size limit");
       if (stat.isFile() && !looksLikeFile) return unavailable("invalid", "invalid-project", "Choose a Bordeaux project file");
-      const selection = await loadProjectSelection(projectPath, { recordOpened: false });
+      const selection = await loadProjectSelection(projectPath, { recordOpened: false, requireSource: "if-authored" });
       return { ...entry, name: selection.project.name, location: { folderPath: selection.folderPath, projectPath: selection.projectPath, ...(selection.legacyFile ? { legacyFile: selection.legacyFile } : {}) } };
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
