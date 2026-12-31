@@ -127,7 +127,8 @@ function EndsSection({ node, routine, catalog, set }) {
         onChange: (timeoutS) => write({ timeoutS }) }),
       FieldLabel('When the limit is reached'),
       h(Seg, { ariaLabel: 'When the limit is reached', value: ends.onTimeout || '', onChange: (onTimeout) => write({ onTimeout }),
-        options: [{ v: 'continue', label: 'Continue', disabled: consumer, title: consumer ? 'A result needs the command to finish.' : undefined }, { v: 'endRoutine', label: 'End routine' }] })));
+        options: [{ v: 'continue', label: 'Continue', disabled: consumer, title: consumer ? 'A result needs the command to finish.' : undefined }, { v: 'endRoutine', label: 'End routine' }] }),
+      Hint('Robot runtime support is required before export.')));
 }
 
 /** Check a completed command's typed result at the end of each pass. */
@@ -250,12 +251,14 @@ export function StepInspector(props) {
   const routine = props.routine || { nodes: node ? [node] : [] };
   const catalog = robotProject && robotProject.catalog;
   const [unwrapReason, setUnwrapReason] = React.useState('');
+  // A repeat's count while it runs until an output, so switching back restores it.
+  const fixedCounts = React.useRef({});
   React.useEffect(() => setUnwrapReason(''), [node?.id]);
   // Change command ranks and groups commands exactly like Add, including use in this routine and project.
   const usage = React.useMemo(() => commandUsage(props.routines, paths, routine), [props.routines, paths, routine]);
   if (!node) return null;
   // Command and output problems are explained once, beside their recovery control (picker or branch editor).
-  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only'] : node.type === 'repeat' ? ['stop-schema-changed'] : [];
+  const OWNED = node.type === 'function' ? ['command-unavailable', 'output-unavailable', 'output-schema-changed', 'loop-output-unavailable', 'loop-schema-changed', 'loop-path-only', 'command-arguments'] : node.type === 'repeat' ? ['stop-schema-changed'] : [];
   const issues = (props.issues || []).filter((issue) => issue.nodeId === node.id && !OWNED.includes(issue.code));
   const set = (patch) => acq.set(node.id, patch);
   const seg = (run?.segs || []).find((s) => s.nodeId === node.id);
@@ -330,8 +333,12 @@ export function StepInspector(props) {
     body = h(React.Fragment, null,
       FieldLabel('Repeat mode'),
       h(Seg, { ariaLabel: 'Repeat mode', value: dynamic ? 'dynamic' : 'fixed', options: [{ v: 'fixed', label: 'Fixed count' }, { v: 'dynamic', label: 'Until output', title: 'Repeat until a completed command output matches' }],
-        onChange: (mode) => set(mode === 'dynamic' ? { times: undefined, until: node.until?.source === 'output' ? node.until
-          : { source: 'output', nodeId: node.nodes.findLast(child => child.type === 'function' && child.cat === 'command')?.id || '', output: '', operator: 'eq' } } : { times: 2 }) }),
+        onChange: (mode) => {
+          if (mode === 'dynamic') fixedCounts.current[node.id] = node.times;
+          const stop = node.until, unfinished = stop?.source === 'output' && !(stop.nodeId && stop.output && stop.schema);
+          set(mode === 'dynamic' ? { times: undefined, until: node.until?.source === 'output' ? node.until
+          : { source: 'output', nodeId: node.nodes.findLast(child => child.type === 'function' && child.cat === 'command')?.id || '', output: '', operator: 'eq' } } : { times: fixedCounts.current[node.id] ?? 2, ...(unfinished ? { until: undefined } : {}) });
+        } }),
       !dynamic && h(CommandParameterEditor, { key: node.id + ':times', id: 'routine-repeat-times-' + safeControlId(node.id), label: node.until ? 'Most passes' : 'Passes',
         schema: { kind: 'integer' }, parameter: { min: 1, max: 50 }, value: node.times, onChange: (times) => set({ times }) }),
       h(RepeatStop, { node, catalog, set }),
@@ -426,6 +433,9 @@ export function StepInspector(props) {
       // A catalog LabVIEW couldn't read hasn't lost the command; its reason names the fix.
       catalog && invocationId && !selected && h('div', { className: 'cmd-project-error', role: 'status' }, emptyCatalogFact(catalog, 'This saved command is missing from the linked catalog.')),
       selected && !selected.labviewConnector && h('div', { className: 'cmd-project-error', role: 'status' }, 'Refresh commands to load this command’s inputs before exporting.'),
+      (props.issues || []).some((issue) => issue.nodeId === node.id && issue.code === 'command-arguments') && h('div', { className: 'cmd-schema-warning', role: 'status' },
+        h('span', null, 'Saved arguments no longer match this command.'),
+        h('button', { className: 'qbtn', type: 'button', onClick: () => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: argumentsValue } }) }, 'Use current defaults')),
       selected && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         parameters.length === 0 ? h('div', { className: 'cmd-empty-params' }, 'No parameters')
           : parameters.map((parameter) => h(CommandParameterEditor, {

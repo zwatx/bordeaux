@@ -1,6 +1,6 @@
 import { routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
-import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
+import { commandInvocationValueErrors, robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
 import { PM } from "./pathMath";
 import { createRoutineNodeId } from "../../core/project/ids";
 import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
@@ -500,6 +500,10 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
         result.segs.push({ nodeId: it.node.id, occurrenceId: it.occurrenceId, passStack: it.passStack, timing, kind: it.kind, label, idxLabel,
           pts: dp.pts, t0: t, t1: t + dur, deriv: dp.deriv, trajectory: dp.trajectory, doc: dp.doc });
         extras = { segIdx: result.segs.length - 1, idxLabel, label, dist: dp.trajectory ? dp.trajectory.totalDistanceM : dp.deriv.sample.length };
+        // The robot starts where its first path does, so steps before that path show it waiting there.
+        if (!previousPath && startPose && !result.steps.some((step) => step.kind === 'runtime')) {
+          for (const step of result.steps) if (step.segIdx == null) step.pose = { ...startPose, speed: 0 };
+        }
         lastPose = dp.trajectory ? trajectoryPoseAt(dp.trajectory, dp.total) : PM.poseAtTime(dp.total, dp.pts, dp.deriv.prof, dp.deriv.anchors, dp.deriv.mode, dp.deriv.rev);
         previousPath = it.node.id;
       } else if (it.kind === 'wait') {
@@ -930,6 +934,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
         const command = catalog?.commands?.find(command => command.id === node.invocation?.commandId);
         if (node.invocation?.commandId && !command) add(node, 'command-unavailable', unavailable('command'));
+        if (command?.parameters && commandInvocationValueErrors({ ...node.invocation, arguments: node.invocation.arguments || {} }, command).length) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
         const location = locations.get(node.id);
         const consumer = node.outputBranch || (location?.parent?.type === 'repeat' && location.parent.until?.source === 'output' && location.parent.until.nodeId === node.id);
         if (consumer && (node.ends?.endWhen || (node.ends?.timeoutS !== undefined && node.ends.onTimeout !== 'endRoutine'))) add(node, 'result-needs-completion', 'A result needs the command to finish.');
