@@ -89,7 +89,9 @@ import path from "node:path";
 // Editor, routine and robot page fixes and the LabVIEW deploy target measure 1,032,163 B (2026-12-31).
 // The rebuilt routine workspace (Add palette, step inspector, routine Flip and automatic previews) measures
 // 1,063,650 B with those fixes (2026-12-31); 1041 KiB keeps about 2.3 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1041 * 1024;
+// Dragging field handles with a finger on a touchscreen Mac (a scroll after the cursor jumps to the finger) measures
+// 1,066,322 B (2026-12-31); 1043 KiB keeps about 1.6 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1043 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.

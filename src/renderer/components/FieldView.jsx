@@ -8,9 +8,10 @@ import { PointerDrag } from "../hooks/usePointerDrag";
 import { PM } from "../lib/pathMath";
 import { facingOffsetDeg, tangentHandleUse } from "../lib/pathEditing";
 import { keyCommand } from "../lib/keyBindings";
-import { fieldWheelAction, fieldZoomLimits, pinchView, zoomViewAbout } from "../lib/zoom";
+import { fieldWheelAction, fieldZoomLimits, pinchView, wheelPixels, zoomViewAbout } from "../lib/zoom";
 import { useFieldScrollMode } from "../lib/fieldScroll";
-import { CENTRED_HANDLE_ROLES, SECONDARY_DRAG_ROLES, TOUCH_HANDLE_ROLES, TOUCH_REACH_PX, TOUCH_SLOP_PX, isDirectPointer, isHandleSized, pickTouchHandle } from "../lib/fieldTouch";
+import { CENTRED_HANDLE_ROLES, FINGER_DRAG_ROLES, SECONDARY_DRAG_ROLES, TOUCH_HANDLE_ROLES, TOUCH_REACH_PX, TOUCH_SLOP_PX, isDirectPointer, isHandleSized, pickTouchHandle } from "../lib/fieldTouch";
+import { claimFinger, isFingerEvent } from "../lib/inputModality";
 import { UI } from "./ui";
 import { isWholeIssue, plainProblem } from './planProblems';
 import { placeProblemBadges, placeFieldLabel, fieldTextWidth, problemBadgeIndexes, problemCaption } from './fieldProblems';
@@ -29,6 +30,16 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
   /** The fitted view, shown as 100%: the field image with a 90 px margin. */
   const FIT_VIEW = { x: X0 - 90, y: Y0 - 90, w: X1 - X0 + 180, h: Y1 - Y0 + 180 };
   const ZOOM_LIMITS = fieldZoomLimits(IMG_W);
+  // The pointer id of a finger drag that a touchscreen Mac delivered as scrolling; no real pointer uses it.
+  const FINGER_SCROLL_POINTER = 0x7ffffff0;
+  // How long such a finger may rest, which sends nothing, before its drag is finished, in ms.
+  const FINGER_REST_MS = 3000;
+  const releaseFingerScroll = (s) => {
+    clearTimeout(s.timer);
+    window.removeEventListener('mousemove', s.away, true);
+    window.removeEventListener('pointerdown', s.stop, true);
+    window.removeEventListener('keydown', s.stop, true);
+  };
 
   // muted semantic colors (reserved for meaning, low saturation)
   /** Length of each camera wedge drawn at the playhead, meters. It shows direction, not how far the camera reads. */
@@ -258,6 +269,8 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
     const pinchFrame = useRef(0);
     // Where a finger or long press grabbed a handle, from the pointer to the handle's centre in screen pixels.
     const pressGrab = useRef(null);
+    // A finger dragging on a touchscreen Mac, which arrives as scrolling from where the finger landed (see onWheel).
+    const fingerScroll = useRef(null);
     const isTank = drive === 'tank';
 
     const W2P = worldToFieldImage;
@@ -503,13 +516,13 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
     };
 
     // A fingertip covers more than a 13 px waypoint, so a finger beside a handle takes the nearest one.
-    const touchHandleAt = (event) => {
+    const touchHandleAt = (event, partsOnly) => {
       const svg = svgRef.current;
       if (!svg) return null;
       const candidates = [];
       svg.querySelectorAll('[data-role]').forEach((item) => {
         const role = item.getAttribute('data-role');
-        if (!TOUCH_HANDLE_ROLES.has(role)) return;
+        if (!TOUCH_HANDLE_ROLES.has(role) || (partsOnly && item.querySelector('[data-role]'))) return;
         const box = item.getBoundingClientRect();
         candidates.push({ item, role, left: box.left, top: box.top, width: box.width, height: box.height });
       });
@@ -526,14 +539,15 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       // A finger, or a long press (a right press on a touchscreen Mac), beside a handle takes the nearest one, unless it
       // landed squarely on a handle, on the heading control (whose menu a right press opens), or a placement tool is
       // placing on empty field or a path.
-      const held = !routine && ((e.button === 2 && role !== 'head') || (e.button === 0 && e.pointerType === 'touch'));
+      const macFinger = isFingerEvent(e), finger = macFinger || isDirectPointer(e);
+      const held = !routine && ((e.button === 2 && role !== 'head') || (e.button === 0 && finger && e.pointerType !== 'pen'));
       const placing = tool !== 'select' && (!role || role === 'bg' || role === 'seg' || role === 'ins');
       if (held && !placing && !(TOUCH_HANDLE_ROLES.has(role) && t.getBoundingClientRect && isHandleSized(t.getBoundingClientRect()))) {
-        const handle = touchHandleAt(e);
+        const handle = touchHandleAt(e, macFinger);
         if (handle) { t = handle.item; role = handle.role; }
       }
       // Fingers and long presses keep hold where they grabbed, so the handle does not jump under the fingertip.
-      if (!routine && (e.button === 2 || isDirectPointer(e)) && CENTRED_HANDLE_ROLES.has(role) && t.getBoundingClientRect) {
+      if (!routine && (e.button === 2 || finger) && CENTRED_HANDLE_ROLES.has(role) && t.getBoundingClientRect) {
         const box = t.getBoundingClientRect();
         pressGrab.current = { dx: box.left + box.width / 2 - e.clientX, dy: box.top + box.height / 2 - e.clientY };
       }
@@ -645,7 +659,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       const context = contextRef.current;
       // A finger, pen or long press must travel a little before it moves anything, so a tap never nudges what it selects.
       drag.current = { ...context, pressSelection: context.selectionKey, press: { cx: event.clientX, cy: event.clientY },
-        slop: isDirectPointer(event) || event.button === 2 ? TOUCH_SLOP_PX : 0, grab: pressGrab.current, ...next };
+        slop: isDirectPointer(event) || event.button === 2 || isFingerEvent(event) ? TOUCH_SLOP_PX : 0, grab: pressGrab.current, ...next };
       drag.current.owner = createFieldGestureOwner(editStore, doc.id, () => pointerDrag.cancel({ flush: false }));
     };
     const ownsContext = (d) => {
@@ -792,13 +806,72 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       d?.owner.dispose();
       if (d && d.role === 'newrange') setPreview(null);
       if (owned) resolveEdit(d);
+      if (d && fingerScroll.current?.drag === d) endFingerScroll();
+    };
+    // A touchscreen Mac sends a dragging finger as scrolling from where it landed, without moving the cursor. One that
+    // lands on or beside a handle drags it, through the ordinary drag path, as a pointer that the scrolling moves; one
+    // anywhere else pans, whatever "Scrolling on the field" says. The gesture ends when the cursor leaves that point (the
+    // Mac puts it back once the finger lifts), on any press or key, or once the finger has rested for a while.
+    const fingerHandleAt = (x, y) => {
+      const svg = svgRef.current;
+      if (routine || !svg) return null;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !svg.contains(hit)) return null;
+      const item = hit.closest('[data-role]');
+      if (item && FINGER_DRAG_ROLES.has(item.getAttribute('data-role'))) return item;
+      // The heading control's box covers half its waypoint, so only its parts attract a finger here.
+      const near = touchHandleAt({ clientX: x, clientY: y }, true);
+      return near && FINGER_DRAG_ROLES.has(near.role) ? near.item : null;
+    };
+    const endFingerScroll = () => {
+      const s = fingerScroll.current;
+      if (!s) return;
+      fingerScroll.current = null;
+      releaseFingerScroll(s);
+      const d = drag.current;
+      if (!s.dragging || !d || d !== s.drag) return;
+      // A finger that rested without dragging is not a tap: it neither cycles a waypoint's visits nor counts toward a double tap.
+      if (!d.moved) { d.inspectItem = null; d.cycleWaypoint = false; }
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: FINGER_SCROLL_POINTER, pointerType: 'touch', clientX: s.x, clientY: s.y }));
+    };
+    const startFingerScroll = (e) => {
+      const svg = svgRef.current;
+      const s = { origin: { x: e.clientX, y: e.clientY }, x: e.clientX, y: e.clientY, dragging: false, drag: null, timer: 0 };
+      s.away = (event) => { if (Math.hypot(event.clientX - s.origin.x, event.clientY - s.origin.y) > 2) endFingerScroll(); };
+      s.stop = () => endFingerScroll();
+      fingerScroll.current = s;
+      window.addEventListener('mousemove', s.away, true);
+      window.addEventListener('pointerdown', s.stop, true);
+      window.addEventListener('keydown', s.stop, true);
+      const handle = fingerHandleAt(e.clientX, e.clientY);
+      if (handle) onDown({ target: handle, currentTarget: svg, pointerId: FINGER_SCROLL_POINTER, pointerType: 'touch', button: 0, buttons: 1,
+        clientX: e.clientX, clientY: e.clientY, timeStamp: e.timeStamp, width: 0, shiftKey: false, altKey: false, preventDefault() {} });
+      if (handle && drag.current && drag.current.role !== 'bg') { s.dragging = true; s.drag = drag.current; }
+      claimFinger();
+      return s;
     };
     // Pinch and Ctrl/⌘+scroll zoom about the pointer; plain scrolling pans or zooms as "Scrolling on the field" says.
     const onWheel = (e) => {
       e.preventDefault();
       const svg = svgRef.current, ctm = svg?.getScreenCTM();
       if (!ctm) return;
-      const action = fieldWheelAction(e, scrollMode, svg.clientHeight || window.innerHeight);
+      const height = svg.clientHeight || window.innerHeight;
+      const zoomKey = e.ctrlKey || e.metaKey;
+      let s = fingerScroll.current;
+      if (s && (zoomKey || Math.hypot(e.clientX - s.origin.x, e.clientY - s.origin.y) > 2)) { endFingerScroll(); s = null; }
+      if (!s && !zoomKey && isFingerEvent(e)) s = startFingerScroll(e);
+      if (s) {
+        clearTimeout(s.timer);
+        s.timer = setTimeout(endFingerScroll, FINGER_REST_MS);
+        if (s.dragging) {
+          // Scrolling moves content with the finger, so the finger has travelled against the scroll.
+          s.x -= wheelPixels(e.deltaX, e.deltaMode, height);
+          s.y -= wheelPixels(e.deltaY, e.deltaMode, height);
+          window.dispatchEvent(new PointerEvent('pointermove', { pointerId: FINGER_SCROLL_POINTER, pointerType: 'touch', clientX: s.x, clientY: s.y, shiftKey: e.shiftKey }));
+          return;
+        }
+      }
+      const action = fieldWheelAction(e, s ? 'pan' : scrollMode, height);
       if (action.kind === 'pan') {
         if (!action.dx && !action.dy) return;
         setView((current) => ({ ...current, x: current.x + action.dx / ctm.a, y: current.y + action.dy / ctm.d }));
@@ -816,7 +889,13 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       if (!svg) return undefined;
       const listener = (event) => wheelRef.current(event);
       svg.addEventListener('wheel', listener, { passive: false });
-      return () => svg.removeEventListener('wheel', listener);
+      return () => {
+        svg.removeEventListener('wheel', listener);
+        const s = fingerScroll.current;
+        if (!s) return;
+        fingerScroll.current = null;
+        releaseFingerScroll(s);
+      };
     }, []);
 
     // Two fingers pan and zoom the field together. A drag that already moved something keeps its single finger.
