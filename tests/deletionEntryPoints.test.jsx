@@ -82,7 +82,7 @@ describe('actual library deletion entry points',()=>{
  it('supplies the real opening trigger to the actual native LibraryMenu effect',()=>{
   const component=source.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='LibraryMenu').getText(source);
   const effects=[],trigger={},element={showPopover:vi.fn(),addEventListener:vi.fn(),removeEventListener:vi.fn(),style:{},getBoundingClientRect:()=>({width:224,height:100}),querySelector:()=>({focus:vi.fn()})};
-  const Menu=new Function('useRef','useEffect','h','window',component+';return LibraryMenu;')(()=>({current:element}),fn=>effects.push(fn),(type,props)=>({type,props}),{innerWidth:1100,innerHeight:720});
+  const Menu=new Function('useRef','useEffect','h','window',component+';return LibraryMenu;')(()=>({current:element}),fn=>effects.push(fn),(type,props)=>({type,props}),{innerWidth:1100,innerHeight:720,addEventListener(){},removeEventListener(){}});
   const rendered=Menu({id:'native-menu',menu:{trigger,name:'A',top:100,left:10},close:vi.fn()});effects[0]();
   expect(rendered.props.id).toBe('native-menu');expect(element.showPopover).toHaveBeenCalledExactlyOnceWith({source:trigger});
  });
