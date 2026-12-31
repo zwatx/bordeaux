@@ -142,6 +142,24 @@ describe("project departure admission and receipts", () => {
     expect(f.coordinator.snapshot().permit?.basis).toBe("discard");
   });
 
+  it("lets the person choose and confirm a discard when the checkpoint was refused before it began", () => {
+    const f = fixture(), r = f.request();
+    expect(f.respond(r, { outcome: "choosing" })).toBe(false);
+    f.respond(r, { outcome: "draining" });
+    expect(f.respond(r, { outcome: "discard", confirmed: true })).toBe(false);
+    expect(f.respond(r, { outcome: "choosing" })).toBe(true);
+    vi.advanceTimersByTime(30_000); expect(f.callbacks.onFallback).not.toHaveBeenCalled();
+    expect(f.respond(r, { outcome: "recovery", receiptId: "none", operationId: "none", snapshotRevision: 7 })).toBe(false);
+    expect(f.respond(r, { outcome: "discard", confirmed: false })).toBe(false);
+    expect(f.respond(r, { outcome: "discard", confirmed: true })).toBe(true);
+    expect(f.coordinator.snapshot().permit?.basis).toBe("discard");
+  });
+
+  it("cannot choose while a checkpoint is still being written", () => {
+    const f = fixture(), r = f.request(); f.respond(r, { outcome: "draining" }); f.begin(r);
+    expect(f.respond(r, { outcome: "choosing" })).toBe(false);
+  });
+
   it("a new Save-copy checkpoint makes the prior receipt unusable", () => {
     const f = fixture(), r = f.request(), first = f.begin(r), oldReceipt = f.recovery(first);
     f.coordinator.finishCheckpoint(first, "failed"); f.respond(r, { outcome: "choosing" });
