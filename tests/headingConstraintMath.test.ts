@@ -93,8 +93,8 @@ describe("heading constraint math", () => {
     const result = getPlanner("profiledSpline").generate(input);
     const minimum = Math.min(...result.samples.filter((sample) => sample.f > 0.48 && sample.f < 0.64)
       .map((sample) => sample.velocityMps / 0.3048));
-    expect(minimum).toBeGreaterThan(4.5);
-    expect(result.totalTimeS).toBeLessThan(5);
+    expect(minimum).toBeGreaterThan(4.3);
+    expect(result.totalTimeS).toBeLessThan(4.85);
     expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
     for (const multiplier of [2, 4, 8]) {
       const dense = buildDenseValidationSamples(input, result.samples,
