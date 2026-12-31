@@ -16,7 +16,8 @@
 // - Chromium's own trackpad pinch (synthesized as a mouse-source pinch gesture) zooms the wrong way or not at all.
 // - On a touchscreen Mac, which sends a dragging finger as scrolling after jumping the cursor to it, a finger on or
 //   beside a waypoint pans instead of dragging it, a finger on empty field zooms, or a trackpad scroll with the cursor
-//   over a waypoint drags it instead of panning. A tap there beside a waypoint does not select it.
+//   over a waypoint drags it instead of panning. A tap there beside a waypoint does not select it. A finger that rests
+//   mid-drag drops the waypoint, or scrolling left over after it lifts moves the field.
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -291,6 +292,26 @@ app.whenReady().then(async () => {
       await key('z', ['meta']);
       await wait(async () => { const now = (await waypoints())[2]; return Math.hypot(now.x - macWp.x, now.y - macWp.y) < 0.5; }, 'one Undo restores the Mac finger drag');
       checks.push(`${width}: a touchscreen Mac finger beside a waypoint drags it (scrolling after a cursor jump); one Undo`);
+
+      // The same finger rests mid-drag, then lifts while its scrolling is still running down: the waypoint keeps following
+      // until the lift, and what is left over moves neither it nor the field.
+      await fit();
+      await cursorTo(home); await fingerJump(macFrom);
+      for (let i = 0; i < 5; i++) { await wheel(macFrom, -6, -4); await delay(12); }
+      await delay(1500);
+      for (let i = 0; i < 5; i++) { await wheel(macFrom, -6, -4); await delay(12); }
+      await dbg.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: home.x, y: home.y });
+      for (let i = 0; i < 4; i++) await wheel(home, -8, -8);
+      await delay(250);
+      const restMoved = (await waypoints())[2];
+      near(restMoved.x - macWp.x, 60, 2.5, 'A resting Mac finger keeps its waypoint in x'); near(restMoved.y - macWp.y, 40, 2.5, 'A resting Mac finger keeps its waypoint in y');
+      assert.deepEqual(await viewBox(), vbMac, 'Scrolling left over after the finger lifts does not move the field');
+      await wheel(home, 20, 0);
+      await wait(async () => (await viewBox()).x !== vbMac.x, 'a later scroll pans again');
+      await key('z', ['meta']);
+      await fit();
+      await wait(async () => { const now = (await waypoints())[2]; return Math.hypot(now.x - macWp.x, now.y - macWp.y) < 0.5; }, 'one Undo restores the rested drag');
+      checks.push(`${width}: a Mac finger can rest mid-drag, and leftover scrolling after it lifts moves nothing`);
 
       // A trackpad scroll with the cursor (moved there, not jumped) over a waypoint pans and leaves the waypoint alone.
       await fit(); await delay(300);
