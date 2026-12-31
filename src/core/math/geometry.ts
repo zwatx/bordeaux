@@ -211,10 +211,16 @@ export function sample(waypoints: readonly Waypoint[], perSeg = 60, trackWaypoin
     const incomingDD = bezDD(pointOf(previous), previous.nextC, waypoint.prevC, point, 1);
     const outgoingD = bezD(point, waypoint.nextC, next.prevC, pointOf(next), 0);
     const outgoingDD = bezDD(point, waypoint.nextC, next.prevC, pointOf(next), 0);
-    if (Math.hypot(incomingD.x, incomingD.y) < 1e-6 || Math.hypot(outgoingD.x, outgoingD.y) < 1e-6) continue;
-    smoothJointCurvature.set(i, 0.5 * (
-      signedCurvature(incomingD, incomingDD) + signedCurvature(outgoingD, outgoingDD)
-    ));
+    const incomingSpeed2 = incomingD.x * incomingD.x + incomingD.y * incomingD.y;
+    const outgoingSpeed2 = outgoingD.x * outgoingD.x + outgoingD.y * outgoingD.y;
+    if (incomingSpeed2 < 1e-12 || outgoingSpeed2 < 1e-12) continue;
+    // Weight each side by |B'|^2 so the quintic lift splits normal
+    // second-derivative shifts (|B'|^2 * delta_kappa) equally instead of
+    // amplifying a short leg's curvature across a long adjacent handle.
+    smoothJointCurvature.set(i, (
+      incomingSpeed2 * signedCurvature(incomingD, incomingDD)
+      + outgoingSpeed2 * signedCurvature(outgoingD, outgoingDD)
+    ) / (incomingSpeed2 + outgoingSpeed2));
   }
 
   for (let i = 0; i < segs; i++) {
@@ -327,7 +333,13 @@ export function autoHandles(waypoints: readonly ControlPoint[], i: number) {
   let dx = next.x - prev.x, dy = next.y - prev.y;
   const len = Math.hypot(dx, dy) || 1;
   dx /= len; dy /= len;
-  const handle = Math.max(0.6, len * 0.28);
+  const base = Math.max(0.6, len * 0.28);
+  const prevDist = i > 0 ? Math.hypot(w.x - prev.x, w.y - prev.y) : Infinity;
+  const nextDist = i < waypoints.length - 1 ? Math.hypot(next.x - w.x, next.y - w.y) : Infinity;
+  const adj = Math.min(prevDist > 0 ? prevDist : Infinity, nextDist > 0 ? nextDist : Infinity);
+  // Symmetric handles capped at 0.75 of the shorter positive adjacent leg keep
+  // collinear segments monotone without collapsing exact duplicate waypoints.
+  const handle = Number.isFinite(adj) ? Math.min(base, adj * 0.75) : base;
   return {
     prevC: { x: w.x - dx * handle, y: w.y - dy * handle },
     nextC: { x: w.x + dx * handle, y: w.y + dy * handle },

@@ -48,6 +48,8 @@ export interface AffineScalarAccelerationConstraint {
 export interface ReachabilityInput {
   positions: readonly number[];
   velocityLimits: readonly number[];
+  /** Optional upper speed preferences, relaxed only where coupled constraints require it. */
+  preferredVelocityLimits?: readonly number[];
   accelerationLimits: readonly number[];
   decelerationLimits: readonly number[];
   freeSpeeds: readonly number[];
@@ -96,8 +98,9 @@ export interface ReachabilityViolation {
 export interface ReachabilityOptions {
   /**
    * Never fail on infeasible limits: clamp to the least-infeasible speed at
-   * each failing interval, continue, and report the violations. Results for
-   * feasible inputs are identical to the strict solve.
+   * each failing interval, continue, and report the violations. Ignores
+   * `preferredVelocityLimits` so diagnostics report only physical limits;
+   * without preferences, results for feasible inputs match the strict solve.
    */
   soft?: boolean;
 }
@@ -965,11 +968,12 @@ export function solveReachabilityProfile(
   input: ReachabilityInput,
   options: ReachabilityOptions = {},
 ): ReachabilityResult {
-  const soft = options.soft === true;
-  const softRecords: SoftIntervalRecord[] = [];
   const count = input.positions.length;
   if (count < 2) return invalid("Reachability optimization requires at least two path samples.");
   if (input.velocityLimits.length !== count) return invalid("Velocity limit count must match path sample count.");
+  if (input.preferredVelocityLimits && input.preferredVelocityLimits.length !== count) {
+    return invalid("Preferred velocity limit count must match path sample count.");
+  }
   if (input.accelerationLimits.length !== count - 1
     || input.decelerationLimits.length !== count - 1
     || input.freeSpeeds.length !== count - 1) {
@@ -1031,6 +1035,40 @@ export function solveReachabilityProfile(
       }
     }
   }
+
+  const soft = options.soft === true;
+  const preferred = !soft ? input.preferredVelocityLimits : undefined;
+  if (preferred) {
+    const base: ReachabilityInput = { ...input, preferredVelocityLimits: undefined };
+    const tightLimits = input.velocityLimits.map((v, i) => (preferred[i] >= 0 ? Math.min(v, preferred[i]) : v));
+    const tight = solveReachabilityCore({ ...base, velocityLimits: tightLimits }, false);
+    if (tight.status === "optimal") return tight;
+    let iterations = tight.iterations;
+    const movingEndpoint = input.startVelocity > EPSILON || input.goalVelocity > EPSILON;
+    const floor = movingEndpoint ? new Array<number>(count).fill(0) : undefined;
+    const baseRes = solveReachabilityCore(base, false, floor);
+    iterations += baseRes.iterations;
+    if (baseRes.status !== "optimal" || !floor) return { ...baseRes, iterations };
+    const floored = solveReachabilityCore({
+      ...base,
+      velocityLimits: input.velocityLimits.map((v, i) => Math.min(
+        v,
+        Math.max(tightLimits[i], floor[i] > EPSILON ? floor[i] + 1e-5 : 0),
+      )),
+    }, false);
+    iterations += floored.iterations;
+    return { ...(floored.status === "optimal" ? floored : baseRes), iterations };
+  }
+  return solveReachabilityCore(input, soft);
+}
+
+function solveReachabilityCore(
+  input: ReachabilityInput,
+  soft: boolean,
+  endpointFloor?: number[],
+): ReachabilityResult {
+  const softRecords: SoftIntervalRecord[] = [];
+  const count = input.positions.length;
 
   const velocitySquaredLimits = input.velocityLimits.map((velocity) => velocity ** 2);
   let startSquared = input.startVelocity ** 2;
@@ -1196,6 +1234,23 @@ export function solveReachabilityProfile(
       ...(violations.length > 0 ? { reason: "Soft reachability exceeded one or more limits." } : {}),
       violations,
     };
+  }
+  if (endpointFloor) {
+    for (let i = 0; i < count; i += 1) endpointFloor[i] = Math.sqrt(Math.max(0, controllable[i].minimum));
+    if (input.startVelocity > EPSILON) {
+      let v2 = startSquared;
+      endpointFloor[0] = Math.max(endpointFloor[0], input.startVelocity);
+      for (let i = 0; i < count - 1 && v2 > EPSILON; i += 1) {
+        const ds = Math.max(0, input.positions[i + 1] - input.positions[i]);
+        const cap = velocitySquaredLimits[i + 1];
+        if (cap <= EPSILON) v2 = 0;
+        else if (ds > EPSILON) {
+          const c = controlBoundsForInterval(input, i, v2, ds, intervalGroups[i]);
+          v2 = c ? Math.min(cap, Math.max(0, v2 + 2 * c.minimum * ds)) : 0;
+        } else v2 = Math.min(v2, cap);
+        endpointFloor[i + 1] = Math.max(endpointFloor[i + 1], Math.sqrt(v2));
+      }
+    }
   }
   return {
     status: "optimal",

@@ -94,7 +94,10 @@ describe("heading constraint math", () => {
     const minimum = Math.min(...result.samples.filter((sample) => sample.f > 0.48 && sample.f < 0.64)
       .map((sample) => sample.velocityMps / 0.3048));
     expect(minimum).toBeGreaterThan(4.5);
-    expect(result.totalTimeS).toBeLessThan(4.85);
+    // Bounding swerve body-frame velocity rotation v^2*|kappa - theta'| on the
+    // rapid f=0.80-0.95 spin adds ~0.21 s while cutting closed-loop peak tracking
+    // error in simulation from 163 mm to 134 mm.
+    expect(result.totalTimeS).toBeLessThan(5.1);
     expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
     for (const multiplier of [2, 4, 8]) {
       const dense = buildDenseValidationSamples(input, result.samples,

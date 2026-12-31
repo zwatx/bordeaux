@@ -111,7 +111,9 @@ const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1041 * 1024;
 // Both together, the AprilTag layout and the search that keeps the drawn shape, measure 254,072 B (2026-11-25);
 // 250 KiB keeps about 2 KiB of headroom.
 // Command load windows in path and routine power estimates measure 257,809 B (2026-11-26); 254 KiB keeps about 2 KiB.
-const WORKER_JAVASCRIPT_BUDGET_BYTES = 254 * 1024;
+// Swerve body-frame velocity-rotation bound with coupled endpoint relaxation, monotone auto-handles and
+// speed-squared-weighted joint curvature measure 260,806 B (2026-12-31); 255 KiB keeps ~0.3 KiB of headroom.
+const WORKER_JAVASCRIPT_BUDGET_BYTES = 255 * 1024;
 // Native Windows chrome and the stable project/section header use a bounded 148 KiB CSS allowance.
 // Preserve the reviewed 4 KiB increment for point links and the inset Windows menu.
 // Direction controls, the routine scrubber and compact-label fixes measure 157,863 B.

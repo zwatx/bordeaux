@@ -347,6 +347,36 @@ export function buildReachabilityInput(
   const goalVelocity = input.path.waypoints.at(-1)?.stop
     ? 0
     : Math.min(profile.points.at(-1)!.velocity, Math.max(0, input.path.goalVel || 0));
+  // On swerve drives, rotating chassis velocity in the body frame
+  // (a_perp^b = v^2 * |kappa - theta'|) slews all modules under load.
+  const n = samples.length;
+  let preferredVelocityLimits: number[] | undefined;
+  if (input.robot.drive === "swerve") {
+    preferredVelocityLimits = new Array<number>(n).fill(Infinity);
+    const maxLat = input.path.constraints.maxCentripetalAccel;
+    const cap = (rate: number, linear: number) => rate <= EPSILON
+      ? Infinity
+      : Math.sqrt(Math.max(0, (maxLat !== undefined && maxLat > 0 ? Math.min(linear, maxLat) : linear) * DRIVETRAIN_SAFETY) / rate);
+    const tighten = (i: number, v: number) => { if (v < preferredVelocityLimits![i]) preferredVelocityLimits![i] = v; };
+    for (let i = 0; i < n; i += 1) {
+      const point = state.points[i];
+      if (!stationaryTurnBoundary(i)) {
+        const linear = Math.min(profile.intervals[i - 1]?.acceleration ?? Infinity, profile.intervals[i]?.acceleration ?? Infinity);
+        tighten(i, cap(Math.abs(point.curvatureInvM - point.headingDerivativeRadPerM), linear));
+      }
+      if (i + 1 < n && !trackedHeadingIntervals[i]) {
+        const after = state.points[i + 1], ds = after.s - point.s;
+        if (ds > EPSILON) {
+          const limit = cap(
+            Math.abs(interpolatePathPoint(point, after).curvatureInvM - (after.headingRad - point.headingRad) / ds),
+            profile.intervals[i].acceleration,
+          );
+          tighten(i, limit);
+          tighten(i + 1, limit);
+        }
+      }
+    }
+  }
   const angularIntervalVelocityLimits = samples.slice(1).map((sample, index) => {
     const before = samples[index];
     const distance = sample.s - before.s;
@@ -400,6 +430,7 @@ export function buildReachabilityInput(
       angularIntervalVelocityLimits[index] ?? Number.POSITIVE_INFINITY,
       state.points[index].stop ? 0 : Number.POSITIVE_INFINITY,
     )),
+    ...(preferredVelocityLimits ? { preferredVelocityLimits } : {}),
     // Keep the rounded trajectory inside the independently checked authored
     // envelope without weakening the limits used by final validation.
     accelerationLimits: profile.intervals.map((limits) => limits.acceleration * NUMERICAL_SAFETY),
