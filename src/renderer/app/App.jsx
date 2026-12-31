@@ -1848,7 +1848,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const setWaypointHeading = useCallback((i, deg) => mutate((d) => setWaypointFacing(d, i, deg)), [mutate]);
     // `manualSegment` also takes that segment's heading by hand, in the same edit.
     const faceWaypoint = useCallback((i, mode, manualSegment) => {
-      if (!docRef.current.waypoints[i]) return;
+      const { waypoints } = docRef.current;
+      if (!waypoints[i] || (mode === 'next' && !waypoints[i + 1]) || (mode === 'prev' && !waypoints[i - 1])) return;
       return commit((d) => {
         const w = d.waypoints[i]; let deg = w.theta || 0;
         if (mode === 'next' && d.waypoints[i + 1]) { const t = d.waypoints[i + 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
@@ -1860,8 +1861,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [commit, derived]);
     const headingMenu = useCallback((i, x, y, returnFocus) => {
       setHeadMenu({ x, y, returnFocus, items: [
-        { label: 'Face next waypoint', icon: 'compass', onClick: () => faceWaypoint(i, 'next') },
-        { label: 'Face previous waypoint', icon: 'compass', onClick: () => faceWaypoint(i, 'prev') },
+        { label: 'Face next waypoint', icon: 'compass', disabled: !docRef.current.waypoints[i + 1], onClick: () => faceWaypoint(i, 'next') },
+        { label: 'Face previous waypoint', icon: 'compass', disabled: !docRef.current.waypoints[i - 1], onClick: () => faceWaypoint(i, 'prev') },
         { label: 'Align to path tangent', icon: 'route', onClick: () => faceWaypoint(i, 'tangent') },
         { sep: true },
         { label: 'Type exact angle\u2026', icon: 'compass', onClick: () => { setOptimizationOpen(false); setComparison(null); setInspectorOpen(true); select('wp', i); } },
