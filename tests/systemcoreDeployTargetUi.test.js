@@ -18,7 +18,7 @@ function appEffects() {
   const changed = (previous, deps) => !previous || deps.some((value, i) => value !== previous.deps[i]);
   const update = vi.fn(async () => null);
   const sandbox = {
-    deployTargetEndpoint, SERVED_BY_ROBOT: false, projectKey: 1, project: { robots: [{}] },
+    deployTargetEndpoint, SERVED_BY_ROBOT: false, projectKey: 1, savedEndpoint: null, project: { robots: [{}] },
     robots: [{ selected: true, connection: practice }],
     sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
     robotProjectState: { status: 'ready', bookmarkId: 'link', operation: null },
@@ -148,6 +148,67 @@ it('never syncs after a refused switch', async () => {
   expect(update.mock.calls.every(([, endpoint]) => endpoint === null)).toBe(true);
 });
 
+it('follows an address saved again after a refused switch', async () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.pushController.useEndpoint.mockResolvedValue(false);
+  render();
+  await new Promise(setImmediate);
+  s.pushController.pairing = { endpoint: practice };
+  render();
+  expect(update.mock.calls.every(([, endpoint]) => endpoint === null)).toBe(true);
+  s.savedEndpoint = { projectKey: 1, endpoint: practice };
+  render();
+  render();
+  expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, practice);
+});
+
+it('follows the address saved in a project without a robot list, and never another project’s', () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.project = {};
+  s.robots[0].connection = undefined;
+  s.pushController.pairing = { endpoint: practice };
+  render();
+  render();
+  // Opening the project says nothing about which robot the current connection belongs to.
+  expect(update.mock.calls.every(([, endpoint]) => endpoint === null)).toBe(true);
+  s.savedEndpoint = { projectKey: 1, endpoint: practice };
+  render();
+  render();
+  expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, practice);
+  expect(s.pushController.useEndpoint).not.toHaveBeenCalled();
+  s.projectKey = 2;
+  s.sessionContext.current = { ...s.sessionContext.current, documentSessionId: 'b' };
+  update.mockClear();
+  render();
+  render();
+  expect(update.mock.calls.map(([, endpoint]) => endpoint)).toEqual([null]);
+});
+
+it('applies the selected robot again when two robots share an address', () => {
+  const { sandbox: s, update, render } = appEffects();
+  s.pushController.pairing = { endpoint: practice };
+  s.project = { robots: [{}, {}], activeRobotId: 'a' };
+  render();
+  render();
+  const calls = update.mock.calls.length;
+  s.project = { ...s.project, activeRobotId: 'b' };
+  render();
+  render();
+  expect(update.mock.calls.length).toBeGreaterThan(calls);
+  expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, practice);
+});
+
+it('clears the deploy line when robot code is unlinked', async () => {
+  const { sandbox: s, update, render } = appEffects();
+  update.mockResolvedValue({ target: 'practice.local' });
+  render();
+  await Promise.resolve();
+  expect(render()).toEqual({ target: 'practice.local' });
+  s.robotProjectState.status = 'unlinked';
+  render();
+  expect(render()).toBeNull();
+});
+
 it('does not write again when saving replaces the session context with an equal one', () => {
   const { sandbox: s, update, render } = appEffects();
   s.pushController.pairing = { endpoint: practice };
@@ -159,10 +220,10 @@ it('does not write again when saving replaces the session context with an equal 
   expect(update).toHaveBeenCalledTimes(calls);
 });
 
-it('keeps following the selected robot after a failed command refresh', () => {
+it.each(['stale', 'error'])('keeps following the selected robot when the command list is %s', (status) => {
   const { sandbox: s, update, render } = appEffects();
   s.pushController.pairing = { endpoint: practice };
-  s.robotProjectState.status = 'stale';
+  s.robotProjectState.status = status;
   render();
   render();
   expect(update).toHaveBeenLastCalledWith(s.sessionContext.current, practice);
