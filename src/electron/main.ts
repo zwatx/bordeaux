@@ -321,6 +321,10 @@ const nativeDeparture = new ProjectNativeDeparture({
     try { assertTrustedSender(sender as Electron.IpcMainInvokeEvent); return sameProjectContext(context, projectContext()); } catch { return false; }
   },
   getTransitionId: getMainProjectTransitionId,
+  hasNothingToSave: () => {
+    const session = projectPersistence.getSession();
+    return !dirty && !session.location.folderPath && !session.recoveredFrom && !session.latestSource && !session.latestRecovery;
+  },
   onRequest: request => { if (projectPersistence.isLifecycleReady()) sendProjectEvent("project:departure", request); },
   onCheckpoint: publishProjectDepartureCheckpoint,
   onCancelled: requestId => { cancelProjectDepartureCheckpoint(requestId); sendProjectEvent("project:departureCancelled", requestId); },

@@ -6,7 +6,7 @@ const digest = "a".repeat(64), capturedAt = "2026-10-12T12:00:00.000Z";
 function fixture() {
   vi.useFakeTimers(); vi.setSystemTime(new Date(capturedAt));
   let context: ProjectDurabilityContext | null = { windowEpoch: "window-1", documentSessionId: "document-1", targetGeneration: 1 };
-  let alive = true, transition: string | null = null, sequence = 0;
+  let alive = true, transition: string | null = null, sequence = 0, nothingToSave = false;
   const events: string[] = [];
   const callbacks = {
     onRequest: vi.fn(), onCheckpoint: vi.fn((_update: ProjectCheckpointUpdate) => { events.push("checkpoint"); }), onCancelled: vi.fn(),
@@ -14,7 +14,7 @@ function fixture() {
   };
   const coordinator = new ProjectDepartureCoordinator({ ...callbacks,
     getContext: () => context, isRendererAlive: () => alive, isTrustedSender: sender => sender === "main-frame",
-    getTransitionId: () => transition, id: () => `id-${++sequence}`,
+    getTransitionId: () => transition, hasNothingToSave: () => nothingToSave, id: () => `id-${++sequence}`,
   });
   const fence = vi.fn(() => { events.push("fence"); });
   const request = (reason: "close" | "quit" | "reload" | "reload-ignoring-cache" = "quit") => coordinator.request(reason)!;
@@ -28,7 +28,7 @@ function fixture() {
   });
   return { coordinator, callbacks, events, fence, request, respond, begin, recovery, source, approve,
     context: () => context!, setContext: (next: ProjectDurabilityContext | null) => { context = next; },
-    setAlive: (next: boolean) => { alive = next; }, setTransition: (next: string | null) => { transition = next; } };
+    setAlive: (next: boolean) => { alive = next; }, setTransition: (next: string | null) => { transition = next; }, setNothingToSave: (next: boolean) => { nothingToSave = next; } };
 }
 afterEach(() => vi.useRealTimers());
 
@@ -372,4 +372,19 @@ describe("busy, native fallback and update departure", () => {
   expect(f.coordinator.snapshot().checkpoint?.source).toBe("timed-out");
   expect(f.coordinator.snapshot().checkpoint?.sourceChange).toBeUndefined();
   f.coordinator.editingResumed(f.context().windowEpoch);
+});
+
+describe("an untouched new project", () => {
+  it("leaves without a checkpoint only while main also has nothing to save", () => {
+    const f = fixture(), r = f.request();
+    expect(f.respond(r, { outcome: "clean" })).toBe(false);
+    f.setNothingToSave(true); f.respond(r, { outcome: "draining" });
+    expect(f.respond(r, { outcome: "clean" })).toBe(true);
+    expect(f.coordinator.snapshot().permit).toMatchObject({ basis: "clean" });
+    expect(f.callbacks.onContinue).toHaveBeenCalledTimes(1);
+  });
+  it("cannot use the clean answer once a checkpoint has started", () => {
+    const f = fixture(), r = f.request(); f.setNothingToSave(true); f.begin(r);
+    expect(f.respond(r, { outcome: "clean" })).toBe(false); expect(f.callbacks.onContinue).not.toHaveBeenCalled();
+  });
 });

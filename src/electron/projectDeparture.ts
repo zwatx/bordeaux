@@ -13,6 +13,8 @@ export interface ProjectDepartureDependencies {
   isRendererAlive(windowEpoch: string): boolean;
   isTrustedSender(sender: unknown, context: ProjectDurabilityContext): boolean;
   getTransitionId(): string | null;
+  /** Whether the document was never edited, saved or recovered. */
+  hasNothingToSave?(): boolean;
   onRequest(request: ProjectDepartureRequest): void;
   onCheckpoint(update: ProjectCheckpointUpdate): void;
   onCancelled(requestId: string): void;
@@ -163,6 +165,10 @@ export class ProjectDepartureCoordinator {
       active.phase = "waiting-transition";
       this.deadline(active, () => this.fallback(active, "busy-timeout"));
       return true;
+    }
+    if (response.outcome === "clean") {
+      if (!["requesting", "draining"].includes(active.phase) || active.operation || !this.deps.hasNothingToSave?.()) return false;
+      this.approve(active, "clean"); return true;
     }
     const operation = active.operation;
     if (!operation?.terminal) return false;

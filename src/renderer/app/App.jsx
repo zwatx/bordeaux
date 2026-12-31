@@ -2851,6 +2851,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // Closing a stalled install hands editing back for the exact main-authored attempt the panel showed and this
     // document's context; main revokes that attempt's approval before it answers accepted. The answer is returned, so
     // the panel stays until then. A build without the durability bridge keeps its old close; this one never skips it.
+      nothingToSave: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot(),
     const appUpdateStateRef = useRef(appUpdates.state); appUpdateStateRef.current = appUpdates.state;
     const appUpdatesKnownRef = useRef(appUpdates.known); appUpdatesKnownRef.current = appUpdates.known;
     const resumeEditingAfterInstall = useCallback(async (attemptId) => {
