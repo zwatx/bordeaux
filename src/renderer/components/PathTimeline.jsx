@@ -287,7 +287,8 @@ export function PathTimeline({ doc, derived, tl, robot, sel, select, edit, actio
   const peak = tl.points.reduce((value, point) => Math.max(value, Math.abs(shown(valueOf(point)))), 0);
   const span = series ? Math.max(peak, series.full || (series.key === 'k' ? 0.1 : 0.5)) : Math.max(speed(robot.maxSpeed || 1), peak, speed(c.maxVel || 0));
   // A signed axis spends half its height on each side of zero.
-  const vStep = niceStep(span, Math.max(1, Math.min(10, graphH / (series?.signed ? 52 : 26))));
+  const step = niceStep(span, Math.max(1, Math.min(10, graphH / (series?.signed ? 52 : 26))));
+  const vStep = series?.key === 'tags' ? Math.max(1, step) : step; // Tags are counted whole.
   const vTop = Math.max(vStep, Math.ceil(span / vStep - 1e-9) * vStep);
   const vLow = series?.signed ? -vTop : 0;
   const yDisplay = (value) => graphBottom - ((clamp(value, vLow, vTop) - vLow) / (vTop - vLow)) * graphH;
