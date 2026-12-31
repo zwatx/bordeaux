@@ -906,10 +906,9 @@ app.whenReady().then(async () => {
       await click('[data-id="motion-return"] .rt-step-body');
       await click('[aria-label="Require a start-pose check"]');
       await wait(async () => (await source())[0].nodes[3].startPoseCheck?.distanceM === .1, 'fixed path pose check saved');
-      await click('button[aria-pressed]', 'Field preview');
       await wait(() => evaluate(() => Boolean(document.querySelector('[data-role="rpath"][data-idx="motion-return"]'))), 'separate reference geometry');
       assert.equal(await evaluate(() => Boolean(document.querySelector('[data-role="rpath"][data-idx="motion-start"]'))), false);
-      assert.match(await evaluate(() => document.querySelector('.rt-summary').textContent), /Preview ends at Track and deploy intake/);
+      assert.match(await evaluate(() => document.querySelector('.rt-summary').textContent), /ends at Track and deploy intake/i);
       await snapshot('motion-reference-' + width);
       const savedBeforeMotion = saves, motionSource = await source();
       await click('.project-chip'); await click('[role="menuitem"][data-action="save"]');

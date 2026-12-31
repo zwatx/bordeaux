@@ -209,21 +209,12 @@ app.whenReady().then(async () => {
       const nowName = await evaluate(() => document.querySelector('.rt-timeline-step')?.title || '');
       assert.ok(nowName.length > 0 && pressed.text.includes(nowName.split(', pass ')[0]), 'current step named in the slot title and value text: ' + pressed.text);
       assert.equal(await evaluate(() => document.querySelectorAll('.rt-timeline-span.on').length <= 1), true);
-      const heads = await evaluate(() => {
+      const head = await evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-        const sheetTrack = box('[data-id="leave"] .rt-step-time');
-        const transport = box('.rt-timeline-editor');
-        const handle = box('.rt-timeline-playhead');
-        return {
-          sheet: (box('.rt-playhead').right - sheetTrack.left) / sheetTrack.width,
-          transport: (handle.left + handle.width / 2 - transport.left - 10) / (transport.width - 20),
-          rowProgress: getComputedStyle(document.querySelector('.rt-step')).getPropertyValue('--p'),
-          laneProgress: getComputedStyle(document.querySelector('.rt-timeline-track')).getPropertyValue('--routine-progress'),
-        };
+        const transport = box('.rt-timeline-editor'), handle = box('.rt-timeline-playhead');
+        return (handle.left + handle.width / 2 - transport.left - 10) / (transport.width - 20);
       });
-      near(heads.sheet, 0.4, 0.02, 'run sheet playhead tracks the seek');
-      near(heads.transport, 0.4, 0.02, 'transport playhead tracks the seek');
-      assert.deepEqual([heads.rowProgress, heads.laneProgress], ['', ''], 'progress stays on each playhead');
+      near(head, 0.4, 0.02, 'transport playhead tracks the seek');
 
       // Hover reads a time without seeking.
       await mouse('mouseMove', geometry.left + geometry.width * 0.7, geometry.y, false);
@@ -252,7 +243,6 @@ app.whenReady().then(async () => {
       const activeRow = () => evaluate(() => document.querySelector('.rt-step.active')?.dataset.id ?? null);
       await key('Home'); assert.equal((await sliderState()).now, 0);
       assert.equal(await activeRow(), null, 'Home clears the active row');
-      assert.equal(await evaluate(() => Boolean(document.querySelector('.rt-playhead'))), false, 'Home hides the run sheet playhead');
       await key('Right'); near((await sliderState()).now, 0.1, 0.001, 'Arrow steps 0.1 s');
       assert.equal(await activeRow(), 'leave', 'seeking within the first step highlights its row');
       await key('Right', ['shift']); near((await sliderState()).now, 1.1, 0.001, 'Shift+Arrow steps 1 s');

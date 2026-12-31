@@ -365,9 +365,8 @@ app.whenReady().then(async () => {
     await typeField('Runs for', '0.5');
     await save();
     assert.deepEqual([stepEstimate().currentA, stepEstimate().runTimeS], [90, 0.5]);
-    // The preview's own timing does not take the estimate.
-    await wait(async () => (await scrub()) > 0, 'preview planned after the step duration estimate');
-    assert.equal(await scrub(), previewTotal, 'preview total unchanged by the step estimate');
+    // The preview counts the step for its estimate.
+    await wait(async () => Math.abs(await scrub() - previewTotal - 0.5) < 0.011, 'the preview adds the 0.5 s step estimate');
     for (const [width, height] of [[1440, 900], [1100, 720]]) {
       win.setContentSize(width, height); await delay(150);
       await click('.routine-workspace-actions button', 'Power');
@@ -379,7 +378,7 @@ app.whenReady().then(async () => {
       await click('.routine-workspace-actions button', 'Power');
       await wait(closed, 'Power toggles step routine report closed');
     }
-    console.log('PASS Routine report counts a command step\'s Runs for as its duration and names a step that still needs one; preview timing unchanged');
+    console.log('PASS Routine report counts a command step\'s Runs for as its duration and names a step that still needs one, and the preview adds it');
 
 
     assert.deepEqual(errors, []);
