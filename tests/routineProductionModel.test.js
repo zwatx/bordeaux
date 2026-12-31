@@ -160,7 +160,7 @@ describe('reference planning and pose continuity', () => {
     const project = createDemoProject(), path = project.paths[0];
     const source = routine([repeat('loop', [decision('branch', [{ id: 'a', type: 'path', ref: path.id }], [{ id: 'b', type: 'path', ref: path.id }])], 3)]);
     project.routines = [source]; project.activeRoutineId = source.id;
-    expect(AUTO.planningPaths(source, project.paths)).toEqual([path]); expect(referencingRoutines([source], path.id)).toEqual([source]);
+    expect(AUTO.planningPaths(source, project.paths)).toEqual([{ key: 'path:' + path.id, path }]); expect(referencingRoutines([source], path.id)).toEqual([source]);
     const key = deploymentInputKey(project, 'routine', source.id, 'catalog');
     project.paths[0] = { ...path, constraints: { ...path.constraints, maxVel: path.constraints.maxVel / 2 } };
     expect(deploymentInputKey(project, 'routine', source.id, 'catalog')).not.toBe(key);
@@ -169,16 +169,22 @@ describe('reference planning and pose continuity', () => {
     finally { derive.mockRestore(); }
     expect(AUTO.buildRun(source, [], project.robot, {}, project.plannerId)).toMatchObject({ blocked: true, stopReason: 'invalid' });
   });
+  it('keeps a path whose ID looks like a Generate step apart from that step', () => {
+    const path = { id: 'generate:step', name: 'Path' }, preview = { id: 'other', name: 'Saved reference' };
+    const source = routine([{ id: 'drive', type: 'path', ref: path.id }, { id: 'step', type: 'function', cat: 'generate', funcRef: 'GeneratePath', preview }]);
+    const planned = AUTO.planningPaths(source, [path]);
+    expect(planned.map(entry => entry.path)).toEqual([path, preview]); expect(new Set(planned.map(entry => entry.key)).size).toBe(2);
+  });
   it('blocks malformed ready plans without crashing or substituting provisional geometry', () => {
     const path = { id: 'p', name: 'Path' }, source = routine([{ id: 'drive', type: 'path', ref: 'p' }]);
-    expect(AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'ready', values: { p: {} } })).toMatchObject({ blocked: true, stopReason: 'invalid', timedPlayable: false });
-    expect(AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'pending', values: { p: {} } })).toMatchObject({ blocked: true, planningStatus: 'pending' });
+    expect(AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'ready', values: { 'path:p': {} } })).toMatchObject({ blocked: true, stopReason: 'invalid', timedPlayable: false });
+    expect(AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'pending', values: { 'path:p': {} } })).toMatchObject({ blocked: true, planningStatus: 'pending' });
   });
   it('holds reference pose through control ties, preserves authoritative samples, warns loop-return jump', () => {
     const path = { id: 'p', name: 'Path' }, samples = [{ t: 0, x: 1, y: 2, headingRad: Math.PI - .0002, velocityMps: 0, s: 0, f: 0 }, { t: 2, x: 2, y: 2, headingRad: -Math.PI + .0002, velocityMps: 0, s: 1, f: 1 }];
     const plan = { finalTrajectory: { samples, totalTimeS: 2, totalDistanceM: 1 } };
     const source = routine([repeat('loop', [{ id: 'drive', type: 'path', ref: 'p' }, decision('d', []), wait('hold', 1)], 2), end('stop')]);
-    const trace = AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'ready', values: { p: plan } });
+    const trace = AUTO.buildRun(source, [path], {}, {}, undefined, null, { status: 'ready', values: { 'path:p': plan } });
     expect(trace.segs[0].pts).toBe(samples); expect(trace.segs[0].trajectory).toBe(plan.finalTrajectory);
     expect(trace.issues).toEqual([expect.objectContaining({ code: 'reference-discontinuity', distanceM: 1, nodeId: 'drive' })]);
     expect(AUTO.poseAt(trace, 2)).toMatchObject({ x: 2, y: 2, speed: 0 }); expect(AUTO.poseAt(trace, 6)).toMatchObject({ x: 2, y: 2, speed: 0 });

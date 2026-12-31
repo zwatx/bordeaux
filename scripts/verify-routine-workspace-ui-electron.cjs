@@ -228,6 +228,13 @@ app.whenReady().then(async () => {
       await key('z', ['meta']);
       await wait(async () => JSON.stringify(await source()) === JSON.stringify(baseline), 'one Undo restores the order');
       if (await evaluate(() => document.querySelector('[data-id="return"]').classList.contains('sel'))) await click('[data-id="choice"] .rt-step-body');
+      // Shift+Down from an open repeat selects it with the next step, passing over the steps inside it.
+      await click('[data-id="cycle"] .rt-step-body');
+      await key('Down', ['shift']);
+      assert.equal(await evaluate(() => document.activeElement.closest('.rt-step')?.dataset.id), 'return', 'Shift+Down moves to the step after the repeat');
+      assert.ok(await evaluate(() => document.querySelector('.rt-range-bar')?.textContent.includes('2 ')), 'Both steps are selected');
+      await snapshot('range-past-repeat-' + width);
+      await key('Escape');
       await click('[data-id="return"] .rt-step-body');
       await key('A');
       await wait(() => evaluate(() => document.activeElement?.matches('.rt-slot [data-action="path"]')), 'A opens a slot with its strip focused');

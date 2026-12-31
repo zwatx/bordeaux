@@ -251,8 +251,6 @@
 .rt-source-inline{display:flex;width:264px;height:440px;margin:8px 0 0 36px;border:1px solid var(--line-2);border-radius:var(--r-l);background:var(--bg-1)}
 .rt-row-menu .rt-menu-label{display:flex;flex-direction:column;gap:2px;min-width:0}
 .rt-row-menu .rt-menu-label small{color:var(--txt-3);font-size:11px;line-height:1.35;white-space:normal}
-.rt-row-menu .ctxmenu-i:disabled{color:var(--txt-3);cursor:default}
-.rt-row-menu .ctxmenu-i:disabled:hover{background:none}
 
 @media (hover:hover){
   .rt-step:not(.sel):hover{background:var(--bg-2)}

@@ -60,7 +60,8 @@ export type ProjectDepartureResponse = {
   requestId: string;
   context: ProjectDurabilityContext;
 } & (
-  | { outcome: "draining" | "choosing" | "cancelled" | "invalid-input" | "composing" }
+  /** "clean": an untouched new project; main approves it only when it also has nothing to save. */
+  | { outcome: "draining" | "choosing" | "cancelled" | "invalid-input" | "composing" | "clean" }
   | { outcome: "busy"; transitionId: string }
   | { outcome: "saved" | "recovery"; receiptId: string; operationId: string; snapshotRevision: number }
   | { outcome: "discard"; confirmed: true }
@@ -75,7 +76,7 @@ export type ProjectDeparturePhase = "idle" | "requesting" | "draining" | "choosi
 export interface ProjectDeparturePermit {
   permitId: string;
   request: ProjectDepartureRequest;
-  basis: "source" | "recovery" | "discard" | "unacknowledged";
+  basis: "source" | "recovery" | "clean" | "discard" | "unacknowledged";
   receipt?: ProjectDurabilityReceipt;
 }
 export interface ProjectDepartureFallback {

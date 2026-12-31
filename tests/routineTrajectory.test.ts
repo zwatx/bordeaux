@@ -23,7 +23,7 @@ describe("routine trajectory playback", () => {
       {},
       "profiledSpline",
       undefined,
-      { [path.id]: { finalTrajectory: planned } },
+      { ["path:" + path.id]: { finalTrajectory: planned } },
     );
 
     const start = AUTO.poseAt(run, 0, project.robot);
@@ -43,7 +43,7 @@ describe("routine trajectory playback", () => {
       {},
       "optimizedTrajectory",
       undefined,
-      { [path.id]: { finalTrajectory: planned } },
+      { ["path:" + path.id]: { finalTrajectory: planned } },
     );
 
     expect(run.total).toBeCloseTo(planned.totalTimeS, 5);

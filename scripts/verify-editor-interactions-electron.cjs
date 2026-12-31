@@ -233,6 +233,34 @@ app.whenReady().then(async () => {
     await click('.point-links .primary'); await save();
     assert.equal(saved.paths[0].waypoints[1].positionLink, saved.paths[1].waypoints[1].positionLink);
     console.log('PASS long destination and group names keep the link action visible and usable');
+
+    // Driving backward, an endpoint arrow shows where the robot faces, as its Facing field does. The command starts
+    // before a stop that waits 2 s.
+    const backward = structuredClone(first); backward.driveBackward = true;
+    backward.waypoints[2].theta = 30; backward.waypoints[1].wait = 2;
+    backward.markers = [{ id: 'at-stop', name: 'At the stop', f: .2, cmd: 'none', group: 'sequential' }];
+    saved = { ...structuredClone(original), paths: [backward], editor: { activePathId: backward.id } };
+    win.setContentSize(1440, 900);
+    await win.loadFile(rendererIndex); win.focus(); win.webContents.focus();
+    await wait(() => evaluate(() => document.querySelector('.fieldcol')?.dataset.planningReady === 'true'), 'backward path');
+    const arrowDegrees = () => evaluate(() => { const turn = -Number(document.querySelector('.fieldsvg g[data-role="head"][data-idx="2"]').getAttribute('transform').match(/rotate\(([-\d.e]+)\)/)[1]); return Math.round(((turn % 360) + 360) % 360); });
+    assert.equal(await arrowDegrees(), 210, 'The End arrow points where the robot faces');
+    await click('.pt-wp[data-selection="wp:2"]');
+    assert.ok(await evaluate(() => [...document.querySelectorAll('.pp-body input')].some(input => Math.round(Number(input.value)) === -150)), 'The Facing field agrees with the arrow');
+    await snapshot('backward-end-facing-1440');
+    // Arrow keys carry a command through the stop's wait and out the other side.
+    await evaluate(() => document.querySelector('.pt-chip').focus());
+    const seconds = (selector) => evaluate((selector) => Number(document.querySelector(selector).getAttribute('aria-label').match(/([\d.]+) s$/)[1]), selector);
+    const arrival = await seconds('.pt-wp[data-selection="wp:1"]');
+    let at = await seconds('.pt-chip');
+    assert.ok(at < arrival, 'The command starts before the stop');
+    for (let presses = 0; at <= arrival + 2 && presses < 12; presses++) {
+      await key('Right', ['shift']);
+      const before = at;
+      await wait(async () => (at = await seconds('.pt-chip')) > before, 'each press moves the command on from ' + before + ' s');
+    }
+    assert.ok(at > arrival + 2, 'The command passes the stop and its wait');
+    console.log('PASS backward End facing, and keyboard moves past a stop');
     assert.deepEqual(errors, []);
     await fs.writeFile(path.join(output, 'result.json'), JSON.stringify({ status: 'passed', sizes: [[1440,900],[1100,720]], units: ['metric','imperial'] }));
   } catch (error) { process.exitCode = 1; console.error(error, errors); if (win) { try { await snapshot('failure'); } catch (captureError) { console.error('Failure capture unavailable:', captureError); } } }

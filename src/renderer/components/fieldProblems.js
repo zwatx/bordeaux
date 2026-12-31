@@ -15,19 +15,24 @@ export function problemBadgeIndexes(issues, selected, maximum = 12) {
   return indexes;
 }
 
-/** One placement result serves badges and the field's other label collision checks. Values are SVG units. */
-export function placeProblemBadges(issues, indexes, pointAt, bounds, scale, obstacles = []) {
-  const occupied = [...obstacles], r = 12 * scale;
+/** One placement result serves badges and the field's other label collision checks. Values are SVG units.
+ * `badges` are boxes already placed, which a new badge avoids even when obstacles cover every slot. */
+export function placeProblemBadges(issues, indexes, pointAt, bounds, scale, obstacles = [], badges = []) {
+  const placed = [...badges], r = 12 * scale;
   return indexes.map(index => {
-    const issue = issues[index], anchor = pointAt((issue.f0 + issue.f1) / 2);
-    let box;
+    const issue = issues[index], point = pointAt((issue.f0 + issue.f1) / 2);
+    // An off-screen problem searches from the nearest edge, or every slot would clamp onto the same spot.
+    const anchor = { x: clamp(point.x, bounds.x + r, bounds.x + bounds.w - r), y: clamp(point.y, bounds.y + r, bounds.y + bounds.h - r) };
+    const slots = [];
     // Flip below first, then try nearby slots. Even co-located problems keep separate hit targets.
-    outer: for (let row = 1; row <= 6; row++) for (const col of [0, -1, 1, -2, 2]) for (const side of [-1, 1]) {
-      box = { x: clamp(anchor.x + col * 28 * scale, bounds.x + r, bounds.x + bounds.w - r) - r,
-        y: clamp(anchor.y + side * row * 28 * scale, bounds.y + r, bounds.y + bounds.h - r) - r, w: 2*r, h: 2*r };
-      if (!occupied.some(other => overlaps(box, other))) break outer;
+    for (let row = 1; row <= 6; row++) for (const col of [0, -1, 1, -2, 2]) for (const side of [-1, 1]) {
+      slots.push({ x: clamp(anchor.x + col * 28 * scale, bounds.x + r, bounds.x + bounds.w - r) - r,
+        y: clamp(anchor.y + side * row * 28 * scale, bounds.y + r, bounds.y + bounds.h - r) - r, w: 2*r, h: 2*r });
     }
-    occupied.push(box);
+    const clear = boxes => slots.find(slot => !boxes.some(other => overlaps(slot, other)));
+    // When the robot or labels cover every slot, badges still keep clear of each other.
+    const box = clear([...obstacles, ...placed]) || clear(placed) || slots.at(-1);
+    placed.push(box);
     return { index, issue, x: box.x + r, y: box.y + r, box };
   });
 }

@@ -43,7 +43,6 @@ const invokeChannels = {
   "project:openFolder": "openProjectFolder",
   "project:openFile": "openProjectFile",
   "project:open": "openProject",
-  "project:openRecent": "openRecentProject",
   "project:listRecent": "listRecentProjects",
   "project:removeRecent": "removeRecentProject",
   "project:openRecentById": "openRecentProjectById",

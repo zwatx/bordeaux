@@ -77,6 +77,16 @@ export function setWaypointFacing(path: PathDoc, index: number, degrees: number)
   return path;
 }
 
+/** Degrees from a saved Start or End heading to the robot's facing: driving backward turns it around. */
+export function facingOffsetDeg(path: Pick<PathDoc, "driveBackward" | "waypoints">, index: number): number {
+  return path.driveBackward && (index === 0 || index === path.waypoints.length - 1) ? 180 : 0;
+}
+
+/** The first waypoint has no arrival to stop at, so a turn in place there would block export from a hidden setting. */
+function clearStartTurn(path: PathDoc): void {
+  if (path.waypoints[0]) delete path.waypoints[0].turnInPlace;
+}
+
 export function moveWaypointTo(path: PathDoc, index: number, point: ControlPoint): PathDoc {
   const waypoint = path.waypoints[index];
   if (!waypoint) return path;
@@ -103,6 +113,7 @@ export function removeWaypoint(path: PathDoc, index: number): PathDoc {
   delete path.waypoints[0].headingTransition;
   delete path.waypoints[last].headingTransition;
   if (endpointJiggle) path.waypoints[last].jiggle = endpointJiggle;
+  clearStartTurn(path);
   path.waypoints[0].thetaOn = true; path.waypoints[last].thetaOn = true;
   return path;
 }
@@ -222,6 +233,7 @@ export function reversePath(path: PathDoc): PathDoc {
   if (endpointJiggle) w[n - 1].jiggle = endpointJiggle;
   const sv = path.startVel, gv = path.goalVel; path.startVel = gv; path.goalVel = sv;
   if (endpointJiggle) path.goalVel = 0;
+  clearStartTurn(path);
   w[0].thetaOn = true; w[n - 1].thetaOn = true; return path;
 }
 
@@ -241,5 +253,6 @@ export function reorderWaypoint(path: EditablePath, from: number, to: number): E
   delete w[0].headingTransition;
   delete w[w.length - 1].headingTransition;
   remapWaypointRanges(path, indexMap);
+  clearStartTurn(path);
   w[0].thetaOn = true; w[w.length - 1].thetaOn = true; path._selAfter = to; return path;
 }

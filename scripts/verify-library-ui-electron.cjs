@@ -409,7 +409,13 @@ app.whenReady().then(async () => {
     await key('End');
     assert.equal(await evaluate(() => document.activeElement.textContent), 'Type exact angle…');
     await key('Home'); await key('Down');
-    assert.equal(await evaluate(() => document.activeElement.textContent), 'Face previous waypoint');
+    assert.equal(await evaluate(() => document.activeElement.textContent), 'Align to path tangent', 'The start has no previous waypoint to face');
+    const previous = await evaluate(() => {
+      const [next, item] = document.querySelectorAll('.ctxmenu [role="menuitem"]');
+      return { text: item.textContent, disabled: item.disabled, dimmed: getComputedStyle(item).color !== getComputedStyle(next).color };
+    });
+    assert.deepEqual(previous, { text: 'Face previous waypoint', disabled: true, dimmed: true });
+    await fs.writeFile(path.join(output, 'heading-menu-start.png'), (await win.webContents.capturePage()).toPNG());
     await key('Escape');
     assert.equal(await evaluate(() => Boolean(document.querySelector('.ctxmenu'))), false);
     assert.equal(await evaluate(() => document.activeElement.hasAttribute('data-heading-control')), true);

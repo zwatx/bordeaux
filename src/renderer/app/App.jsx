@@ -69,7 +69,7 @@ import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { markerInvocations } from "../../core/markerCommands";
 import { blankPath, buildWaypoints as buildWps, clampWorldPoint as clampWorld, clone, createStarterProject } from "../../core/project/defaults";
 import { blankProject, blankRoutine, routineState, uniqueItemName, withRoutineState } from "../lib/editorProject";
-import { alignWaypointHandles, duplicateWaypoint, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
+import { alignWaypointHandles, duplicateWaypoint, facingOffsetDeg, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
 import { createPlaybackStore } from "../lib/playbackStore";
 import { createPathHoverStore } from "../lib/pathHoverStore";
 import { useRoutinePlanning } from "../hooks/useRoutinePlanning";
@@ -837,6 +837,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // Local preview choices: one route per branch and passes per conditional repeat. Never saved.
     const [routineOutcomes, setRoutineOutcomes] = useState({});
     const [routinePasses, setRoutinePasses] = useState({});
+    // A repeat's count while it runs until an output, by step, so switching back restores it.
+    const fixedCounts = useRef(Object.create(null)); // By routine, then step; imported IDs can hold any text.
     const [routineSel, setRoutineSel] = useState(null);
     // The routine's source library renders into this left-rail host while a step is added or a path changed; the flow
     // owns it, and the inspector's Change path reaches it through `routineSource`.
@@ -944,6 +946,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           (error) => { stop(); resolve({ source: 'failed', sourceFact: operationErrorMessage(error), recovery: 'failed', recoveryFact: 'Recovery copy could not be saved' }); });
       });
       noteRecovery(update);
+      // A first save advances main's target and a recovery copy may land in another record; later requests name both.
+      await readBoundSession().catch(() => undefined);
       if (update.source === 'saved') sourceSaves.current += 1;
       return { saved: update.source === 'saved', location: update.location, canonicalProject: update.canonicalProject,
         ...(update.source === 'failed' || update.source === 'timed-out' ? { error: update.sourceFact || 'Couldn’t write the project', sourceChange: sourceChangeOf(update) } : {}) };
@@ -1265,6 +1269,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const path = current.paths.find((candidate) => candidate.id === entry.path.id);
         if (!path) return null;
         writeDoc(withLibraryFields(entry.path, path));
+        // Selection is by position, so when this step adds or removes items of that kind it would point at another one.
+        const list = { wp: 'waypoints', seg: 'waypoints', rt: 'targets', em: 'markers', cr: 'ranges' }[sel.kind];
+        if (list && path.id === docRef.current?.id && (path[list] || []).length !== (entry.path[list] || []).length) setSel({ kind: null, idx: -1 });
         return { ...entry, path: editablePath(path) };
       }
       if (entry.kind === 'routines') {
@@ -1854,20 +1861,23 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       return d;
     }), [commit, derived]);
     const setWaypointHeading = useCallback((i, deg) => mutate((d) => setWaypointFacing(d, i, deg)), [mutate]);
-    const faceWaypoint = useCallback((i, mode) => {
-      if (!docRef.current.waypoints[i]) return;
+    // `manualSegment` also takes that segment's heading by hand, in the same edit.
+    const faceWaypoint = useCallback((i, mode, manualSegment) => {
+      const { waypoints } = docRef.current;
+      if (!waypoints[i] || (mode === 'next' && !waypoints[i + 1]) || (mode === 'prev' && !waypoints[i - 1])) return;
       return commit((d) => {
         const w = d.waypoints[i]; let deg = w.theta || 0;
         if (mode === 'next' && d.waypoints[i + 1]) { const t = d.waypoints[i + 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
         else if (mode === 'prev' && d.waypoints[i - 1]) { const t = d.waypoints[i - 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
         else if (mode === 'tangent') { const idx = (derived.wpIdx && derived.wpIdx[i]) || 0; const p = derived.sample.pts[idx]; if (p) deg = (p.heading || 0) * 180 / Math.PI; }
-        return setWaypointFacing(d, i, deg - (i === 0 && d.driveBackward ? 180 : 0));
+        if (d.waypoints[manualSegment]) d.waypoints[manualSegment].segmentHeadingMode = 'manual';
+        return setWaypointFacing(d, i, deg - facingOffsetDeg(d, i));
       });
     }, [commit, derived]);
     const headingMenu = useCallback((i, x, y, returnFocus) => {
       setHeadMenu({ x, y, returnFocus, items: [
-        { label: 'Face next waypoint', icon: 'compass', onClick: () => faceWaypoint(i, 'next') },
-        { label: 'Face previous waypoint', icon: 'compass', onClick: () => faceWaypoint(i, 'prev') },
+        { label: 'Face next waypoint', icon: 'compass', disabled: !docRef.current.waypoints[i + 1], onClick: () => faceWaypoint(i, 'next') },
+        { label: 'Face previous waypoint', icon: 'compass', disabled: !docRef.current.waypoints[i - 1], onClick: () => faceWaypoint(i, 'prev') },
         { label: 'Align to path tangent', icon: 'route', onClick: () => faceWaypoint(i, 'tangent') },
         { sep: true },
         { label: 'Type exact angle\u2026', icon: 'compass', onClick: () => { setOptimizationOpen(false); setComparison(null); setInspectorOpen(true); select('wp', i); } },
@@ -2186,7 +2196,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     };
     const acq = useMemo(() => ({
       outcomes: routineOutcomes,
-      passes: routinePasses,
+      passes: routinePasses, fixedCounts: routine ? (fixedCounts.current[routine.id] ??= Object.create(null)) : {},
       // Generated-fallback descendants are read-only: no edit reaches them from any surface.
       set: (id, patch) => { if (!AUTO.locate(routine, id)?.readOnly) setRoutine((r) => AUTO.update(r, id, patch)); },
       branch: branchIntent({ routine, catalog: robotProjectState.catalog, epoch: deletionEpoch, generation: branchGeneration.current }),
@@ -2364,6 +2374,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A restored recovery loads detached: no target, dirty, with its origin kept only as display metadata.
     const loadProject = useCallback((incoming, location, { recoveredFrom: origin = null, session } = {}) => {
       bdxSaveFailure.current = null;
+      fixedCounts.current = Object.create(null);
       retireDeletion(true);
       documentEpoch.current += 1;
       exportJobs.current.clear(); exportShown.current = 0;
@@ -2660,6 +2671,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           const renamed = { ...projectRef.current, name };
           projectRef.current = renamed;
           setProject(renamed);
+          // Reopening derives the same key, so choices made after a copy belong to the copy.
+          setLibraryPreferenceKey(name + ':' + renamed.paths[0].id);
           // The renamed model is the saved one; later comparisons use it.
           if (stayedCurrent) source.project = renamed;
         }
@@ -2727,6 +2740,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
               saving = api.saveProjectWithCheckpoint({ context: session.context, snapshotRevision: revision, project: materializeProject(), saveAs: saveAs === true });
               saving.then((result) => { stop(); resolve({ result }); }, (error) => { stop(); resolve({ error }); });
             });
+            await readBoundSession().catch(() => undefined);
             if (outcome.update?.source === 'saved' || outcome.result?.saved) { savedSource((outcome.update || outcome.result).location, (outcome.update || outcome.result).canonicalProject); attachExport(saving); }
             else if (outcome.update) failed(outcome.update.sourceFact || 'Couldn’t write the project', sourceChangeOf(outcome.update));
             else if (outcome.result?.canceled) cancelled();
@@ -2818,7 +2832,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const recoveredFromRef = useRef(recoveredFrom); recoveredFromRef.current = recoveredFrom;
     const departureDeps = useRef(null);
     departureDeps.current = {
-      api: lifecycle, channel: checkpointChannel, transitionRef: projectTransitionRef, takeTransition, releaseTransition,
+      api: lifecycle, readSession: readBoundSession, channel: checkpointChannel, transitionRef: projectTransitionRef, takeTransition, releaseTransition,
       enqueue: enqueuePersistence, invalidateScheduledAutosave, scheduleAutosave, finishEdit, flushProjectDraft, nextRevision: nextSnapshotRevision,
       capture: () => ({ project: projectRef.current, editRevision: editStore.getRevision(), draftGeneration: draftInputGeneration.current, materialized: materializeProject(),
         epoch: documentEpoch.current, sourceSaves: sourceSaves.current }),
@@ -2827,6 +2841,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       stayedCurrent: (source) => projectPersistenceStayedCurrent(source, { project: projectRef.current, editRevision: editStore.getRevision(), draftGeneration: draftInputGeneration.current }),
       applySavedSource: (update, source) => {
         applySavedSource(update.location, source, update.canonicalProject);
+        refreshSessionRecord();
         setSaveState(savedState());
       },
       // A departure whose own source write failed leaves this document unsaved, so the chip says so with the sheet's
@@ -2848,6 +2863,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         if (startupDetachFailed.current) setProjectsDialog({ mode: 'list', returnFocus: null, notice: { blocked: 'no-target', message: 'Open or create a project before leaving' } });
         return false;
       },
+      nothingToSave: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot(),
       attachExport, restored: () => Boolean(recoveredFromRef.current), isUntitled: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current,
     };
     const departure = useProjectDeparture(departureDeps);
@@ -2886,6 +2902,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       }, () => undefined);
       return () => { alive = false; disarm?.(); };
     }, [lifecycle, startup]);
+    // The robot's own page has no handshake, only the browser's prompt, shown while edits are unsaved.
+    useEffect(() => SERVED_BY_ROBOT && dirty ? departureRef.current.armUnloadFence() : undefined, [dirty]);
     // A startup sheet never stacks on another modal. It waits while the update panel is visible, any other dialog is up,
     // or a project transition runs, then opens once. While main's first update state is still pending it waits briefly
     // (main answers from memory); a failed query opens at once. Past that wait the sheet opens without treating the update
@@ -3032,7 +3050,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         else if (command === 'open-project') void switchFromMenu(() => api.openProject());
         else if (command === 'open-project-file') void switchFromMenu(() => api.openProjectFile());
         else if (command === 'open-folder') void switchFromMenu(() => api.openProjectFolder());
-        else if (command === 'open-recent') void switchFromMenu(() => api.openRecentProject(payload));
+        else if (command === 'open-recent') void switchFromMenu(() => api.openRecentProjectById(payload));
         else if (command === 'save-project') void requestSaveCopy(false);
         else if (command === 'save-project-as') void requestSaveCopy();
         else if (command === 'export-bdx') void onExportBdx();

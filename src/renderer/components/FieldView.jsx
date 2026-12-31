@@ -6,7 +6,7 @@ import { FIELD_X_MAX, FIELD_X_MIN, FIELD_Y_MAX, FIELD_Y_MIN, clampWorldPoint } f
 import { FIELD_IMAGE, FIELD_IMAGE_CENTER, FIELD_IMAGE_SCALE, worldToFieldImage, fieldImageToWorld } from "../../core/field/imageCalibration";
 import { PointerDrag } from "../hooks/usePointerDrag";
 import { PM } from "../lib/pathMath";
-import { tangentHandleUse } from "../lib/pathEditing";
+import { facingOffsetDeg, tangentHandleUse } from "../lib/pathEditing";
 import { keyCommand } from "../lib/keyBindings";
 import { fieldWheelAction, fieldZoomLimits, pinchView, zoomViewAbout } from "../lib/zoom";
 import { useFieldScrollMode } from "../lib/fieldScroll";
@@ -616,7 +616,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
             if (best) { deg = best.deg; label = best.label; } else deg = Math.round(deg);
           }
           setSnap(label ? { idx: d.idx, label } : null);
-          d.owner.write(() => actionsRef.current.setWaypointHeading(d.idx, deg - (d.idx === 0 && derived.rev ? 180 : 0)));
+          d.owner.write(() => actionsRef.current.setWaypointHeading(d.idx, deg - facingOffsetDeg(doc, d.idx)));
         }
         d.moved = true; return;
       }
@@ -968,7 +968,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
           const isStart = i === 0, isEnd = i === doc.waypoints.length - 1;
           const wpTangent = waypointTangent(i);
           if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || wp.thetaOn || (sel.kind === 'wp' && sel.idx === i))) {
-            const heading = waypointHeadingDeg(i) + (isStart && derived.rev ? 180 : 0);
+            const heading = waypointHeadingDeg(i) + facingOffsetDeg(doc, i);
             const deg = heading * Math.PI / 180;
             const end = { x: c.x + Math.cos(-deg) * P(35), y: c.y + Math.sin(-deg) * P(35) };
             reserveSegmentSpace(c, end, P(8));
@@ -1214,7 +1214,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
         const wpTangent = waypointTangent(i);
         const wpTracksPoint = waypointTracksPoint(i);
         if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || w.thetaOn || isSel)) {
-          group.push(h('g', { key: 'th' }, headArrow(c.x, c.y, waypointHeadingDeg(i) + (isStart && derived.rev ? 180 : 0), col, P(26), isStart || (!wpTangent && !wpTracksPoint) ? i : null)));
+          group.push(h('g', { key: 'th' }, headArrow(c.x, c.y, waypointHeadingDeg(i) + facingOffsetDeg(doc, i), col, P(26), isStart || (!wpTangent && !wpTracksPoint) ? i : null)));
         }
         if (isSel && showHandles) {
           // Endpoints and segments that ignore a handle (straight, an arc's end) draw no handle for it.
@@ -1259,7 +1259,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
     const problemBadges = useMemo(() => problemOverflow == null ? baseProblemBadges : [
       ...baseProblemBadges.slice(0, 11),
       ...placeProblemBadges(fieldIssues, [problemOverflow], f => W2P(PM.pointAtFraction(f, pts)), problemBounds, upp,
-        [...problemFootprints, ...baseProblemBadges.map(b => b.box), ...staticScene.labels]),
+        [...problemFootprints, ...staticScene.labels], baseProblemBadges.slice(0, 11).map(b => b.box)),
     ], [baseProblemBadges, staticScene, problemOverflow, fieldIssues, pts, problemFootprints, view.x, view.y, view.w, view.h, cw]);
     const selectedBadge = problemBadges.find(badge => badge.index === selectedProblem);
     const selectedCaption = useMemo(() => selectedBadge ? problemCaption(selectedBadge.issue, doc.waypoints.length, selectedBadge, problemBounds, upp,

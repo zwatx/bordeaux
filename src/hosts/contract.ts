@@ -104,7 +104,6 @@ export interface HostInvokes {
   "project:openFolder": { method: "openProjectFolder"; call: () => Promise<OpenedProject | null> };
   "project:openFile": { method: "openProjectFile"; call: () => Promise<OpenedProject | null> };
   "project:open": { method: "openProject"; call: () => Promise<OpenedProject | null> };
-  "project:openRecent": { method: "openRecentProject"; call: (index: number) => Promise<OpenedProject> };
   "project:listRecent": { method: "listRecentProjects"; call: () => Promise<RecentProjectEntry[]> };
   "project:removeRecent": { method: "removeRecentProject"; call: (id: string) => Promise<{ removed: boolean }> };
   "project:openRecentById": { method: "openRecentProjectById"; call: (id: string) => Promise<OpenedProject> };

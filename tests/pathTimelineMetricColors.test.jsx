@@ -39,4 +39,9 @@ describe('timeline graph colors', () => {
     expect(brightest(derived)).toBeGreaterThan(lightness(palette[60]));
     expect(brightest({ ...derived, metrics: { ...derived.metrics, kMax: derived.metrics.kMax * 4 } })).toBeLessThan(lightness(palette[40]));
   });
+  it('counts tags in whole numbers on the axis, even when none are seen', () => {
+    const html = renderToStaticMarkup(React.createElement(PathTimeline, {
+      doc, derived, tl, robot: corpus.robot, metric: 'tags', sel: { kind: null, idx: -1 }, select: () => {}, edit: {}, actions: {}, playbackStore: store, catalog: null }));
+    expect([...html.matchAll(/class="pt-tick" text-anchor="end">([^<]+)</g)].map((match) => match[1]).slice(0, 3)).toEqual(['0', '1', '2']);
+  });
 });
