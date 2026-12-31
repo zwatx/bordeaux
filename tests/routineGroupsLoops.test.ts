@@ -28,7 +28,7 @@ describe('routine group and loop validation', () => {
   });
   it('accepts a named command step and rejects a name that is not text', () => {
     expect(messages([{ ...cmd('a'), title: 'Intake on' } as RoutineNode])).toEqual([]);
-    expect(messages([{ ...cmd('a'), title: 7 } as unknown as RoutineNode])).toContain('Step name must be text of at most 1024 characters');
+    expect(messages([{ ...cmd('a'), title: 7 } as unknown as RoutineNode])).toContain('Step name must be text');
   });
   it('rejects paths, repeats, ends and branching commands inside a group', () => {
     const pathId = createDemoProject().paths[0].id;

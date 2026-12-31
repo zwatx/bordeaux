@@ -490,7 +490,7 @@ function validateRoutineNodes(
     }
     if (isRecord(node.invocation)) validateCommandPower(issues, node.invocation.power, `${base}.invocation.power`);
     // A step's name is display text only; export never reads it.
-    if (node.title !== undefined && (typeof node.title !== "string" || node.title.length > 1024)) issues.push(issue(`${base}.title`, "Step name must be text of at most 1024 characters"));
+    if (node.title !== undefined && typeof node.title !== "string") issues.push(issue(`${base}.title`, "Step name must be text"));
     if (node.titleIsCustom !== undefined && (node.cat !== "command" || node.titleIsCustom !== true || typeof node.title !== "string" || !node.title.trim())) {
       issues.push(issue(`${base}.titleIsCustom`, "A custom command title requires a step name"));
     }
