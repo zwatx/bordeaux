@@ -3,7 +3,7 @@ import { inspectorCommandChoices } from "../lib/commandPick";
 import { emptyCatalogFact, rankCommandChoices } from "../lib/commandIndex";
 import { SharedWaypointPosition } from "./SharedWaypointPosition";
 import * as React from "react";
-import { parameterValueError, schemaValueError } from "../lib/commandArguments";
+import { commandArgumentsMismatch, parameterValueError, schemaValueError } from "../lib/commandArguments";
 import { PM } from "../lib/pathMath";
 import { tangentDirectionDeg, tangentHandleUse } from "../lib/pathEditing";
 import { UnitPrefs, formatAngularLimit } from "../lib/unitPreferences";
@@ -456,12 +456,9 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       const saved = Object.prototype.hasOwnProperty.call(invocationArguments, parameter.name) ? invocationArguments[parameter.name] : undefined;
       return [parameter.name, parameterValueError(saved, parameter) ? parameterDefaultValue(parameter) : saved];
     }));
-    const argumentNames = new Set(argumentParameters.map((parameter) => parameter.name));
-    const argumentSchemaMismatch = !!selectedCommand && (
-      Object.keys(invocationArguments).some((name) => !argumentNames.has(name))
-      || argumentParameters.some((parameter) => parameterValueError(invocationArguments[parameter.name], parameter))
-    );
-    const update = (patch) => onInvocation({ ...invocation, commandId: selectedCommand.id, arguments: reconciledArguments, ...patch });
+    const savedInvocation = { ...invocation, commandId: invocationId, arguments: invocationArguments };
+    const argumentSchemaMismatch = selectedCommand && commandArgumentsMismatch(savedInvocation, selectedCommand);
+    const update = (patch) => onInvocation({ ...savedInvocation, ...patch });
     return h(React.Fragment, null,
       h(ChoiceBrowser, {
         id: ids.command, resetKey, label,
@@ -473,7 +470,9 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         icon: 'bolt',
         searchThreshold: 6,
         disabled: !catalog || robotProject.status === 'loading',
-        onChange: (commandId) => onCommand(commands.find((candidate) => candidate.id === commandId) || null),
+        onChange: (commandId) => {
+          if (commandId !== invocation?.commandId) onCommand(commands.find((candidate) => candidate.id === commandId) || null);
+        },
       }),
       catalog && commands.length === 0 && h('div', { className: 'seg-hint', role: 'status' }, emptyCatalogFact(catalog, 'No command VIs found. Check the linked project or refresh commands.')),
       unresolved && h('div', { className: 'cmd-project-error', role: 'status' }, 'Command missing. Saved arguments are kept.'),
@@ -487,7 +486,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       selectedCommand && dependencyParameters.length > 0 && h('div', { className: 'seg-hint' }, simpleRobotName(dependencyParameters[0].valueType) + (dependencyParameters.length > 1 ? ' and ' + (dependencyParameters.length - 1) + ' more dependencies are supplied by robot code.' : ' is supplied by robot code.')),
       argumentSchemaMismatch && h('div', { className: 'cmd-schema-warning', role: 'status' },
         h('span', null, 'Saved arguments no longer match this command.'),
-        h('button', { className: 'qbtn', type: 'button', onClick: () => update({}) }, 'Use current defaults')),
+        h('button', { className: 'qbtn', type: 'button', onClick: () => update({ arguments: reconciledArguments }) }, 'Use current defaults')),
       selectedCommand && h('form', { className: 'cmd-parameters', onSubmit: (event) => event.preventDefault() },
         argumentParameters.length === 0
           ? h('div', { className: 'cmd-empty-params' }, 'No parameters')
@@ -498,7 +497,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
               schema: parameter.schema,
               parameter,
               value: reconciledArguments[parameter.name],
-              onChange: (value) => update({ arguments: { ...reconciledArguments, [parameter.name]: value } }),
+              onChange: (value) => update({ arguments: { ...invocationArguments, [parameter.name]: value } }),
               depth: 0,
             })),
         h('label', { className: 'cmd-toggle-row', htmlFor: ids.cancel },
@@ -518,7 +517,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
       invocation && invocation.commandId && h(CommandPowerEditor, { key: resetKey, invocation, onInvocation, power }),
       selectedCommand && invocation && h(CommandLoopEditor, {
         loop: invocation.loop, maxDistance,
-        onChange: (loop) => onInvocation(withLoop({ ...invocation, commandId: selectedCommand.id, arguments: reconciledArguments }, loop)),
+        onChange: (loop) => onInvocation(withLoop(savedInvocation, loop)),
       }));
   }
 

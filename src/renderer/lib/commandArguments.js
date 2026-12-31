@@ -37,5 +37,5 @@ export function commandArgumentsMismatch(invocation, command) {
     .map((parameter) => [parameter.name, parameter.defaultValue]));
   const values = { ...filled, ...saved };
   return commandInvocationValueErrors({ ...invocation, arguments: values }, command).length > 0
-    || parameters.some((parameter) => parameterValueError(values[parameter.name], parameter));
+    || parameters.some((parameter) => sglOverflowPath(values[parameter.name], parameter.schema, parameter.name));
 }
