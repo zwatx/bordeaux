@@ -902,6 +902,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
         }
         return waypoint.theta || 0;
       };
+      const waypointFacingDeg = (index) => waypointHeadingDeg(index) + facingOffsetDeg(doc, index);
       const colAt = (i) => {
         if (metric === 'tags') {
           if (cameras?.length && !segmentTagCounts) return C_NEUTRAL;
@@ -968,7 +969,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
           const isStart = i === 0, isEnd = i === doc.waypoints.length - 1;
           const wpTangent = waypointTangent(i);
           if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || wp.thetaOn || (sel.kind === 'wp' && sel.idx === i))) {
-            const heading = waypointHeadingDeg(i) + facingOffsetDeg(doc, i);
+            const heading = waypointFacingDeg(i);
             const deg = heading * Math.PI / 180;
             const end = { x: c.x + Math.cos(-deg) * P(35), y: c.y + Math.sin(-deg) * P(35) };
             reserveSegmentSpace(c, end, P(8));
@@ -984,8 +985,8 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
         });
         if (doc.waypoints.length) {
           const first = doc.waypoints[0], last = doc.waypoints[doc.waypoints.length - 1];
-          const startHeading = waypointHeadingDeg(0);
-          const endHeading = waypointHeadingDeg(doc.waypoints.length - 1);
+          const startHeading = waypointFacingDeg(0);
+          const endHeading = waypointFacingDeg(doc.waypoints.length - 1);
           const start = W2P(first), end = W2P(last);
           reserveRotatedSpace(start.x, start.y, robot.l * SX + P(12), robot.w * SY + P(12), startHeading);
           reserveRotatedSpace(end.x, end.y, robot.l * SX + P(12), robot.w * SY + P(12), endHeading);
@@ -1130,15 +1131,13 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
           h('polygon', { points: footprintPoints(robot, 1), fill: 'none', stroke: col, strokeWidth: P(1.6), strokeLinejoin: 'round', strokeDasharray: `${P(7)} ${P(5)}` }));
       };
       const wps = doc.waypoints;
-      const startHead = waypointHeadingDeg(0);
-      const endHead = waypointHeadingDeg(wps.length - 1);
-      if (wps[0]) { const c = W2P(wps[0]); els.push(ghost(c.x, c.y, startHead, C_START, 'gs', 0.28)); }
-      if (wps[wps.length - 1]) { const c = W2P(wps[wps.length - 1]); els.push(ghost(c.x, c.y, endHead, C_END, 'ge', 0.28)); }
+      if (wps[0]) { const c = W2P(wps[0]); els.push(ghost(c.x, c.y, waypointFacingDeg(0), C_START, 'gs', 0.28)); }
+      if (wps[wps.length - 1]) { const c = W2P(wps[wps.length - 1]); els.push(ghost(c.x, c.y, waypointFacingDeg(wps.length - 1), C_END, 'ge', 0.28)); }
 
       // Endpoint jiggle is one compact action. Preview its strokes without adding waypoint nodes.
       const endpoint = wps[wps.length - 1];
       if (endpoint && endpoint.jiggle) {
-        const baseRad = (endpoint.turnInPlace ? endpoint.turnInPlace.headingDeg : endHead) * Math.PI / 180;
+        const baseRad = (endpoint.turnInPlace ? endpoint.turnInPlace.headingDeg : waypointHeadingDeg(wps.length - 1)) * Math.PI / 180;
         const physicalBase = baseRad + (derived.rev ? Math.PI : 0);
         const positions = PM.jigglePositions(endpoint, physicalBase, endpoint.jiggle);
         if (positions) {
@@ -1214,7 +1213,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
         const wpTangent = waypointTangent(i);
         const wpTracksPoint = waypointTracksPoint(i);
         if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || w.thetaOn || isSel)) {
-          group.push(h('g', { key: 'th' }, headArrow(c.x, c.y, waypointHeadingDeg(i) + facingOffsetDeg(doc, i), col, P(26), isStart || (!wpTangent && !wpTracksPoint) ? i : null)));
+          group.push(h('g', { key: 'th' }, headArrow(c.x, c.y, waypointFacingDeg(i), col, P(26), isStart || (!wpTangent && !wpTracksPoint) ? i : null)));
         }
         if (isSel && showHandles) {
           // Endpoints and segments that ignore a handle (straight, an arc's end) draw no handle for it.

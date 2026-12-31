@@ -1,3 +1,11 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { projectFolderName } from "../src/renderer/lib/draftPersistence";
+import { readPushSelection, usePushSelection } from "../src/renderer/hooks/usePushSelection";
+import { createDemoProject } from "../src/core/project/defaults";
+import { editablePath } from "../src/renderer/lib/editablePath";
+import { facingOffsetDeg, reorderWaypoint, setWaypointFacing } from "../src/renderer/lib/pathEditing";
+import { createUndoHistory, linkedPathIds, pathScope, withLibraryFields } from "../src/renderer/lib/undoHistory";
 import fs from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
@@ -11,7 +19,7 @@ async function callback(file, name, dependencies) {
   const source = await fs.readFile(file, "utf8"), ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
   let expression;
   const visit = (node) => {
-    if (ts.isPropertyAssignment(node) && node.name.getText(ast) === name && ts.isArrowFunction(node.initializer)) expression = node.initializer;
+    if (!expression && ts.isPropertyAssignment(node) && node.name.getText(ast) === name && ts.isArrowFunction(node.initializer)) expression = node.initializer;
     if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name && node.initializer) {
       expression = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
     }
@@ -474,4 +482,90 @@ describe("named Save copy: a blocked switch without the copy form", () => {
     expect(h.state.block).toMatchObject({ blocked: "untitled", run: h.run, rowId: null });
     expect(h.copy.lifecycle.saveProjectWithCheckpoint).not.toHaveBeenCalled(); expect(h.copy.refs.projectTransitionRef.current).toBeNull();
   });
+});
+
+function pushSelectionAt(preferenceKey, paths) {
+  let result;
+  renderToStaticMarkup(React.createElement(function Probe() {
+    result = usePushSelection({ preferenceKey, paths, activePathId: paths[0].id });
+    return null;
+  }));
+  return result;
+}
+
+it.each(["first save", "save copy"])("carries the latest Push selection on %s and keeps opens separate", async kind => {
+  vi.useFakeTimers();
+  try {
+    const paths = [{ id: kind }, { id: "second" }, { id: "third" }];
+    const project = { name: kind === "first save" ? "Untitled" : "Team", paths };
+    let key = project.name + ":" + paths[0].id;
+    const push = pushSelectionAt(key, paths);
+    const rememberPushSelection = { get current() { return push.rememberFor; } };
+    const apply = await callback(app, "applySavedSource", {
+      sourceSaves: { current: 0 }, projectRef: { current: project }, projectLocationRef: {}, editStore: { getRevision: () => 0 },
+      draftInputGeneration: { current: 0 }, projectPersistenceStayedCurrent, reconcileSavedRobotLink: value => value,
+      projectFolderName, skipDirty: {}, setRecoveredFrom() {}, setProjectLocation() {}, setProject() {}, updateDirty() {},
+      setLibraryPreferenceKey: value => { key = value; }, rememberPushSelection,
+    });
+    push.set([paths[0].id, paths[1].id]);
+    const pending = { project, editRevision: 0, draftGeneration: 0 };
+    push.set([paths[0].id, paths[2].id]);
+    const where = { folderPath: "/team/New name", projectPath: "/team/New name/.bordeaux-workspace.json" };
+    apply(where, pending, project);
+    expect(pushSelectionAt(key, paths).selected).toEqual([paths[0].id, paths[2].id]);
+    const unchanged = vi.spyOn(rememberPushSelection, "current", "get");
+    apply(where, pending, project);
+    expect(unchanged).not.toHaveBeenCalled();
+    expect(pushSelectionAt("Opened:" + paths[0].id, paths).selected).toEqual([paths[0].id]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("does not rewrite the Push preference when the save keeps its key", () => {
+  vi.useFakeTimers();
+  try {
+    const key = "Stable:a", paths = [{ id: "a" }, { id: "b" }], push = pushSelectionAt(key, paths);
+    push.set(["a", "b"]);
+    const before = readPushSelection(key);
+    push.rememberFor(key);
+    expect(readPushSelection(key)).toBe(before);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(["wp", "seg", "em"])("Undo and Redo a waypoint reorder without moving a %s selection to its neighbour", async kind => {
+  const project = createDemoProject();
+  const path = project.paths[0], history = createUndoHistory(), scope = [pathScope(path.id)];
+  const original = path.waypoints.map(w => w.x);
+  const writeDoc = next => { project.paths[0] = next; docRef.current = next; };
+  const docRef = { current: path }, sel = { kind: "wp", idx: 0 };
+  const deps = { docRef, projectRef: { current: project }, editablePath, withLibraryFields, sel,
+    setSel: value => Object.assign(sel, value), select: (type, idx) => Object.assign(sel, { kind: type, idx }),
+    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, reorderWaypoint, recordUndo: history.record };
+  deps.beginHistory = await callback(app, "beginHistory", deps);
+  deps.commit = await callback(app, "commit", deps);
+  const move = await callback(app, "moveWpOrder", deps), restore = await callback(app, "applyUndoEntry", deps);
+  move(0, 1);
+  expect(sel).toEqual({ kind: "wp", idx: 1 });
+  expect(docRef.current.waypoints.map(w => w.x)).toEqual([...original].reverse());
+  const select = idx => Object.assign(sel, { kind, idx });
+  select(1);
+  expect(history.undo(scope, restore)).toBe(true);
+  expect(docRef.current.waypoints.map(w => w.x)).toEqual(original);
+  expect(sel).toEqual(kind === "em" ? { kind, idx: 1 } : { kind: null, idx: -1 });
+  select(0);
+  expect(history.redo(scope, restore)).toBe(true);
+  expect(docRef.current.waypoints.map(w => w.x)).toEqual([...original].reverse());
+  expect(sel).toEqual(kind === "em" ? { kind, idx: 0 } : { kind: null, idx: -1 });
+});
+
+it.each([["tangent", 0], ["next", -180]])("stores the expected saved heading for backward %s facing", async (mode, expected) => {
+  const path = createDemoProject().paths[0];
+  path.driveBackward = true;
+  Object.assign(path.waypoints[0], { x: 0, y: 0 });
+  Object.assign(path.waypoints[1], { x: 1, y: 0 });
+  const face = await callback(app, "faceWaypoint", {
+    docRef: { current: path }, commit: update => update(path), setWaypointFacing, facingOffsetDeg,
+    derived: { wpIdx: [0], sample: { pts: [{ heading: 0 }] } },
+  });
+  face(0, mode, 0);
+  expect(path.waypoints[0]).toMatchObject({ theta: expected, thetaOn: true, segmentHeadingMode: "manual" });
 });

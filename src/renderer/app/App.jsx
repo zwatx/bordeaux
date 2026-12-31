@@ -931,6 +931,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const robotPull = useRobotPull({ getProject: materializeProject, projectRevision: getProjectRevision, connection: pushController, onApply: applyRobotFile, projectKey, projectEpoch: getDocumentEpoch });
     // The library edits which paths Push sends and the toolbar sends them, so App holds the one choice.
     const pushSelection = usePushSelection({ preferenceKey: libraryPreferenceKey, paths: project.paths, activePathId: doc.id });
+    const rememberPushSelection = useRef(pushSelection.rememberFor); rememberPushSelection.current = pushSelection.rememberFor;
     const enqueuePersistence = useCallback((operation) => persistenceQueue.enqueue(operation), [persistenceQueue]);
     // One background checkpoint: a recovery copy first, then the source when there is a folder. Its own revision and
     // context match the updates (registered before invoking); receipts here are storage facts, never departure permits.
@@ -1185,9 +1186,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // An edit, unlike Undo, Redo or Apply, also settles which waypoints still count as added by Optimize.
     const writeEdit = useCallback((nd) => writeDoc(settleOptimizerWaypoints(docRef.current, nd)), [writeDoc]);
     // Writing a path re-syncs linked positions, so its entry also touches every linked path.
-    const beginHistory = useCallback(() => {
+    const beginHistory = useCallback((waypointOrderChanged = false) => {
       const path = docRef.current;
-      recordUndo({ scope: pathScope(path.id), touches: linkedPathIds(projectRef.current, path.id).map(pathScope), kind: 'path', path: editablePath(path) });
+      recordUndo({ scope: pathScope(path.id), touches: linkedPathIds(projectRef.current, path.id).map(pathScope), kind: 'path', path: editablePath(path), waypointOrderChanged });
     }, [recordUndo]);
     const beginEdit = useCallback(() => {
       if (editStore.getSnapshot()) return;
@@ -1234,9 +1235,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const cancelEdit = useCallback(() => {
       return editStore.cancel();
     }, [editStore]);
-    const commit = useCallback((fn) => {
+    const commit = useCallback((fn, waypointOrderChanged = false) => {
       cancelEdit();
-      beginHistory();
+      beginHistory(waypointOrderChanged);
       writeEdit(fn(editablePath(docRef.current)));
     }, [beginHistory, cancelEdit, writeEdit]);
     useEffect(() => {
@@ -1269,9 +1270,10 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const path = current.paths.find((candidate) => candidate.id === entry.path.id);
         if (!path) return null;
         writeDoc(withLibraryFields(entry.path, path));
-        // Selection is by position, so when this step adds or removes items of that kind it would point at another one.
+        // Positional selections can point to another item after insertion, removal or waypoint reorder.
         const list = { wp: 'waypoints', seg: 'waypoints', rt: 'targets', em: 'markers', cr: 'ranges' }[sel.kind];
-        if (list && path.id === docRef.current?.id && (path[list] || []).length !== (entry.path[list] || []).length) setSel({ kind: null, idx: -1 });
+        if (list && path.id === docRef.current?.id && ((path[list] || []).length !== (entry.path[list] || []).length
+          || (list === 'waypoints' && entry.waypointOrderChanged))) setSel({ kind: null, idx: -1 });
         return { ...entry, path: editablePath(path) };
       }
       if (entry.kind === 'routines') {
@@ -1836,7 +1838,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const moveWpOrder = useCallback((i, direction) => {
       const target = i + direction;
       if (target < 0 || target >= docRef.current.waypoints.length) return;
-      commit((d) => reorderWaypoint(d, i, target));
+      commit((d) => reorderWaypoint(d, i, target), true);
       select('wp', target);
     }, [commit, select]);
     const nudgeWp = useCallback((i, dx, dy) => commit((path) => {
@@ -1860,7 +1862,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         else if (mode === 'prev' && d.waypoints[i - 1]) { const t = d.waypoints[i - 1]; deg = Math.atan2(t.y - w.y, t.x - w.x) * 180 / Math.PI; }
         else if (mode === 'tangent') { const idx = (derived.wpIdx && derived.wpIdx[i]) || 0; const p = derived.sample.pts[idx]; if (p) deg = (p.heading || 0) * 180 / Math.PI; }
         if (d.waypoints[manualSegment]) d.waypoints[manualSegment].segmentHeadingMode = 'manual';
-        return setWaypointFacing(d, i, deg - facingOffsetDeg(d, i));
+        return setWaypointFacing(d, i, mode === 'tangent' ? deg : deg - facingOffsetDeg(d, i));
       });
     }, [commit, derived]);
     const headingMenu = useCallback((i, x, y, returnFocus) => {
@@ -1874,7 +1876,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [faceWaypoint, select]);
     const duplicateWp = useCallback((i) => commit((d) => duplicateWaypoint(d, i)), [commit]);
     const reversePath = useCallback(() => reverseDistance == null || docRef.current.waypoints.length < 2 ? undefined : commit((path) => { reversePathDraft(path); return PM.reversePathAnchors(path, reverseDistance); }), [commit, reverseDistance]);
-    const reorderWp = useCallback((from, to) => commit((d) => reorderWaypoint(d, from, to)), [commit]);
+    const reorderWp = useCallback((from, to) => commit((d) => reorderWaypoint(d, from, to), true), [commit]);
     const insertWp = useCallback((i) => {
       const pts = derived.sample.pts;
       if (!pts || pts.length < 2) return;
@@ -2661,7 +2663,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           projectRef.current = renamed;
           setProject(renamed);
           // Reopening derives the same key, so choices made after a copy belong to the copy.
-          setLibraryPreferenceKey(name + ':' + renamed.paths[0].id);
+          const key = name + ':' + renamed.paths[0].id;
+          rememberPushSelection.current(key);
+          setLibraryPreferenceKey(key);
           // The renamed model is the saved one; later comparisons use it.
           if (stayedCurrent) source.project = renamed;
         }
