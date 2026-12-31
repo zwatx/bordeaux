@@ -1,3 +1,4 @@
+import { createRoutineNodeId } from "./project/ids";
 import type { RoutineNode } from './types';
 
 export type RoutineListRef =
@@ -29,7 +30,26 @@ export function routineChildLists(node: RoutineNode): RoutineChildList[] {
   })) : [];
 }
 
-export const ROUTINE_GROUP_CHILD_RULE = 'Groups hold commands without branches, waits and other groups.';
+/** Reassigns IDs in a copied tree, including references to steps within the copy. */
+export function rekeyRoutineNodes(nodes: RoutineNode[]): void {
+  const copy = [...nodes];
+  for (let index = 0; index < copy.length; index++) {
+    for (const list of routineChildLists(copy[index])) copy.push(...list.nodes);
+  }
+  const ids = new Map(copy.map((node) => [node.id, createRoutineNodeId()]));
+  for (const node of copy) {
+    node.id = ids.get(node.id)!;
+    if (node.type === "repeat" && node.until?.source === "output") {
+      node.until.nodeId = ids.get(node.until.nodeId) ?? node.until.nodeId;
+    }
+    if (node.type === "function") {
+      node.outputBranch?.routes.forEach((route) => { route.id = createRoutineNodeId(); });
+    }
+  }
+}
+
+/** What a group may hold, in words. Shown in the group inspector and for steps no specific message covers. */
+export const ROUTINE_GROUP_CHILD_RULE = 'A group holds commands, waits and other groups. Paths, repeats and commands that branch stay outside it.';
 
 /**
  * Why `node` cannot sit directly inside a group, or null. Groups never branch, follow paths or change control flow:
@@ -43,7 +63,7 @@ export function routineGroupChildError(node: unknown): string | null {
   if (value.type === 'function' && value.cat === 'command') {
     return value.outputBranch === undefined ? null : 'A command in a group cannot branch on its output.';
   }
-  if (value.type === 'path') return 'Paths cannot run inside a group.';
+  if (value.type === 'path') return "Paths cannot run inside a group. Add the path before or after the group.";
   if (value.type === 'generateAndFollow') return 'Generate and follow cannot run inside a group.';
   if (value.type === 'repeat') return 'Repeats cannot go inside a group.';
   if (value.type === 'end') return 'End routine and Exit repeat cannot go inside a group.';

@@ -5,6 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi } from 'vitest';
 import { loadRendererExport } from './helpers/loadRendererExport';
 import { AUTO } from '../src/renderer/lib/routineModel';
+import { PathLinks } from '../src/renderer/lib/pathLinks';
+import { routinePathChoices, routinePathUses } from '../src/renderer/lib/routinePathChoices';
 import { deletionInput } from '../src/renderer/components/DeletionNotice';
 import { filterPickerItems } from '../src/renderer/lib/pickerSearch';
 import { robotValueSchemasEqual } from '../src/core/robotValueSchema';
@@ -447,18 +449,47 @@ describe('command branch consequences', () => {
 });
 
 describe('routine command chooser', () => {
-  function inspector(node) {
+  function inspector(node, props = {}) {
     const env = environment(), marker = (name) => name;
     const StepInspector = loadRendererExport(new URL('../src/renderer/components/RoutineInspector.jsx', import.meta.url), 'StepInspector', {
-      context: { ...env.context, ...commandSearch, AUTO, deletionInput, robotValueSchemasEqual, UnitPrefs: { format: String }, CommandBranches: 'CommandBranches', CommandPowerEditor: 'CommandPowerEditor', CommandParameterEditor: 'CommandParameterEditor', InspectorShell: 'InspectorShell', DeleteAction: 'DeleteAction',
+      context: { ...env.context, ...commandSearch, AUTO, PathLinks, routinePathChoices, routinePathUses, deletionInput, robotValueSchemasEqual, UnitPrefs: { format: String }, CommandBranches: 'CommandBranches', CommandPowerEditor: 'CommandPowerEditor', CommandParameterEditor: 'CommandParameterEditor', InspectorShell: 'InspectorShell', DeleteAction: 'DeleteAction',
         commandArguments: () => ({}), parameterValueError: () => '', schemaValueError: () => '', commandArgumentsMismatch: () => false, safeControlId: String, LabviewProjectPanel: 'LabviewProjectPanel', Glyph: 'Glyph', continuityText: String, describeStop: String, stepTitle: String,
         UI: { Icon: marker('Icon'), Dropdown: 'Dropdown', ChoiceBrowser: 'ChoiceBrowser', DraftText: 'DraftText', Seg: 'Seg', Toggle: 'Toggle' } },
-      replacements: [['export function StepInspector', 'window.StepInspector = function StepInspector'], ['export function RoutineTransport', 'function RoutineTransport']],
+      replacements: [['export function StepInspector', 'window.StepInspector = function StepInspector'], ['export function SlotInspector', 'function SlotInspector'], ['export function RoutineTransport', 'function RoutineTransport']],
     });
     const acq = { branch: vi.fn(() => ({ status: 'refused', removed: 0 })), set: vi.fn(), select: vi.fn() };
-    const view = env.mount(StepInspector).render({ node, routine: { nodes: [node] }, paths: [], acq, robotProject: { catalog: { commands: [scan(), { id: 'aim', label: 'Aim', outputs: [] }] } } });
-    return { acq, chooser: view.find((element) => element.type === 'ChoiceBrowser').props, branches: view.find((element) => element.type === 'CommandBranches').props };
+    const view = env.mount(StepInspector).render({ node, routine: { nodes: [node] }, paths: [], acq, robotProject: { catalog: { commands: [scan(), { id: 'aim', label: 'Aim', outputs: [] }] } }, ...props });
+    return { acq, view, chooser: view.find((element) => element.type === 'ChoiceBrowser')?.props, branches: view.find((element) => element.type === 'CommandBranches')?.props };
   }
+  it('restores the saved missing command ID when a custom name is cleared', () => {
+    const node = { ...commandNode(), title: 'Team name', titleIsCustom: true, invocation: { commandId: 'saved-id', arguments: {} } };
+    const { acq, view } = inspector(node);
+    view.find((element) => element.type === 'DraftText').props.onCommit('');
+    expect(acq.set).toHaveBeenCalledWith(node.id, { title: 'saved-id', titleIsCustom: undefined });
+  });
+
+  it('clears the link confirmation after Undo or selecting another step', () => {
+    const paths = [{ id: 'a', name: 'Approach', waypoints: [{ x: 1, y: 2 }] }, { id: 'b', name: 'Back', waypoints: [{ x: 2, y: 3 }] }];
+    const from = { id: 'from', type: 'path', ref: 'a' }, to = { id: 'to', type: 'path', ref: 'b' };
+    const routine = { id: 'r', nodes: [from, to] };
+    const issue = { fromNodeId: from.id, fromPathId: from.ref, nodeId: to.id, toPathId: to.ref };
+    const { view } = inspector(to, { routine, paths, acq: { linkStart: () => 'applied' } });
+    const linked = PathLinks.linkPosition({ paths }, 'b', 0, 'a', 0, 'link');
+    const note = () => view.find((element) => element.props.className === 'rt-insp-note rt-jump-done');
+    const apply = () => {
+      view.find((element) => element.type?.name === 'Problems').props.jump.onLink(issue);
+      view.render({ ...view.props, paths: linked.paths });
+      expect(note()?.children).toEqual(['Start linked to the end of Approach.']);
+    };
+    apply();
+    view.render({ ...view.props, paths });
+    expect(note()).toBeNull();
+    apply();
+    view.render({ ...view.props, node: from });
+    view.render({ ...view.props, node: to });
+    expect(note()).toBeNull();
+  });
+
   it('sends a command choice to the owner and states its consequence only when steps would be removed', () => {
     let ui = inspector(commandNode());
     expect(ui.chooser.note).toBe('A command without a matching “Score” output removes 5 branch steps.'); expect(ui.chooser.onChange).toBeUndefined();

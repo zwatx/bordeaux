@@ -1,7 +1,8 @@
 import { createLibraryDurations } from "../lib/libraryDurations";
 import { DeletionNotice } from "../components/DeletionNotice";
 import { FieldStatus } from "../components/FieldStatus";
-import { PathFlipDialog } from "../components/PathFlipDialog";
+import { PathFlipDialog, RoutineFlipDialog } from "../components/PathFlipDialog";
+import { copyPathsForFlip, flipRoutine, routineFlipSummary } from "../lib/routineFlip";
 import * as React from "react";
 import { flushSync } from "react-dom";
 import { FinalPlanning } from "../assets/final-planning";
@@ -17,7 +18,7 @@ import { PathOptimization } from "../assets/path-optimization";
 import { OptimizationPanel } from "../components/OptimizationPanel";
 import { pathPlanningKey } from "../../core/planners/planningKey";
 import { applyRoute, settleOptimizerWaypoints } from "../../core/planners/routeGeometry";
-import { durationResult } from "../lib/finalPlanningResult";
+import { durationResult, trajectoryEnds } from "../lib/finalPlanningResult";
 import { editablePath } from "../lib/editablePath";
 import { createAgentSessionSync } from "../lib/agentSessionSync";
 import { ContextInspector, commandArguments } from "../components/ContextInspector";
@@ -37,9 +38,10 @@ import { DiagnosticBundleDialog } from "../components/DiagnosticBundleDialog";
 import { LibraryRail, referencingRoutines } from "../components/EditorLibrary";
 import { RobotPushDialog, useRobotPushController } from "../components/RobotPushDialog";
 import { RobotPullDialog, useRobotPull } from "../components/RobotPullDialog";
-import { RoutineTransport, StepInspector } from "../components/RoutineInspector";
+import { RoutineTransport, SlotInspector, StepInspector } from "../components/RoutineInspector";
 import { RoutinePanel } from "../components/RoutinePanel";
-import { RoutineWorkspace } from "../components/RoutineWorkspace";
+import { RoutineViewTools, RoutineWorkspace } from "../components/RoutineWorkspace";
+import { BandDivider } from "../components/BandDivider";
 import { UI } from "../components/ui";
 import { PM } from "../lib/pathMath";
 import { agentProposalMatchesPublishedContext } from "../lib/agentProposalContext";
@@ -78,7 +80,6 @@ import { useEditingPlanning } from "../hooks/useEditingPlanning";
 import { useOptimizerComparison } from "../hooks/useOptimizerComparison";
 import { usePushSelection } from "../hooks/usePushSelection";
 import { PushControl } from "../components/PushControl";
-import { PointerDrag } from "../hooks/usePointerDrag";
 import { PathPanel } from "../components/PathPanel";
 import { PathTimeline, PathHoverReadout } from "../components/PathTimeline";
 import { buildTimeline, tAtF } from "../components/pathTimelineModel";
@@ -104,25 +105,6 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     duplicate.markers = duplicate.markers.map((marker) => ({ ...marker, id: markerId() }));
     return duplicate;
   }
-  function duplicatePathForFlip(source, name) {
-    const duplicate = duplicatePathForLibrary(source, name), groups = new Map();
-    for (const point of duplicate.waypoints) {
-      if (!point.positionLink) continue;
-      const members = groups.get(point.positionLink) || [];
-      members.push(point);
-      groups.set(point.positionLink, members);
-    }
-    // Close the copy's position groups over the new path only.
-    for (const members of groups.values()) {
-      if (members.length === 1) delete members[0].positionLink;
-      else {
-        const id = pathLinkId();
-        members.forEach((point) => { point.positionLink = id; });
-      }
-    }
-    return duplicate;
-  }
-
   function currentPathLength(derivation) {
     const length = derivation?.current ? derivation.value?.sample?.length : null;
     return Number.isFinite(length) ? length : null;
@@ -351,41 +333,21 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const field = size.w * (FIT.h / FIT.w) + 12;
     return Math.round(Math.max(BAND_MIN, Math.min(size.h * 0.6, size.h - field)));
   }
-  /** Band height: drag, or arrows/Home/End with focus. Enter or double-click returns to the balanced height. */
-  function BandDivider({ height, max, onChange }) {
-    const pointerDrag = PointerDrag.useController();
-    const clampBand = (value) => Math.round(Math.max(BAND_MIN, Math.min(max, value)));
-    return h('div', { className: 'band-divider', role: 'separator', tabIndex: 0, 'aria-orientation': 'horizontal', 'aria-label': 'Resize timeline',
-      'aria-valuemin': BAND_MIN, 'aria-valuemax': Math.round(max), 'aria-valuenow': Math.round(height), title: 'Drag to resize · double-click to reset',
-      onPointerDown: (event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        const y0 = event.clientY, start = height;
-        pointerDrag.start(event, { cursor: 'ns-resize', move: (next) => onChange(clampBand(start - (next.clientY - y0))) });
-      },
-      onDoubleClick: () => onChange(null),
-      onKeyDown: (event) => {
-        const step = event.shiftKey ? 64 : 16;
-        const next = { ArrowUp: height + step, ArrowDown: height - step, Home: BAND_MIN, End: max }[event.key];
-        if (next != null) { event.preventDefault(); event.stopPropagation(); onChange(clampBand(next)); }
-        else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onChange(null); }
-      } });
-  }
   /**
    * The run sheet re-renders only when playback starts or stops or the playing step changes. Each read is a primitive, so
-   * frames inside one step return the same snapshot; the sheet's playhead line reads the clock itself.
+   * frames inside one step return the same snapshot.
    */
   function RoutinePanelPlayback({ store, run, ...props }) {
     const running = usePlaybackValue(store, ({ playing, time }) => playing || time > 0.001);
     const activeIdx = usePlaybackValue(store, ({ playing, time }) => run.steps.length && (playing || time > 0) ? AUTO.stepAt(run, time) : -1);
-    return h(RoutinePanel, { ...props, run, store, running, activeIdx });
+    return h(RoutinePanel, { ...props, run, running, activeIdx });
   }
   /** Keeps the previous overlay while every segment's display state is unchanged. */
   function stableRoutineOverlay(previous, next) {
     const same = previous && previous.length === next.length && next.every((segment, index) => {
       const before = previous[index];
       return before.nodeId === segment.nodeId && before.occurrenceId === segment.occurrenceId && before.pts === segment.pts && before.state === segment.state
-        && before.kind === segment.kind && before.label === segment.label && before.idxLabel === segment.idxLabel;
+        && before.kind === segment.kind && before.label === segment.label && before.step === segment.step;
     });
     return same ? previous : next;
   }
@@ -396,11 +358,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const overlay = overlayRef.current = stableRoutineOverlay(overlayRef.current, AUTO.fieldOverlay(run, { time: playback.time, running, playing: playback.playing, selectedId }));
     const viewingReference = !playback.playing && run.referencePaths?.has(selectedId);
     const pose = viewingReference ? null : AUTO.poseAt(run, playback.time, robot);
-    return h(FieldView, { ...props, robot, playTime: 0, routine: overlay, routinePose: pose });
+    const jumps = useMemo(() => (run.issues || []).filter((issue) => issue.code === 'reference-discontinuity'), [run]);
+    return h(FieldView, { ...props, robot, playTime: 0, routine: overlay, routinePose: pose, routineJumps: jumps });
   }
-  function RoutineTransportPlayback({ store, run }) {
+  function RoutineTransportPlayback({ store, run, routine, selectedId, tools }) {
     const playback = usePlayback(store), running = playback.playing || playback.time > 0.001;
-    return h(RoutineTransport, { run, time: playback.time, playing: playback.playing, controls: store, running });
+    return h(RoutineTransport, { run, routine, time: playback.time, playing: playback.playing, controls: store, running, selectedId, tools });
   }
 
   function App({ initialProject = null, initialAgentProposal = null } = {}) {
@@ -841,6 +804,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A repeat's count while it runs until an output, by step, so switching back restores it.
     const fixedCounts = useRef(Object.create(null)); // By routine, then step; imported IDs can hold any text.
     const [routineSel, setRoutineSel] = useState(null);
+    // Where an open add-step slot lands (RoutinePanel reports it), so the open inspector shows the slot, not the old step.
+    const [routineSlot, setRoutineSlot] = useState(null);
     // The routine's source library renders into this left-rail host while a step is added or a path changed; the flow
     // owns it, and the inspector's Change path reaches it through `routineSource`.
     const [routineSourceHost, setRoutineSourceHost] = useState(null);
@@ -1178,7 +1143,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // Library time is the strict trajectory's; display-only best-effort timing never counts.
     const selectedOutcome = useMemo(() => {
       if (editing.pending) return { status: 'pending' };
-      return editing.ready ? { status: 'ready', seconds: editing.trajectory.totalTimeS }
+      return editing.ready ? { status: 'ready', seconds: editing.trajectory.totalTimeS, ends: trajectoryEnds(editing.trajectory) }
         : { status: 'error', message: editingErrorMessage || 'This path has a problem.' };
     }, [editing.pending, editing.ready, editing.trajectory, editingErrorMessage]);
     useEffect(() => {
@@ -1305,13 +1270,16 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         if (refusal) alert(refusal.refused);
         return refusal && !refusal.keep ? DROP_UNDO : null;
       }
+      // A removed path blocks the step only while a routine that stays still uses it.
       const removed = current.paths.filter((path) => !applied.project.paths.some((candidate) => candidate.id === path.id));
-      const referenced = removed.find((path) => referencingRoutines(routineState(current).routines, path.id).length);
+      const staying = routineState(applied.project).routines;
+      const referenced = removed.find((path) => referencingRoutines(staying, path.id).length);
       if (referenced) {
-        alert('“' + referenced.name + '” is used by ' + referencingRoutines(routineState(current).routines, referenced.id).map((item) => item.name).join(', ') + '. Change or remove those references before deleting the path.');
+        alert('“' + referenced.name + '” is used by ' + referencingRoutines(staying, referenced.id).map((item) => item.name).join(', ') + '. Change or remove those references before deleting the path.');
         return null;
       }
       setProject(applied.project);
+      if (entry.change?.routines) { branchGeneration.current += 1; resetForRoutine(); }
       // Shared-position, folder and library entries keep the current path; project entries show the path they changed.
       if (entry.kind === 'project') showPathAfterProjectChange(applied.project, entry.change.activePathId);
       else if (entry.kind === 'library') keepOpenPath(applied.project);
@@ -1574,7 +1542,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (!copy && linkedPathIds(before, source.id).length > 1) return 'This path shares waypoints with another path. Create a copy or unlink the shared waypoints.';
       if (copy && !name) return 'Enter a name for the new path.';
       if (copy && uniqueItemName(before.paths, name) !== name) return 'A path with that name already exists.';
-      const path = copy ? duplicatePathForFlip(source, name) : source;
+      const path = copy ? copyPathsForFlip([source], [name])[0] : source;
       request.job = flipPlanning.request({ mode: 'flip', path, direction, copy, robot: before.robot, field: before.field },
         { deadline: 'hard', failureNote: 'The path was not changed.' });
       const result = await request.job.promise;
@@ -2063,6 +2031,23 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       commitRoutineState((state) => { const index = state.routines.findIndex((candidate) => candidate.id === id); const next = state.routines.slice(); next.splice(index + 1, 0, created); return { routines: next, activeRoutineId: created.id }; });
       resetForRoutine(); return created;
     };
+    // Flip routine: a flipped copy of each path it follows and a new routine on them, as one project-wide Undo step.
+    const [routineFlipId, setRoutineFlipId] = useState(null);
+    useEffect(() => { setRoutineFlipId(null); }, [page, projectKey]);
+    const applyRoutineFlip = ({ direction, name }) => {
+      const before = projectRef.current, id = routineFlipId;
+      if (projectTransitionRef.current || !before.routines.some((candidate) => candidate.id === id)) return 'The routine is no longer in the project.';
+      if (uniqueItemName(before.routines, name) !== name) return 'A routine with that name already exists.';
+      let next;
+      try { next = flipRoutine(before, id, direction, name); }
+      catch (error) { return error.message + ' Nothing was created.'; }
+      finishEdit(); playbackStore.reset();
+      commitProjectChange(before, next);
+      keepOpenPath(next);
+      branchGeneration.current += 1; resetForRoutine(); setRoutineFlipId(null);
+      // The new routine's row takes focus from the dialog's opener once the dialog has closed.
+      requestAnimationFrame(() => focusIfAvailable(document.querySelector('[data-library-item="' + next.activeRoutineId + '"]')));
+    };
     const deleteRoutine = (id) => {
       if (!preflightDeletion()) return false;
       const live = routineState(projectRef.current), target = live.routines.find((candidate) => candidate.id === id);
@@ -2144,6 +2129,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       lastRun.current = nextRun;
       return nextRun;
     }, [page, routine, project.paths, robot, routineOutcomes, routinePasses, plannerId, robotProjectState.catalog, routinePlans]);
+    // The same trace for a trial routine (the path library reads the pose where a chosen path would start).
+    const traceRoutine = useCallback((trial) => AUTO.buildRun(trial, project.paths, robot, routineOutcomes, plannerId, robotProjectState.catalog, routinePlans, { repeatPasses: routinePasses }),
+      [project.paths, robot, routineOutcomes, routinePasses, plannerId, robotProjectState.catalog, routinePlans]);
+    // The path the routine path library is previewing on the field, with the pose it would start from.
+    const [routinePathPreview, setRoutinePathPreview] = useState(null);
     // A changed trace (source, plans or local choices) stops playback so the robot never shows stale geometry.
     useEffect(() => { routinePlaybackStore.reset(); routinePlaybackStore.setTotal(run.total); }, [routinePlaybackStore, run]);
     // Choices belong to one routine in one project.
@@ -2209,7 +2199,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const loop = next ? AUTO.carryLoop(node.invocation?.loop, next) : undefined;
         // Power estimates stay with the step; their settings no longer match, so they ask for review.
         const power = next && node.invocation?.power;
-        patch = { title: next ? next.label : 'Robot command', invocation: next ? { commandId: next.id, arguments: commandArguments(next), ...(loop ? { loop } : {}), ...(power ? { power } : {}) } : null, outputBranch: carried ? clone(carried) : undefined,
+        // A name the team gave the step stays; a default title follows the new binding.
+        patch = { title: AUTO.commandOwnName(node) || AUTO.commandDefaultTitle(next), invocation: next ? { commandId: next.id, arguments: commandArguments(next), ...(loop ? { loop } : {}), ...(power ? { power } : {}) } : null, outputBranch: carried ? clone(carried) : undefined,
           ...(node.driveUsage && { driveUsage: undefined }) };
       } else {
         result = AUTO.branchEdit(branch, outputs, intent);
@@ -2273,7 +2264,21 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       },
       setOutcome: (id, br) => setRoutineOutcomes((o) => ({ ...o, [id]: br })),
       setPasses: (id, passes) => setRoutinePasses((current) => ({ ...current, [id]: passes })),
-      openInEditor: (id) => { const idx = project.paths.findIndex((path) => path.id === id); if (idx >= 0) { setActive(idx); setPage('plan'); } },
+      openInEditor: (id) => {
+        const idx = project.paths.findIndex((path) => path.id === id); if (idx < 0) return;
+        setActive(idx); setPage('plan');
+      },
+      // A pose jump's fix: link the next path's start to the previous path's end, as Paths links points (its start
+      // and any points already linked to it move there), named like a new shared point. One project Undo step.
+      linkStart: (jump) => {
+        const before = materializeProject();
+        if (!AUTO.authoredPathJump(before.routines.find((item) => item.id === before.activeRoutineId), jump)) return 'unchanged';
+        const from = before.paths.find((path) => path.id === jump.fromPathId);
+        if (!from?.waypoints.length || from.id === jump.toPathId || !before.paths.find((path) => path.id === jump.toPathId)?.waypoints.length) return 'unchanged';
+        let next = PathLinks.linkPosition(before, jump.toPathId, 0, from.id, from.waypoints.length - 1, pathLinkId());
+        if (next !== before) next = PathLinks.nameNewSharedPoint(next, jump.toPathId, 0);
+        return commitProjectChange(before, next, PROJECT_SCOPE) ? 'applied' : 'unchanged';
+      },
     }), [routineOutcomes, routinePasses, routine, project.paths, robotProjectState.catalog, preflightDeletion, deletionEpoch, branchGeneration.current]);
     const selectRoutineStep = useCallback((id) => { commitFocusedDraft(); setRoutineSel(id); }, []);
     const autoFieldActions = useMemo(() => ({ selectNode: (id) => { commitFocusedDraft(); setRoutineSel((s) => s === id ? null : id); }, deleteNode: acq.del, select: () => selectRoutineStep(null) }), [selectRoutineStep, acq]);
@@ -3322,15 +3327,17 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     };
     const renderLibrary = (mode, structure) => h(LibraryRail, {
       key: projectKey + ':' + mode, preferenceKey: libraryPreferenceKey, mode, hidden: mode === 'paths' && fieldFocus, onRestore: toggleFieldFocus, onHide: mode === 'paths' ? toggleFieldFocus : undefined, project, routines,
-      activePathId: doc.id, activeRoutineId: routine.id, times, selection: pushSelection,
+      activePathId: doc.id, activeRoutineId: routine.id, times, catalog: robotProjectState.catalog, selection: pushSelection,
       onPath: (id) => { const index = pathIndex(id); if (index >= 0) setActive(index); }, onRoutine: setActiveRoutine,
       controller: pushActions,
       deletionNotice: h(DeletionNotice, { notice: deletionNotice, onUndo: undoDeletion, onDismiss: (action) => { if (deletionAction.current === action) retireDeletion(); } }),
-      actions: { preflight: preflightDeletion, addPath, appendPath, addRoutine, duplicateRoutine, deleteRoutine, renameRoutine, exportPath: onExportBdx,
+      actions: { preflight: preflightDeletion, addPath, appendPath, addRoutine, duplicateRoutine, flipRoutine: setRoutineFlipId, deleteRoutine, renameRoutine, exportPath: onExportBdx,
         duplicatePath: (id) => dupPath(pathIndex(id)), deletePath: delPath, deletePaths: delPaths, renamePath: (id, name) => renamePath(pathIndex(id), name),
         addFolder: addPathFolder, renameFolder: renamePathFolder, deleteFolder: deletePathFolder, arrangePaths, arrangeFolder },
     }, structure);
 
+    const routineFlipSource = page === 'auto' ? routines.find((candidate) => candidate.id === routineFlipId) : null;
+    const routineFlipPlan = routineFlipSource && routineFlipSummary(project, routineFlipSource);
     const bandActions = { ...inspActions, renamePath: (name) => renamePath(activeIdx, name), setRangeEnd, addRangeAt, addSlowZone, moveRangeHandle, addMarkerAt, addWaypoint, escapeSelection, setWaypointPositionLink, openPointLinks };
     const selNode = (page === 'auto' && routineSel) ? AUTO.findNode(routine, routineSel) : null;
     const fieldNotices = [
@@ -3360,6 +3367,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         canReplace: linkedPathIds(project, doc.id).length === 1,
         onCancel: closeFlip, onConfirm: applyFlip,
       }),
+      routineFlipSource && h(RoutineFlipDialog, {
+        routineName: routineFlipSource.name, defaultName: uniqueRoutineName(routineFlipSource.name + ' flipped'),
+        pathCount: routineFlipPlan.paths.length, reviewCount: routineFlipPlan.needsReview, generatedCount: routineFlipPlan.generated, savedPreviewCount: routineFlipPlan.savedPreviews,
+        onCancel: () => setRoutineFlipId(null), onConfirm: applyRoutineFlip,
+      }),
       h(Panels.Toolbar, { page, onPlace, project: projectChip, onUndo: undo, onRedo: redo,
         push: page !== 'robot' && h(PushControl, { place: page === 'auto' ? 'routines' : 'paths', paths: project.paths, selection: pushSelection, activeRoutine: routine, controller: pushActions, robotName: SERVED_BY_ROBOT || !listed ? undefined : robots.find((item) => item.selected)?.name }),
         canUndo: history.canUndo(scopes), canRedo: history.canRedo(scopes),
@@ -3383,10 +3395,10 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
             renderLibrary('routines', null),
             h('div', { ref: setRoutineSourceHost, className: 'rt-source-host' }),
             h(RoutineWorkspace, {
-              routine, run, robot,
-              flow: h(RoutinePanelPlayback, { key: routine.id, embedded: true, issues: routineIssues, collapsedIds: routineCollapsed[projectKey + ':' + routine.id] || [], onCollapsedIdsChange: (ids) => setRoutineCollapsed((current) => ({ ...current, [projectKey + ':' + routine.id]: ids })), store: routinePlaybackStore, routine, routines: project.routines, run, paths: project.paths, pathFolders: project.pathFolders, pathTimes: times, selId: routineSel, onSelect: selectRoutineStep, acq, catalog: robotProjectState.catalog, sourceHost: routineSourceHost, sourceApi: routineSource }),
+              routine,
+              flow: h(RoutinePanelPlayback, { key: routine.id, embedded: true, issues: routineIssues, collapsedIds: routineCollapsed[projectKey + ':' + routine.id] || [], onCollapsedIdsChange: (ids) => setRoutineCollapsed((current) => ({ ...current, [projectKey + ':' + routine.id]: ids })), store: routinePlaybackStore, routine, routines: project.routines, run, paths: project.paths, pathFolders: project.pathFolders, pathTimes: times, selId: routineSel, onSelect: selectRoutineStep, acq, catalog: robotProjectState.catalog, sourceHost: routineSourceHost, sourceApi: routineSource, traceRoutine, robot, onPathPreview: setRoutinePathPreview, onSlotChange: setRoutineSlot }),
               field: h(React.Fragment, null,
-                h(RoutineFieldPlayback, { store: routinePlaybackStore, run, selectedId: routineSel, doc, derived, sel: { kind: null, idx: -1 }, tool: 'select', view, setView, alliance, showGrid, showTags, robot, drive: robot.drive, accent, metric, actions: autoFieldActions }),
+                h(RoutineFieldPlayback, { store: routinePlaybackStore, run, selectedId: routineSel, routineGhost: routinePathPreview, doc, derived, sel: { kind: null, idx: -1 }, tool: 'select', view, setView, alliance, showGrid, showTags, robot, drive: robot.drive, accent, metric, actions: autoFieldActions }),
                 h(Panels.ViewControls, { zoomPct, zoomBy, onFit, showGrid, setShowGrid, showTags, setShowTags })),
               // Pending plans are loading; anything else blocking the preview is a fact with its reason, never "Planning…".
               status: h(React.Fragment, null,
@@ -3396,9 +3408,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
                 h('div', { className: 'routine-status-copy' },
                   h('b', null, run.planningStatus === 'error' ? 'Routine planning failed' : run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'Planning routine trajectories…' : 'Preview unavailable'),
                   run.planningError && h('span', null, run.planningError)))),
-              transport: h(RoutineTransportPlayback, { store: routinePlaybackStore, run }) }),
+              transport: h(RoutineTransportPlayback, { store: routinePlaybackStore, run, routine, selectedId: routineSel, tools: h(RoutineViewTools, { robot, run, routine }) }) }),
             h('aside', { className: 'rail rail-r' + (selNode ? '' : ' collapsed'), 'aria-label': 'Routine step inspector' },
-              selNode && h(StepInspector, { power: commandPower, node: selNode, routine, routines: project.routines, issues: routineIssues, paths: project.paths, pathFolders: project.pathFolders, pathTimes: times, acq, run, onChangePath: (origin) => routineSource.current?.changePath(selNode.id, origin), robotProject: { ...robotProjectState, link: linkRobotProject } })))
+              // An open rail shows a slot while it is open; a closed rail stays closed, so the flow never changes width.
+              selNode && routineSlot ? h(SlotInspector, { dest: routineSlot, onClose: () => routineSource.current?.closeAdd() })
+              : selNode && h(StepInspector, { power: commandPower, node: selNode, routine, routines: project.routines, issues: routineIssues, paths: project.paths, pathLinks: project.pathLinks, pathFolders: project.pathFolders, pathTimes: times, acq, run, robot, onChangePath: (origin) => routineSource.current?.changePath(selNode.id, origin), robotProject: { ...robotProjectState, link: linkRobotProject } })))
         : h('main', { className: 'stage stage-plan workspace', style: { '--band-height': bandHeight + 'px' } },
             renderLibrary('paths', null),
             h(PathWorkspace, { key: projectKey + ':' + doc.id, rootRef: workColumn, editStore, previewer: editPreviewer, doc, derived, derivedPath: derivation.path,
@@ -3442,7 +3456,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
                 h('div', { className: 'field-view-tools' },
                   h(Panels.MetricControl, { metric, setMetric, derived: scene.derived, robot }),
                   h(Panels.ViewControls, { zoomPct, zoomBy, onFit, showGrid, setShowGrid, showTags, setShowTags, onFlip: openFlip, flipDisabled: !doc.waypoints.length })))),
-            h(BandDivider, { height: bandHeight, max: bandMax, onChange: setBandOverride }),
+            h(BandDivider, { height: bandHeight, min: BAND_MIN, max: bandMax, onChange: setBandOverride, label: 'Resize timeline' }),
             h(PathBand, { ...scene, robot, sel, project, drive: robot.drive,
               actions: bandActions, edit: { begin: beginEdit, mutate, finish: finishEdit, cancel: cancelEdit, draft: editStore.getSnapshot, flushDraft: flushProjectDraft },
               playbackStore, stale: !derivationCurrent,

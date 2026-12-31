@@ -117,6 +117,7 @@ import { deletionInput } from "./DeletionNotice";
 
   // Hiding the path list lives on the library's own header (and its key); the restore strip brings it back.
   // The Layers button opens a menu of field layers (grid, AprilTags), each checkable and labelled with its current key.
+  /** The field's view cluster: zoom, layers and fit. */
   function ViewControls({ zoomPct, zoomBy, onFit, showGrid, setShowGrid, showTags, setShowTags, graphOpen, onFlip, flipDisabled }) {
     useKeyRules();
     const [layersMenu, setLayersMenu] = React.useState(null);

@@ -26,9 +26,10 @@
       if (group.length) join(group[0], key);
       group.push(key); groups.set(waypoint.positionLink, group);
     }));
+    const pathIndices = new Map(project.paths.map((path, index) => [path.id, index]));
     (project.pathLinks || []).forEach((link) => {
-      const from = project.paths.findIndex((path) => path.id === link.fromPathId);
-      const to = project.paths.findIndex((path) => path.id === link.toPathId);
+      const from = pathIndices.get(link.fromPathId) ?? -1;
+      const to = pathIndices.get(link.toPathId) ?? -1;
       if (from >= 0 && to >= 0) join(from + ':' + (project.paths[from].waypoints.length - 1), to + ':0');
     });
     return { members, adjacent, groups };
@@ -64,6 +65,16 @@
       for (const next of graph.adjacent.get(key) || []) queue.push(next);
     }
     return visited;
+  }
+
+  function* positionComponents(project) {
+    const graph = positionGraph(project), visited = new Set();
+    for (const key of graph.adjacent.keys()) {
+      if (visited.has(key)) continue;
+      const keys = connectedKeys(graph, [key]);
+      for (const member of keys) visited.add(member);
+      yield [...keys].map((member) => graph.members.get(member));
+    }
   }
 
   function positionMembers(project, pathId, index) {
@@ -209,4 +220,4 @@ function nameNewSharedPoint(project, pathId, index) {
   return { ...project, paths };
 }
 
-export const PathLinks = { copyPose, sync, reconcile, linkPosition, unlinkPosition, positionMembers, waypointName, linkChoices, nameNewSharedPoint };
+export const PathLinks = { copyPose, sync, reconcile, linkPosition, unlinkPosition, positionMembers, positionComponents, waypointName, linkChoices, nameNewSharedPoint };

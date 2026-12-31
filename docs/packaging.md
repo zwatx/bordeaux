@@ -170,6 +170,6 @@ release builds.
 `package.json` overrides `tar` to 8 and `node-gyp` to 13, because electron-builder's
 tools still ask for versions whose high tar advisories are fixed only in tar 8.
 Both are build-time only. electron-builder works with tar 8 unchanged; node-gyp
-needs 13, the first version written for it. Remove each override once
+needs 13.2, the first version written for it. Remove each override once
 electron-builder asks for that version itself, and rebuild every installer when
 changing one.

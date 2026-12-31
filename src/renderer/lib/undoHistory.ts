@@ -76,7 +76,8 @@ type Link = { fromPathId: string; toPathId: string };
 type LibraryPath = { id: string; name?: string; folderId?: string; waypoints?: { positionLink?: string; jiggle?: unknown }[] };
 type Folder = { id: string };
 type LinkedProject = { paths: LibraryPath[]; pathLinks?: Link[] | null };
-type Project = LinkedProject & { pathFolders?: Folder[] | null; robot: { planning?: unknown }; activeRobotId?: string;
+type Routines = { routines?: readonly { id: string }[]; activeRoutineId?: string };
+type Project = LinkedProject & Routines & { pathFolders?: Folder[] | null; robot: { planning?: unknown }; activeRobotId?: string;
   robots?: { id: string; name?: string; robot?: { planning?: unknown } }[] };
 
 /** Where a robot's planning is now: `project.robot` while it is selected, its list entry otherwise. Null once removed. */
@@ -161,6 +162,8 @@ export type ProjectChange = {
   links: { restore: Link[]; remove: Link[] } | null;
   /** Planning set on the robot selected at the time. */
   planning?: { before: unknown; after: unknown; robotId: string };
+  /** The routine library before a change that also made routines, such as flipping a routine. */
+  routines?: Routines;
   activePathId: string | null;
 };
 
@@ -176,6 +179,7 @@ export function captureProjectChange(before: Project, after: Project, activePath
   // Planning is compared on one robot: the selected one, or the one an undone entry belongs to.
   const was = robotPlanning(before, robotId), now = robotPlanning(after, robotId);
   const planning = Boolean(was && now && was.planning !== now.planning);
+  const routines = before.routines !== after.routines || before.activeRoutineId !== after.activeRoutineId;
   const seeds = [...pathIds, ...[...restore, ...remove].flatMap((link) => [link.fromPathId, link.toPathId])];
   const touched = new Set([...linkedPathIds(before, seeds), ...linkedPathIds(after, seeds)]);
   const change: ProjectChange = {
@@ -185,9 +189,10 @@ export function captureProjectChange(before: Project, after: Project, activePath
     }),
     links: restore.length || remove.length ? { restore, remove } : null,
     ...(planning ? { planning: { before: was!.planning, after: now!.planning, robotId } } : {}),
+    ...(routines ? { routines: { routines: before.routines, activeRoutineId: before.activeRoutineId } } : {}),
     activePathId,
   };
-  return { touches: [...[...touched].map(pathScope), ...(planning ? ["robot.planning"] : [])], change };
+  return { touches: [...[...touched].map(pathScope), ...(planning ? ["robot.planning"] : []), ...(routines ? [ROUTINE_SCOPE] : [])], change };
 }
 
 const withFolder = <P extends { folderId?: string }>(path: P, folderId: string | undefined): P => {
@@ -226,12 +231,19 @@ export function restoreProjectChange<T extends Project>(project: T, change: Proj
     }
     pathLinks = links;
   }
+  // A flip adds a routine. Keep live versions of the routines that survive undo or redo.
+  const currentRoutines = change.routines && new Map(project.routines?.map((routine) => [routine.id, routine]));
+  const routines = change.routines && {
+    routines: change.routines.routines?.map((routine) => currentRoutines?.get(routine.id) ?? routine),
+    activeRoutineId: change.routines.activeRoutineId,
+  };
+  const restored = { ...project, paths, pathLinks, ...routines };
   // Planning reverts on the robot it was set on, selected or not. A robot removed since keeps nothing to revert.
   const owner = change.planning && robotPlanning(project, change.planning.robotId);
   const planning = owner ? revertPlanning(owner.planning, change.planning!) : undefined;
-  if (!owner || planning === owner.planning) return { ...project, paths, pathLinks };
-  if (change.planning!.robotId === (project.activeRobotId ?? UNLISTED_ROBOT_ID)) return { ...project, paths, pathLinks, robot: { ...project.robot, planning } };
-  return { ...project, paths, pathLinks, robots: project.robots!.map((robot) => robot.id === change.planning!.robotId ? { ...robot, robot: { ...robot.robot, planning } } : robot) };
+  if (!owner || planning === owner.planning) return restored;
+  if (change.planning!.robotId === (project.activeRobotId ?? UNLISTED_ROBOT_ID)) return { ...restored, robot: { ...project.robot, planning } };
+  return { ...restored, robots: project.robots!.map((robot) => robot.id === change.planning!.robotId ? { ...robot, robot: { ...robot.robot, planning } } : robot) };
 }
 
 export type FolderChange = { folder: Folder; index: number; memberIds: string[] };

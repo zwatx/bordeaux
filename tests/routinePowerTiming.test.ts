@@ -1,7 +1,8 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { commandInputKey, routineCommandStepRunS } from '../src/core/commandLoads';
+import { validateProject } from '../src/core/validation';
+import { commandInputKey, routineCommandStepRunS, routineCommandWindows } from '../src/core/commandLoads';
 import { buildWaypoints, createDemoProject } from '../src/core/project/defaults';
 import { getPlanner } from '../src/core/planners';
 import { analyzeRoutinePower } from '../src/core/planners/trajectoryPower';
@@ -17,7 +18,7 @@ import type { CommandInvocation, PathDoc, RobotConfig, RoutineNode } from '../sr
  * The routine Power report counts a command step's estimated Runs for as the step's duration. Ways this can fail:
  *  1. The step's estimate shows in the report but later paths still start where the preview drew them, so its
  *     window overlaps them (or ends early) and the timeline is wrong.
- *  2. The preview itself (scrubber, playback, totals) starts using the estimate.
+ *  2. The preview (scrubber, playback, totals) times the step differently from the report, or shows an estimate as exact.
  *  3. A step still without a known length is silently estimated as instant, or refused without saying which step.
  *  4. Parallel and sequential groups time their children differently from the preview.
  *  5. A routine step and a path event of the same command add their currents where they overlap.
@@ -64,7 +65,7 @@ type Step = { nodeId: string; t0: number; t1: number; timing: string };
 const spans = (run: { steps: Step[] }) => Object.fromEntries(run.steps.map(step => [step.nodeId, [step.t0, step.t1]]));
 
 describe('routine Power report timing', () => {
-  it('counts a step\'s Runs for as its duration and moves later paths, leaving the preview as it was', () => {
+  it('counts a step\'s Runs for as its duration and moves later paths, on the same clock as the preview\'s estimate', () => {
     const { r, run, trajectory } = preview([cmd('spin', use('spinUp', 60, 1.5)), { id: 'drive', type: 'path', ref: 'path-a' } as RoutineNode]);
     const T = trajectory.totalTimeS;
     const timed = routinePowerRun(run, r);
@@ -72,11 +73,11 @@ describe('routine Power report timing', () => {
     expect(timed.run.segs[0]).toMatchObject({ t0: 1.5, t1: 1.5 + T });
     expect(timed.run.total).toBeCloseTo(1.5 + T, 9);
     expect(timed.run.duration).toMatchObject({ unknownCount: 0, usesLimits: false, minS: 1.5 + T });
-    // The preview still draws the step as instant with an unknown length.
-    expect(run.segs[0]).toMatchObject({ t0: 0 });
-    expect(run.total).toBeCloseTo(T, 9);
-    expect(run.duration.unknownCount).toBe(1);
-    expect(run.steps.find((step: Step) => step.nodeId === 'spin')).toMatchObject({ t0: 0, t1: 0, timing: 'unknown' });
+    // The preview draws the same times but marks the step as an estimate.
+    expect(run.segs[0]).toMatchObject({ t0: 1.5 });
+    expect(run.total).toBeCloseTo(1.5 + T, 9);
+    expect(run.duration).toMatchObject({ unknownCount: 0, estimateCount: 1, maxS: null });
+    expect(run.steps.find((step: Step) => step.nodeId === 'spin')).toMatchObject({ t0: 0, t1: 1.5, timing: 'estimate' });
 
     // The worker receives the retimed steps and the report shows the step's load before the path starts.
     const job = powerJob({ robot: r, run: timed.run });
@@ -122,6 +123,42 @@ describe('routine Power report timing', () => {
     expect(timed.untimed).toEqual([]);
   });
 
+  it('keeps a validated tiny legacy run time finite on every loop clock', () => {
+    const r = robot(), project = { ...createDemoProject(), robot: r };
+    const invocation = use('spin', undefined, undefined, { loop: { until: { kind: 'time', seconds: 5 } } });
+    r.driveModel!.commandLoads = [{ commandId: 'spin', currentA: 10, runTimeS: 1e-308 }];
+    const routine = { id: 'auto', name: 'Auto', nodes: [cmd('loop', invocation), wait('after', 1)] };
+    project.routines = [routine]; project.activeRoutineId = routine.id;
+    expect(validateProject(project).ok).toBe(true);
+    const run = AUTO.buildRun(routine, project.paths, r, {});
+    expect(run.total).toBe(6);
+    const timed = routinePowerRun(run, r);
+    expect(timed).toMatchObject({ run: { total: 6 }, untimed: [] });
+    expect(routineCommandWindows(r, [{ invocation, t0: 0, t1: 5 }], 6)).toMatchObject([{ startTimeS: 0, endTimeS: 5 }]);
+  });
+
+  it('omits an unestimated time loop from both preview clocks', () => {
+    const loop = { loop: { until: { kind: 'time' as const, seconds: 5 } } };
+    const { r, run } = preview([cmd('spin', use('spin', 10, undefined, loop)), wait('after', 1)]);
+    expect(run).toMatchObject({ total: 1, steps: [{ dur: 0, timing: 'unknown' }, { t0: 0, t1: 1 }] });
+    expect(AUTO.durationNotes(run)).toContain('1 untimed step not counted');
+    expect(routinePowerRun(run, r)).toMatchObject({ run: { total: 1 }, untimed: [{ nodeId: 'spin' }] });
+  });
+
+  it('bounds a group with a conditional wait', () => {
+    const conditional = { ...wait('stop', 2), ends: { endWhen: { source: 'condition', conditionId: 'ready' } } } as RoutineNode;
+    const { run } = preview([group('g', 'sequential', [conditional, wait('after', 1)])]);
+    expect(run.groupSpans[0]).toMatchObject({ timing: 'upperBound', t1: 3 });
+    expect(run.steps[0].timing).toBe('upperBound');
+    expect(AUTO.previewTotalLabel(run)).toBe('≤ 3.00 s');
+  });
+
+  it('shows an exact total when a longer parallel wait ends the group', () => {
+    const conditional = { ...wait('stop', 2), ends: { endWhen: { source: 'condition', conditionId: 'ready' } } } as RoutineNode;
+    const { run } = preview([group('g', 'parallel', [conditional, wait('longer', 3)])]);
+    expect(run.duration).toMatchObject({ minS: 3, maxS: 3, usesLimits: true });
+    expect(AUTO.previewTotalLabel(run)).toBe('3.00 s');
+  });
   it('times parallel and sequential groups on the preview\'s clock', () => {
     const nodes = (mode: 'parallel' | 'sequential') => [wait('before', 0.5), group('g', mode, [cmd('spin', use('spinUp', 60, 2)), wait('w', 1)]), wait('after', 0.5)];
     const parallel = preview(nodes('parallel')), sequential = preview(nodes('sequential'));
@@ -131,8 +168,9 @@ describe('routine Power report timing', () => {
     expect(p.steps.map((step: Step) => step.t1)).toEqual([...p.steps.map((step: Step) => step.t1)].sort((a, b) => a - b));
     expect(spans(s)).toMatchObject({ spin: [0.5, 2.5], w: [2.5, 3.5], after: [3.5, 4] });
     expect(s.total).toBeCloseTo(4, 9);
-    // The preview's group still ends with its wait.
-    expect(parallel.run.groupSpans[0]).toMatchObject({ t0: 0.5, t1: 1.5 });
+    expect(parallel.run.groupSpans[0]).toMatchObject({ t0: 0.5, t1: 2.5, timing: 'estimate' });
+    expect(spans(parallel.run)).toEqual(spans(p));
+    expect(spans(sequential.run)).toEqual(spans(s));
   });
 
   it('draws the larger of a routine step and a path event of one command where they overlap, never their sum', () => {
@@ -149,11 +187,12 @@ describe('routine Power report timing', () => {
     const nodes = [
       wait('w', 1), cmd('Spin shooter', use('spinUp', 60)),
       group('g', 'parallel', [cmd('Feed', use('feed')), wait('w2', 1)]),
+      cmd('Intake', use('intake')),
     ];
     const missing = preview(nodes), timed = routinePowerRun(missing.run, missing.r);
-    expect(timed.untimed.map((step: { nodeId: string; runTimeHelps: boolean }) => [step.nodeId, step.runTimeHelps])).toEqual([['Spin shooter', true], ['Feed', true]]);
+    expect(timed.untimed.map((step: { nodeId: string; runTimeHelps: boolean }) => [step.nodeId, step.runTimeHelps])).toEqual([['Spin shooter', true], ['Feed', true], ['Intake', true]]);
     expect(untimedRoutineMessage(timed.untimed, missing.routine)).toBe(
-      'A whole-routine estimate needs every step\'s duration. Add a Runs for to Spin shooter (step 2) and Feed (in step 3), or analyze the routine’s paths individually.');
+      'A whole-routine estimate needs every step\'s duration. Add a Runs for to Spin shooter (step 2), Feed (step 4) and Intake (step 6), or analyze the routine’s paths individually.');
     // A step that ends on a condition (an output loop) is named with that reason; a Runs for can't time it.
     const outputLoop = { loop: { until: { kind: 'output', output: 'done', schema: { kind: 'boolean' }, operator: 'eq', value: true } } } as unknown as Partial<CommandInvocation>;
     const other = preview([cmd('Aim', use('aim', 10, 1, outputLoop))]);
@@ -235,12 +274,13 @@ describe('routine Power report timing', () => {
     expect(report.peakMechanismCurrentA).toBe(85);
   });
 
-  it('counts a step that ends on a condition as unknown, even with a Runs for, and says why', () => {
+  it('leaves a conditional command untimed, even with a Runs for, and says why', () => {
     const ready = { endWhen: { source: 'condition', conditionId: 'ready' } };
     const { r, run, routine } = preview([cmd('Feed', use('feed', 20, 3), { ends: ready }), wait('after', 1)]);
     const timed = routinePowerRun(run, r);
     expect(timed.untimed).toEqual([expect.objectContaining({ nodeId: 'Feed', runTimeHelps: false, condition: true })]);
-    expect(timed.run.steps.find((step: Step) => step.nodeId === 'Feed')).toMatchObject({ timing: 'unknown' });
+    expect(run.steps[0]).toMatchObject({ timing: 'unknown', dur: 0 });
+    expect(timed.run.steps[0]).toMatchObject({ timing: 'unknown', dur: 0 });
     expect(untimedRoutineMessage(timed.untimed, routine)).toBe(
       'A whole-routine estimate needs every step\'s duration. Feed (step 1) can’t be timed: its end depends on a condition. Analyze the routine’s paths individually instead.');
     // A wait that ends on a condition is named the same way.
@@ -258,9 +298,8 @@ describe('routine Power report timing', () => {
 
   it('opens the routine report for a step estimate, or to say which step needs a Runs for', () => {
     const disabled = (run: unknown, r: RobotConfig) => /<button[^>]*disabled/.test(renderToStaticMarkup(React.createElement(PowerAnalysis, { robot: r, run })));
-    // A routine of only command steps has no preview length, but its estimate has one.
     const timedOnly = preview([cmd('spin', use('spinUp', 60, 1.5))]);
-    expect(timedOnly.run.total).toBe(0);
+    expect(timedOnly.run.total).toBe(1.5);
     expect(disabled(timedOnly.run, timedOnly.r)).toBe(false);
     const untimedOnly = preview([cmd('spin', use('spinUp', 60))]);
     expect(disabled(untimedOnly.run, untimedOnly.r)).toBe(false);

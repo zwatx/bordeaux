@@ -33,9 +33,14 @@ function mountPanel(props) {
     },
   };
   React.useLayoutEffect = React.useEffect;
+  React.useCallback = (callback, deps) => React.useMemo(() => callback, deps);
   const frames = [], inspectors = [];
   const document = { querySelectorAll: (selector) => (selector === '.routine-insp' ? inspectors : []), querySelector: () => null };
-  const window = { addEventListener() {}, removeEventListener() {} };
+  const listeners = new Map();
+  const window = {
+    addEventListener: (type, listener) => listeners.set(type, listener),
+    removeEventListener: (type) => listeners.delete(type),
+  };
   vm.runInNewContext(source, { React, createPortal: (element) => element, deletionInput, shiftDeletionInput, PointerDrag: { useController: () => ({ start() {}, cancel() {} }) },
     AUTO, UnitPrefs, commandArguments, UI: { Icon: 'Icon' }, Glyph: 'Glyph', ...commandSearch, InsertStrip, SourceLibrary, initialSource, routinePathUses,
     document, window, requestAnimationFrame: (callback) => frames.push(callback), setTimeout, clearTimeout, CSS: { escape: String } });
@@ -56,7 +61,7 @@ function mountPanel(props) {
   const event = (patch = {}) => ({ key: '', preventDefault: vi.fn(), stopPropagation: vi.fn(), currentTarget: { closest: () => ({ querySelector: () => ({ more: true }) }) }, ...patch });
   render();
   return {
-    render, find, all, flushFrames, event, inspectors, get props() { return props; },
+    render, find, all, flushFrames, event, inspectors, listeners, get props() { return props; },
     row: (id) => find((element) => element.props['data-nav'] === 'row:' + id),
     strip: () => find((element) => element.type === InsertStrip),
     library: () => find((element) => element.type === SourceLibrary),
@@ -257,6 +262,33 @@ describe('routine Add: a slot in the flow and a source library', () => {
     // Add step before lands at the step's own index in its list.
     open('c3').find((item) => item.key === 'addBefore').run(); ui.render();
     expect(ui.strip().props.dest).toBe('Before “Aim”');
+  });
+
+  it('lets the rail close the Add slot and return focus to its opener', () => {
+    const { ui } = panel();
+    const origin = { isConnected: true, focus: vi.fn() };
+    ui.row('w1').props.onKeyDown(ui.event({ key: 'a', currentTarget: origin }));
+    ui.render();
+    ui.listeners.get('pointerdown')({ target: { closest: (selector) => selector.includes('.routine-slot-insp') } });
+    ui.render();
+    expect(ui.strip()).not.toBeNull();
+    ui.sourceApi.current.closeAdd();
+    ui.render();
+    expect(ui.strip()).toBeNull();
+    expect(origin.focus).toHaveBeenCalledOnce();
+  });
+
+  it('omits a replacement start hint until a path actually ran before the step', () => {
+    const first = { id: 'p1', type: 'path', ref: 'a' }, second = { id: 'p2', type: 'path', ref: 'b' };
+    const before = { x: 3, y: 2, heading: 0 };
+    const traceRoutine = (trial) => ({
+      steps: trial.nodes.map((node) => node.type === 'path' ? { nodeId: node.id, segIdx: 0 } : { nodeId: node.id, pose: before }),
+    });
+    const { ui } = panel({ routine: { id: 'r', nodes: [wait('w'), first, second] }, props: { traceRoutine } });
+    ui.sourceApi.current.changePath('p1'); ui.render();
+    expect(ui.library().props.startPose).toBeNull();
+    ui.sourceApi.current.changePath('p2'); ui.render();
+    expect(ui.library().props.startPose).toEqual(before);
   });
 
   it('changes a path step’s reference from the same path library, marking the step and returning focus to Change', () => {

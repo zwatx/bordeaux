@@ -26,11 +26,15 @@ describe('routine group and loop validation', () => {
   it('accepts groups of commands, waits and nested groups, with time and output loops', () => {
     expect(validateProject(project([group('g', 'parallel', [cmd('a', timeLoop(5)), group('s', 'sequential', [wait('w'), cmd('b', doneLoop)])], 'Intake and aim')])).issues).toEqual([]);
   });
+  it('accepts a named command step and rejects a name that is not text', () => {
+    expect(messages([{ ...cmd('a'), title: 'Intake on' } as RoutineNode])).toEqual([]);
+    expect(messages([{ ...cmd('a'), title: 7 } as unknown as RoutineNode])).toContain('Step name must be text');
+  });
   it('rejects paths, repeats, ends and branching commands inside a group', () => {
     const pathId = createDemoProject().paths[0].id;
     const branching = { ...cmd('c'), outputBranch: { output: 'finished', schema: boolean, routes: [
       { id: 't', label: 'Yes', operator: 'eq', value: true, nodes: [] }, { id: 'f', label: 'No', operator: 'eq', value: false, nodes: [] }] } } as RoutineNode;
-    expect(messages([group('g', 'parallel', [{ id: 'p', type: 'path', ref: pathId }])])).toContain('Paths cannot run inside a group.');
+    expect(messages([group('g', 'parallel', [{ id: 'p', type: 'path', ref: pathId }])])).toContain("Paths cannot run inside a group. Add the path before or after the group.");
     expect(messages([group('g', 'parallel', [{ id: 'r', type: 'repeat', times: 2, nodes: [wait('w')] }])])).toContain('Repeats cannot go inside a group.');
     expect(messages([group('g', 'sequential', [{ id: 'e', type: 'end', scope: 'routine' }])])).toContain('End routine and Exit repeat cannot go inside a group.');
     expect(messages([group('g', 'parallel', [branching])])).toContain('A command in a group cannot branch on its output.');
@@ -58,9 +62,9 @@ describe('routine group model operations', () => {
   it('inserts and moves only group-legal steps into a group, leaving the source unchanged', () => {
     const source = routine(), before = structuredClone(source);
     const inside = { kind: 'group', nodeId: 'g' };
-    expect(AUTO.editRoutine(source, { kind: 'insert', listRef: inside, index: 1, node: AUTO.newNode('path', null, 'path') })).toMatchObject({ changed: false, reason: 'Paths cannot run inside a group.' });
+    expect(AUTO.editRoutine(source, { kind: 'insert', listRef: inside, index: 1, node: AUTO.newNode('path', null, 'path') })).toMatchObject({ changed: false, reason: "Paths cannot run inside a group. Add the path before or after the group." });
     expect(AUTO.editRoutine(source, { kind: 'insert', listRef: inside, index: 0, node: AUTO.newNode('repeat') }).changed).toBe(false);
-    expect(AUTO.checkEdit(source, { kind: 'move', nodeId: 'p', listRef: inside, index: 0 })).toMatchObject({ allowed: false, reason: 'Paths cannot run inside a group.' });
+    expect(AUTO.checkEdit(source, { kind: 'move', nodeId: 'p', listRef: inside, index: 0 })).toMatchObject({ allowed: false, reason: "Paths cannot run inside a group. Add the path before or after the group." });
     const moved = AUTO.editRoutine(source, { kind: 'move', nodeId: 'w', listRef: inside, index: 1 });
     expect(moved.changed).toBe(true);
     expect((AUTO.locate(moved.routine, 'g')!.node as { nodes: RoutineNode[] }).nodes.map((node: RoutineNode) => node.id)).toEqual(['b', 'w']);
@@ -75,7 +79,7 @@ describe('routine group model operations', () => {
     expect(wrapped.changed).toBe(true);
     expect(wrapped.routine.nodes.map((node: RoutineNode) => node.id)).toEqual(['new', 'g', 'p']);
     expect(wrapped.focusId).toBe('new');
-    expect(AUTO.editRoutine(routine(), { kind: 'wrapGroup', nodeIds: ['g', 'p'], mode: 'parallel' })).toMatchObject({ changed: false, reason: 'Paths cannot run inside a group.' });
+    expect(AUTO.editRoutine(routine(), { kind: 'wrapGroup', nodeIds: ['g', 'p'], mode: 'parallel' })).toMatchObject({ changed: false, reason: "Paths cannot run inside a group. Add the path before or after the group." });
     const sequential = AUTO.editRoutine(wrapped.routine, { kind: 'setGroupMode', nodeId: 'new', mode: 'sequential' });
     expect(AUTO.locate(sequential.routine, 'new')!.node).toMatchObject({ mode: 'sequential' });
     expect(AUTO.editRoutine(sequential.routine, { kind: 'setGroupMode', nodeId: 'new', mode: 'sequential' }).changed).toBe(false);
@@ -92,17 +96,17 @@ describe('routine group model operations', () => {
   it('previews a parallel group as long as its longest step and a sequence as their sum', () => {
     const run = (mode: 'parallel' | 'sequential') => AUTO.buildRun({ nodes: [wait('before', .5), group('g', mode, [wait('w1', 1), cmd('c', timeLoop(3)), wait('w2', 2)]), wait('after', .5)] }, [], {}, {}, 'profiledSpline', null, {});
     const parallel = run('parallel'), sequence = run('sequential');
-    expect(parallel.total).toBeCloseTo(4);
-    expect(sequence.total).toBeCloseTo(7);
-    expect(parallel.groupSpans).toEqual([expect.objectContaining({ nodeId: 'g', mode: 'parallel', t0: .5, t1: 3.5 })]);
+    expect(parallel.total).toBeCloseTo(3);
+    expect(sequence.total).toBeCloseTo(4);
+    expect(parallel.groupSpans).toEqual([expect.objectContaining({ nodeId: 'g', mode: 'parallel', t0: .5, t1: 2.5 })]);
     const starts = Object.fromEntries(parallel.steps.map((step: Step) => [step.nodeId, [step.t0, step.t1]]));
-    expect(starts).toMatchObject({ w1: [.5, 1.5], c: [.5, 3.5], w2: [.5, 2.5], after: [3.5, 4] });
+    expect(starts).toMatchObject({ w1: [.5, 1.5], c: [.5, .5], w2: [.5, 2.5], after: [2.5, 3] });
     // Steps stay ordered by end time so the playhead lookup remains exact.
     expect(parallel.steps.map((step: Step) => step.t1)).toEqual([...parallel.steps.map((step: Step) => step.t1)].sort((a, b) => a - b));
     expect(AUTO.stepAt(parallel, 2) >= 0 && parallel.steps[AUTO.stepAt(parallel, 2)].nodeId).toBe('w2');
-    // The time loop is drawn for its limit, but its last run finishes on its own, so the total isn't claimed as known.
+    // The last run can finish after the loop time. Without an estimate its time is omitted.
     expect(parallel.duration).toMatchObject({ unknownCount: 1, maxS: null });
-    expect(run('parallel').steps.find((step: Step) => step.nodeId === 'c')).toMatchObject({ timing: 'unknown', dur: 3 });
+    expect(run('parallel').steps.find((step: Step) => step.nodeId === 'c')).toMatchObject({ timing: 'unknown', dur: 0 });
   });
   it('keeps a time loop across a command change and an output loop only on a matching output', () => {
     const command = { id: 'next', outputs: [{ name: 'finished', schema: boolean }] };

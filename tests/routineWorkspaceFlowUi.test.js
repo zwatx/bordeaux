@@ -2,8 +2,8 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { StepInspector, RoutineTransport } from '../src/renderer/components/RoutineInspector';
-import { RoutinePanel, addMenuSteps } from '../src/renderer/components/RoutinePanel';
-import { PREVIEW_HELP, RoutineWorkspace } from '../src/renderer/components/RoutineWorkspace';
+import { RoutinePanel, RoutineSummary, addMenuSteps } from '../src/renderer/components/RoutinePanel';
+import { PREVIEW_HELP, RoutineViewTools, RoutineWorkspace } from '../src/renderer/components/RoutineWorkspace';
 import { AUTO } from '../src/renderer/lib/routineModel';
 import { createDemoProject } from '../src/core/project/defaults';
 
@@ -30,6 +30,23 @@ function panel(nodes, extra = {}, planning = { status: 'pending', values: {} }) 
 }
 
 describe('routine flow closings follow authored outcomes', () => {
+  it('lets the fallback wrapper own its nested path row’s indentation', () => {
+    const fallback = { ...path('fallback', 'a'), startPoseCheck: { distanceM: 0.2, headingRad: 0.1 } };
+    const { html } = panel([repeat('outer', [{ id: 'generate', type: 'generateAndFollow', fallback }])]);
+    expect(html).toMatch(/rt-motion-failure" style="--depth:1">If generation fails[\s\S]*?data-id="fallback" style="--depth:0"/);
+  });
+
+  it('puts the flow step number inside the focused row and gives its stop rule once', () => {
+    const nodes = [repeat('loop', [wait('nested')], { until: { source: 'condition', conditionId: 'full' } }), wait('after')];
+    const { html } = panel(nodes);
+    const bodies = [...html.matchAll(/<button class="rt-step-body"[^>]*>([\s\S]*?)<\/button>/g)].map((match) => text(match[1]));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toMatch(/^Step 1: .*Until Enough pieces/);
+    expect(bodies[0].match(/Until Enough pieces/g)).toHaveLength(1);
+    expect(bodies[1]).toMatch(/^Step 2: Wait/);
+    expect(bodies[2]).toMatch(/^Step 3: Wait/);
+  });
+
   it('joins only the route that falls through and names the shared continuation', () => {
     const { closings, html } = panel([decision('d', [end('stop')], [path('p', 'b')], { thenLabel: 'Full', elseLabel: 'Keep collecting' }), path('after', 'c')]);
     expect(closings).toEqual(['Only Keep collecting continues to Return path']);
@@ -84,7 +101,7 @@ describe('routine flow closings follow authored outcomes', () => {
     // A timed body gives a complete trace, so the chosen preview pass count is known.
     const { closings, html } = panel([repeat('loop', [wait('w')], { until: { source: 'condition', conditionId: 'full' } })], {}, null);
     expect(closings).toEqual(['Back to the top until Enough pieces · up to 3 passes · previewing 1']);
-    expect(html).toMatch(/rt-step-meta">Until Enough pieces · checked after each pass</);
+    expect(html).toMatch(/rt-step-kind">Until Enough pieces<\/span><span class="rt-step-meta">Checked after each pass</);
     expect(panel([repeat('loop', [path('p', 'a')])]).closings).toEqual(['Back to the top · 3 passes']);
   });
 });
@@ -150,8 +167,28 @@ describe('unsupported saved steps are described, not promoted', () => {
     const inspector = text(markup);
     expect(inspector).toContain('Plays the saved preview path. Runtime generation is unavailable.');
     // The footer shows a short Delete; its accessible name says exactly what goes.
-    expect(markup).toMatch(/class="ctxinsp-foot"><button class="delbtn" type="button" aria-label="Remove unsupported step"[^>]*>.*Delete<\/button>/);
+    expect(markup).toMatch(/class="ctxinsp-foot"><button class="delbtn" type="button" aria-label="Remove unsupported step"[^>]*>.*Delete step<\/button>/);
     expect(inspector).not.toContain('The preview ignores it');
+  });
+
+  it('offers Link start only when both sides of a preview jump are authored path references', () => {
+    const from = path('from', 'a'), to = path('to', 'b');
+    const issue = { code: 'reference-discontinuity', severity: 'warning', fromNodeId: 'from', nodeId: 'to',
+      fromPathId: 'a', toPathId: 'b', size: 'large', distanceM: 1, headingRad: 0 };
+    const legacy = (step) => ({ ...step, type: 'function', cat: 'generate', preview: paths.find((p) => p.id === step.ref) });
+    const inspector = (first, second) => renderToStaticMarkup(React.createElement(StepInspector, {
+      node: second, paths: paths.map((p) => ({ ...p, waypoints: [{}, {}] })), routine: { id: 'r', nodes: [first, second] }, acq: { linkStart() {} }, run: { issues: [issue] },
+    }));
+    expect(inspector(from, to)).toContain('Link start to step 1');
+    expect(inspector(legacy(from), to)).not.toContain('Link start');
+    expect(inspector(from, legacy(to))).not.toContain('Link start');
+  });
+
+  it('keeps the saved command ID as the default name for an unavailable command', () => {
+    const node = { id: 'missing', type: 'function', cat: 'command', title: 'Team name', titleIsCustom: true,
+      invocation: { commandId: 'saved-id', arguments: {} } };
+    const html = renderToStaticMarkup(React.createElement(StepInspector, { node, paths, acq: {}, robotProject: { catalog } }));
+    expect(html).toContain('placeholder="saved-id"');
   });
 
   it('describes a typed generated trajectory as an unsupported saved definition', () => {
@@ -177,11 +214,12 @@ describe('preview boundary is stated once', () => {
   it('keeps the preview boundary to a closed two-sentence help popover', () => {
     const routine = { id: 'r', name: 'R', nodes: [repeat('routine_node_7f0c', [wait('w')], { until: { source: 'condition', conditionId: 'full' } })] };
     const run = AUTO.buildRun(routine, [], {}, {}, 'profiledSpline', catalog, undefined, { repeatPasses: { routine_node_7f0c: 2 } });
-    const workspace = renderToStaticMarkup(React.createElement(RoutineWorkspace, { routine, run, flow: null, field: null, transport: null, status: null }));
-    // The trigger keeps a stable controlled region; the native popover starts closed and sits outside the flow.
-    expect(workspace).toMatch(/<button type="button" class="routine-workspace-about" popovertarget="routine-preview-notes" aria-expanded="false" aria-controls="routine-preview-notes" aria-label="About preview" title="About preview">/);
+    // The trigger ends the transport row (RoutineViewTools), not a header row; it keeps a stable controlled
+    // region, and the native popover starts closed.
+    expect(renderToStaticMarkup(React.createElement(RoutineWorkspace, { routine, run, flow: null, field: null, transport: null, status: null }))).not.toMatch(/<header|routine-preview-notes/);
+    const workspace = renderToStaticMarkup(React.createElement(RoutineViewTools, { robot: null, run }));
+    expect(workspace).toMatch(/<button type="button" class="rt-tp-btn routine-workspace-about" popovertarget="routine-preview-notes" aria-expanded="false" aria-controls="routine-preview-notes" aria-label="About preview" title="About preview">/);
     expect(workspace).toMatch(/<div id="routine-preview-notes" class="routine-preview-help" popover="auto" role="note" aria-label="About the local preview"><p>[^<]+<\/p><\/div>/);
-    expect(workspace.indexOf('routine-preview-notes"')).toBeLessThan(workspace.indexOf('routine-workspace-body'));
     const help = text(workspace.match(/<div id="routine-preview-notes"[^>]*>([\s\S]*?)<\/div>/)[1]);
     expect(help).toBe(PREVIEW_HELP);
     expect(help.split(/(?<=[.!?])\s+/)).toHaveLength(2);
@@ -197,18 +235,21 @@ describe('preview boundary is stated once', () => {
     const workspace = renderToStaticMarkup(React.createElement(RoutineWorkspace, { routine: { id: 'r', name, nodes: [] }, flow: null, field: null, transport: null, status: null }));
     expect(workspace).toContain('aria-label="Routine workspace: ' + name + '"');
     expect(workspace).not.toContain('routine-workspace-title');
-    expect(text(workspace.match(/<header[\s\S]*?<\/header>/)[0])).not.toContain(name);
-    expect(text(workspace.match(/<header[\s\S]*?<\/header>/)[0])).not.toMatch(/^Routine\b/);
+    expect(workspace).not.toContain('<header');
   });
 
-  it('offers only the flow for an empty routine, and both views with playback once it has a step', () => {
-    const render = (nodes) => renderToStaticMarkup(React.createElement(RoutineWorkspace, { routine: { id: 'r', name: 'R', nodes }, flow: null, field: null, transport: 'TRANSPORT', status: null }));
+  it('shows the field over the flow for every routine, without a view switch, and playback once it has a step', () => {
+    const render = (nodes) => renderToStaticMarkup(React.createElement(RoutineWorkspace, { routine: { id: 'r', name: 'R', nodes }, flow: 'FLOW', field: 'FIELD', transport: 'TRANSPORT', status: null }));
     const empty = render([]), filled = render([path('p', 'a')]);
-    expect(empty).not.toContain('routine-workspace-views');
+    for (const html of [empty, filled]) {
+      expect(html).not.toContain('routine-workspace-views');
+      expect(html).not.toContain('Field preview<');
+      expect(html).toMatch(/aria-label="Routine field preview">FIELD<[\s\S]*aria-label="Routine flow">FLOW</);
+      // About preview ends the transport row (RoutineViewTools), so the field starts at the top.
+      expect(html).not.toContain('aria-label="About preview"');
+    }
     expect(empty).not.toContain('TRANSPORT');
-    expect(empty).toContain('aria-label="About preview"');
     expect(empty).not.toContain('Local preview');
-    expect(filled).toMatch(/class="seg routine-workspace-views"[\s\S]*aria-pressed="true"[^>]*>Flow<[\s\S]*>Field preview</);
     expect(filled).toContain('TRANSPORT');
   });
 
@@ -218,6 +259,15 @@ describe('preview boundary is stated once', () => {
     const html = text(renderToStaticMarkup(React.createElement(RoutineTransport, { run, time: 0, playing: false, running: false, controls: {} })));
     // Time reads like the Paths transport: elapsed / total, without a redundant label.
     expect(html).toContain('0.00 / 0.00 s');
-    expect(html).toContain('1 untimed step not counted');
+    // The flow's summary line states what the total leaves out; the transport does not repeat it.
+    expect(html).not.toContain('untimed');
+    const summary = renderToStaticMarkup(React.createElement(RoutineSummary, { run }));
+    // With nothing timed, the total reads "Untimed" like the routine's library row.
+    expect(summary).toContain('<span class="rt-summary-total">Untimed</span>');
+    expect(summary).toContain('<span class="rt-summary-full">1 untimed step not counted</span>');
+    expect(summary).toContain('<span class="rt-summary-short" aria-hidden="true">1 untimed</span>');
+    expect(summary).toMatch(/title="Untimed preview\n1 untimed step not counted\nA Runs for in a command’s power estimate times an untimed command."/);
+    // While planning, the line keeps its place empty, so the rows below do not move when the preview arrives.
+    expect(renderToStaticMarkup(React.createElement(RoutineSummary, { run: { ...run, blocked: true } }))).toBe('<div class="rt-summary" aria-hidden="true"></div>');
   });
 });

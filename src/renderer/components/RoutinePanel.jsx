@@ -11,12 +11,13 @@ import { routinePathUses } from '../lib/routinePathChoices';
 import { commandEntry, commandUsage } from '../lib/commandIndex';
 import { InsertStrip, SourceLibrary, initialSource } from './RoutineInsert';
 
-// Routine run sheet: one line per step in run order, each with its share of preview time on a shared axis. Repeats and
-// branches are bounded groups; a branch's routes are lanes, whose header opens that route's editor in the inspector and
-// whose radio chooses the preview route. A closing row states what authored control flow does next (shown when it is not
-// obvious from the group ending); those facts come from AUTO.flowSummary, never from the chosen preview route.
+// Routine run sheet: a summary line (RoutineSummary), then one flat line per step in run order with its number, glyph,
+// name, quiet meta and preview time. Repeats, groups and branches indent their steps under thin guides; a branch's
+// routes are header lines, whose name opens that route's editor in the inspector and whose radio chooses the preview
+// route. A closing line states what authored control flow does next (shown when it is not obvious from the group
+// ending); those facts come from AUTO.flowSummary, never from the chosen preview route.
 // Explanations live in tooltips and the inspector. Selecting a row only changes the right inspector.
-const { useState, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } = React;
+const { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } = React;
 const h = React.createElement;
 const { Icon } = UI;
 const A = AUTO;
@@ -135,7 +136,7 @@ export function groupClosing(node, after, paths, catalog) {
   const next = continuePhrase(after, paths, catalog, false);
   if (node.mode === 'sequential') return { glyph: 'join', quiet: true, parts: ['After its last step, ', ...next] };
   const count = node.nodes.length;
-  return { glyph: 'join', parts: [count > 1 ? 'Waits for all ' + count + ' to finish, then ' : 'Waits for it to finish, then ', ...next] };
+  return { glyph: 'join', parts: [count > 1 ? 'Waits for all ' + count + ' to finish, then ' : count ? 'Waits for it to finish, then ' : 'No steps yet, so it ', ...next] };
 }
 
 function stepKind(node) {
@@ -406,25 +407,44 @@ function RowMenu({ anchor, items, onClose }) {
       h('span', { className: 'rt-menu-label' }, item.label, item.reason && h('small', null, item.reason)), item.hint && h('span', { className: 'ctxmenu-k' }, item.hint)))), document.body);
 }
 
+const JUMP_SIZES = ['large', 'medium', 'small'];
+/**
+ * The routine's preview facts in one line above the flow: its total time as the routine library row and the transport
+ * show it (AUTO.previewTotalLabel; "Untimed" like the library row when no step has a duration), its pose jumps with the
+ * largest one's mark, then what that total does not count (AUTO.durationFacts). Short forms show; the sentences stay
+ * for assistive technology and in the tooltip.
+ */
+export function RoutineSummary({ run }) {
+  // While planning (or when planning fails, which the status banner explains) the line keeps its place, so the rows
+  // below it do not move when the preview arrives.
+  if (run.blocked) return h('div', { className: 'rt-summary', 'aria-hidden': true });
+  const jumps = (run.issues || []).filter((issue) => issue.code === 'reference-discontinuity');
+  const timedPlayable = run.timedPlayable !== undefined ? run.timedPlayable : run.total > 0;
+  const total = timedPlayable ? A.previewTotalLabel(run) : 'Untimed';
+  const facts = [...A.durationFacts(run), run.truncated && ['Preview stops at 2,000 steps', 'Stops at 2,000 steps']].filter(Boolean);
+  const duration = run.duration || {};
+  const full = facts.map(([sentence]) => sentence).join(' · ');
+  const title = [timedPlayable ? 'Preview time ' + total : 'Untimed preview', jumps.length > 0 && plural(jumps.length, 'pose jump'), ...facts.map(([sentence]) => sentence),
+    duration.estimateCount > 0 && 'Estimates use each command’s Runs for. Preview only; the robot does not use them.',
+    !run.runtimeBoundary && duration.unknownCount > 0 && 'A Runs for in a command’s power estimate times an untimed command.'].filter(Boolean).join(String.fromCharCode(10));
+  return h('div', { className: 'rt-summary', title },
+    h('span', { className: 'rt-summary-total' }, total),
+    jumps.length > 0 && h('span', { className: 'rt-summary-jumps' },
+      h('span', { className: 'rt-step-flag', 'data-jump': JUMP_SIZES.find((size) => jumps.some((issue) => issue.size === size)), 'aria-hidden': true }), plural(jumps.length, 'pose jump')),
+    full && h('span', { className: 'rt-summary-full' }, full),
+    facts.map(([, short]) => h('span', { key: short, className: 'rt-summary-short', 'aria-hidden': true }, short)));
+}
+
 function Grip({ onPointerDown }) {
   return h('button', { className: 'rt-grip', type: 'button', tabIndex: -1, title: 'Drag to move', 'aria-label': 'Drag step to move', onPointerDown, onClick: (e) => e.stopPropagation() }, h(Icon, { name: 'drag', size: 13 }));
 }
 
 /**
- * The run sheet's playhead line. Only it follows the playback clock, and its progress is set on it alone, so the rows do
- * not re-render or recalculate style every frame.
- */
-function RoutinePlayhead({ store, total }) {
-  const { time } = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  return h('span', { className: 'rt-playhead', 'aria-hidden': true, style: { '--p': Math.min(1, time / total) } });
-}
-
-/**
  * Playback reaches the sheet as `running` and `activeIdx` (the run step playing now, or -1), which change only at step
- * boundaries. A running panel with a timed routine requires the playback `store` for its playhead line.
+ * boundaries.
  */
 export function RoutinePanel(props) {
-  const { routine, run, paths, selId, onSelect, acq, running, activeIdx = -1, store, catalog } = props;
+  const { routine, run, paths, selId, onSelect, acq, running, activeIdx = -1, catalog, robot } = props;
   const issues = props.issues || [];
   // How often this routine follows each path, for the path library; recounted only when the authored steps change.
   const pathUses = useMemo(() => routinePathUses(routine), [routine.nodes]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -464,28 +484,35 @@ export function RoutinePanel(props) {
   useEffect(() => { setAdd(null); setChange(null); setMenu(null); setRange([]); setNote(''); }, [routine.id]);
   useEffect(() => { if (range.length && range.some((id) => !A.locate(routine, id))) setRange([]); }, [routine, range]);
   useEffect(() => { if (!selId && range.length) setRange([]); }, [selId]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** Scrolls only the flow so step `id`'s row is in view; a row inside a collapsed group stays put. */
+  const revealStep = (id) => {
+    const box = scrollRef.current, row = id && box && [...box.querySelectorAll('.rt-step')].find((element) => element.dataset.id === id);
+    if (!row) return;
+    const inner = row.getBoundingClientRect(), outer = box.getBoundingClientRect();
+    if (inner.top < outer.top) box.scrollTop -= outer.top - inner.top + 8;
+    else if (inner.bottom > outer.bottom) box.scrollTop += inner.bottom - outer.bottom + 8;
+  };
+  // A step selected elsewhere (its path on the field) comes into view.
+  useEffect(() => revealStep(selId), [selId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const outcomes = acq.outcomes || {};
   const activeStep = activeIdx >= 0 ? run.steps[activeIdx] : null;
   const activeId = running && activeStep && activeStep.kind !== 'repeat' ? activeStep.nodeId : null;
+  // Playback keeps the running step in view, moving the flow only when another step starts.
+  useEffect(() => revealStep(activeId), [activeId]); // eslint-disable-line react-hooks/exhaustive-deps
   const passOf = (repeatId) => run.steps.find((step) => step.kind === 'repeat' && step.nodeId === repeatId)?.passes;
   const activePass = activeStep?.passStack?.at(-1);
-  const topIndex = new Map(routine.nodes.map((node, index) => [node.id, index + 1]));
+  // Every row carries its step number, nested steps included; the field's path badges show the same numbers.
+  const stepNumbers = useMemo(() => A.stepNumbers(routine), [routine]);
   const segByNode = new Map(); run.segs.forEach((seg) => { if (!segByNode.has(seg.nodeId)) segByNode.set(seg.nodeId, seg); });
   const previewed = new Set(run.steps.map((step) => step.nodeId));
-  // Timed occurrences per step on the routine's time axis; a repeat's body shows one bar per previewed pass.
-  const spans = new Map();
-  run.steps.forEach((step) => { if (run.total > 0 && step.t1 > step.t0 && step.kind !== 'repeat') spans.set(step.nodeId, [...(spans.get(step.nodeId) || []), step]); });
-  // A group's row spans from its first start to its last finish, once per previewed occurrence.
+  // A group's time spans from its first start to its last finish (its first previewed occurrence).
   const groupSpan = new Map();
-  (run.groupSpans || []).forEach((span) => {
-    if (!groupSpan.has(span.nodeId)) groupSpan.set(span.nodeId, span);
-    if (run.total > 0 && span.t1 > span.t0) spans.set(span.nodeId, [...(spans.get(span.nodeId) || []), { ...span, kind: 'group' }]);
-  });
-  const pct = (t) => (100 * t / run.total) + '%';
+  (run.groupSpans || []).forEach((span) => { if (!groupSpan.has(span.nodeId)) groupSpan.set(span.nodeId, span); });
   // Local readiness (AUTO.analyze) and the chosen trace's reference jumps (run.issues) stay distinct facts.
   const jumpByNode = new Map();
-  (run.issues || []).forEach((issue) => { if (issue.code === 'reference-discontinuity' && !jumpByNode.has(issue.nodeId)) jumpByNode.set(issue.nodeId, issue); });
+  // A step reached from several previous paths (repeat passes, routes) shows its largest jump.
+  (run.issues || []).forEach((issue) => { if (issue.code === 'reference-discontinuity' && !(jumpByNode.get(issue.nodeId)?.distanceM >= issue.distanceM)) jumpByNode.set(issue.nodeId, issue); });
   const issueByNode = new Map();
   issues.forEach((issue) => { const prior = issueByNode.get(issue.nodeId); if (!prior || (prior.severity !== 'error' && issue.severity === 'error')) issueByNode.set(issue.nodeId, issue); });
 
@@ -569,14 +596,15 @@ export function RoutinePanel(props) {
     });
   };
   // Change path from the inspector opens the path library for that step; nothing else changes until a path is chosen.
-  if (props.sourceApi) props.sourceApi.current = { changePath: (nodeId, origin) => { setMenu(null); setAdd(null); setChange({ nodeId, origin }); } };
+  if (props.sourceApi) props.sourceApi.current = { changePath: (nodeId, origin) => { setMenu(null); setAdd(null); setChange({ nodeId, origin }); },
+    closeAdd: () => closeAdd(true) };
   // A press outside the slot and its library closes them without moving focus; the first step's slot only drops its
   // library. Presses on the inspector's Change path belong to the library it opens.
   const open = Boolean((add && !add.persistent) || adding?.source || change);
   useEffect(() => {
     if (!open) return undefined;
     const away = (event) => {
-      if (event.target.closest?.('.rt-slot, #rt-source, .routine-change-path')) return;
+      if (event.target.closest?.('.rt-slot, #rt-source, .routine-change-path, .routine-slot-insp')) return;
       setChange(null); setAdd(null);
     };
     window.addEventListener('pointerdown', away, true);
@@ -612,6 +640,12 @@ export function RoutinePanel(props) {
     if (ref.kind === 'repeat' || ref.kind === 'group') return 'At the end of “' + stepTitle(owner, paths, catalog) + '”' + alongside(where);
     return 'At the end of route “' + (A.childLists(owner).find((list) => refKey(list.ref) === refKey(ref))?.label || '') + '”';
   };
+  // An opened slot (not the empty routine's own first slot) is reported by where it lands, so the inspector beside the
+  // flow can show the slot instead of the step selected before it opened.
+  const slotDest = add && !add.persistent ? destination(add.where) : null;
+  const onSlotChange = props.onSlotChange;
+  useEffect(() => { onSlotChange?.(slotDest); }, [slotDest, onSlotChange]);
+  useEffect(() => () => onSlotChange?.(null), [onSlotChange]);
   const nodeFor = (item) => {
     if (item.kind === 'path') return A.newNode('path', null, item.ref);
     if (item.kind === 'driveCommand' || item.kind === 'generateAndFollow') {
@@ -655,7 +689,9 @@ export function RoutinePanel(props) {
     const result = edit(insertOperation(routine, where, node));
     if (!result.changed) { if (adding.anchor?.isConnected) adding.anchor.focus(); else if (adding.navKey) refocusKey.current = adding.navKey; return; }
     const inputs = (item.command?.parameters || []).some((parameter) => parameter.role === 'argument');
-    if (inputs) focusFirstInput(result.focusId || node.id); else if (result.focusId) focusStep(result.focusId);
+    // A placeholder opens on its name, so a team can tell two apart before the code exists; left empty it keeps the default.
+    if (item.kind === 'command' && !item.command) focusInspector(result.focusId || node.id, '.routine-step-name');
+    else if (inputs) focusFirstInput(result.focusId || node.id); else if (result.focusId) focusStep(result.focusId);
   };
   /** A path chosen for an existing step replaces its reference; the step keeps its place and identity. */
   const replacePath = (item) => {
@@ -665,14 +701,33 @@ export function RoutinePanel(props) {
   };
   const changing = change ? A.locate(routine, change.nodeId)?.node : null;
   const motionSource = stepItems.find((item) => item.group === 'motion' && item.kind === adding?.source);
+  // The robot's previewed pose where a chosen path would start: at the open slot, or before the step whose path is
+  // changing. A trial trace with a zero-second wait there reads the preview's pose at that point. Null when no path
+  // runs before it (the first step) or the point is off the previewed route.
+  const pickAt = changing ? { beforeId: change.nodeId } : adding?.source === 'path' ? adding.where : null;
+  const pickKey = pickAt && JSON.stringify(pickAt);
+  const startPose = useMemo(() => {
+    if (!pickAt || !props.traceRoutine) return null;
+    const marker = { ...A.newNode('builtin', 'wait'), arguments: { durationS: 0 } };
+    const operation = insertOperation(routine, pickAt, marker);
+    const trial = operation && A.editRoutine(routine, operation);
+    if (!trial?.changed) return null;
+    const { steps } = props.traceRoutine(trial.routine);
+    const at = steps.findIndex((step) => step.nodeId === marker.id);
+    return at > 0 && steps.slice(0, at).some((step) => step.segIdx != null) ? steps[at].pose : null;
+  }, [routine, pickKey, props.traceRoutine]); // eslint-disable-line react-hooks/exhaustive-deps
+  const previewPath = useCallback((pathId) => {
+    props.onPathPreview?.(pathId ? { path: paths.find((path) => path.id === pathId), pose: startPose } : null);
+  }, [props.onPathPreview, paths, startPose]);
+  const pathPick = { startPose, robot: props.robot, onPreview: previewPath };
   const library = changing
     ? h(SourceLibrary, { key: 'replace:' + change.nodeId, kind: 'path', mode: 'replace', title: 'Change path', autoFocus: true, current: changing.ref,
         dest: paths.some((path) => path.id === changing.ref) ? 'Replacing “' + stepTitle(changing, paths, catalog) + '”' : 'The saved path is unavailable',
-        paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, onPick: replacePath, onClose: closeChange })
+        paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, onPick: replacePath, onClose: closeChange, ...pathPick })
     : adding?.source
       ? h(SourceLibrary, { key: 'insert:' + adding.source, kind: motionSource ? 'command' : adding.source, mode: 'insert',
           title: motionSource?.label || (adding.source === 'path' ? 'Add path' : 'Add command'), dest: destination(adding.where),
-          autoFocus: Boolean(adding.focusSource), paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, catalog, usage,
+          autoFocus: Boolean(adding.focusSource), paths, pathFolders: props.pathFolders, pathTimes: props.pathTimes, uses: pathUses, catalog, usage, ...(adding.source === 'path' ? pathPick : {}),
           onPick: motionSource ? (item, options) => pick({ ...item, kind: motionSource.kind }, options) : pick,
           onCommandless: () => pick(motionSource || { kind: 'command', label: 'Command' }),
           commandlessLabel: motionSource ? 'Add step to bind later' : undefined,
@@ -680,6 +735,13 @@ export function RoutinePanel(props) {
           onClose: (refocus) => (adding.persistent ? setSource(null, { refocus }) : closeAdd(refocus)) })
       : null;
 
+  /** Duplicate: a copy with fresh IDs right after the step, as one Undo step; the copy is then selected. */
+  const duplicate = (at) => {
+    const operation = { kind: 'insert', listRef: at.listRef, index: at.index + 1, node: A.duplicateNode(at.node) };
+    const check = A.checkEdit(routine, operation);
+    return { key: 'duplicate', label: 'Duplicate', disabled: !check.allowed, reason: check.allowed ? '' : check.reason,
+      run: () => { const result = edit(operation); if (result.changed) { setRange([]); onSelect(operation.node.id); focusStep(operation.node.id); } } };
+  };
   // ---- row actions: each is a checked model operation; an unavailable one names its reason ----
   const rowItems = (id) => {
     const at = A.locate(routine, id); if (!at) return [];
@@ -703,6 +765,7 @@ export function RoutinePanel(props) {
         option('groupRange', 'Group these ' + range.length + ' ' + groupWords, { kind: 'wrapGroup', nodeIds: range, mode: groupMode })] : []),
       { key: 'add', label: 'Add step after', hint: 'A', run: () => openAdd({ afterId: id }, body, 'Add a step after this one') },
       { key: 'addBefore', label: 'Add step before', hint: '⇧A', run: () => openAdd({ beforeId: id }, body, 'Add a step before this one') },
+      duplicate(at),
       // Branching belongs to the command: this opens its inspector at the output choice.
       ...(branchable ? [{ key: 'branch', label: at.node.outputBranch ? 'Change branch output…' : 'Branch on output…', run: () => { setRange([]); onSelect(id); focusInspector(id, '#command-branch-output'); } }] : []),
       option('wrap', 'Repeat this step', { kind: 'wrapRepeat', nodeIds: [id] }),
@@ -714,7 +777,7 @@ export function RoutinePanel(props) {
       ...(up ? [option('up', at.index > 0 ? 'Move up' : 'Move out, above', up, '⌥↑')] : []),
       ...(down ? [option('down', at.index < at.siblings.length - 1 ? 'Move down' : 'Move out, below', down, '⌥↓')] : []),
       // A cancelled delete returns focus to the row that opened the menu.
-      { key: 'delete', label: 'Delete', hint: '⌫', danger: true, run: () => acq.del(id) },
+      { key: 'delete', label: 'Delete step', hint: '⌫', danger: true, run: () => acq.del(id) },
     ];
   };
 
@@ -809,7 +872,7 @@ export function RoutinePanel(props) {
     // A saved runtime-generation definition: no desktop generation, no supported delivery.
     if (node.type === 'generatedTrajectory') return { meta: 'Unsupported saved definition · Bordeaux cannot generate or preview it', problem: 'warn' };
     const jump = jumpByNode.get(node.id);
-    const warning = jump ? { meta: continuityText(jump), problem: 'warn' } : issue ? { meta: issue.message, problem: 'warn' } : null;
+    const warning = jump ? { meta: continuityText(jump), problem: 'warn', jump: jump.size } : issue ? { meta: issue.message, problem: 'warn' } : null;
     if (node.type === 'path') {
       if (!paths.some((path) => path.id === node.ref)) return { meta: node.ref ? 'The referenced path is unavailable.' : 'Choose a path', problem: 'bad' };
       if (seg) return warning ? { ...warning, dur: fmt(seg.t1 - seg.t0) } : { meta: UnitPrefs.format(seg.deriv.sample.length, 'm', 2), dur: fmt(seg.t1 - seg.t0) };
@@ -823,32 +886,46 @@ export function RoutinePanel(props) {
     if (warning) return { ...warning, dur: durationOf(node, seg) };
     if (node.type === 'builtin') return { meta: endsPhrase(node, routine, catalog), dur: durationOf(node) };
     if (node.type === 'decision') return { meta: 'Checked once when reached' };
-    if (node.type === 'repeat') return { meta: node.until ? 'Until ' + describeStop(node.until, routine, catalog) + ' · checked after each pass' : 'Same steps every pass', dur: durationOf(node) };
-    if (node.type === 'group') return { meta: node.mode === 'sequential' ? 'Runs ' + plural(node.nodes.length, 'step') + ' in order' : 'Starts ' + plural(node.nodes.length, 'step') + ' together and finishes when every one finishes', dur: durationOf(node) };
+    if (node.type === 'repeat') return { meta: node.until ? 'Checked after each pass' : 'Same steps every pass', dur: durationOf(node) };
+    if (node.type === 'group') return { meta: !node.nodes.length ? 'No steps yet' : node.mode === 'sequential' ? 'Runs ' + plural(node.nodes.length, 'step') + ' in order' : 'Starts ' + plural(node.nodes.length, 'step') + ' together and finishes when every one finishes', dur: durationOf(node) };
     if (node.type === 'end') {
       if (node.scope === 'routine') return { meta: 'Ends the routine here; later steps never run' };
       return { meta: exitTo ? plainText(['Leaves the repeat and ', ...continuePhrase(exitTo, paths, catalog, false)]) : 'Leaves the repeat' };
     }
     if (node.type === 'function' && node.cat === 'command') {
-      const command = catalog?.commands?.find((item) => item.id === node.invocation?.commandId);
-      const output = node.outputBranch && A.branchOutputs(command).find((item) => item.name === node.outputBranch.output);
-      return { meta: (node.outputBranch ? 'Then branch on ' + (output?.label || node.outputBranch.output) + ' · ' : '') + endsPhrase(node, routine, catalog), dur: durationOf(node) };
+      const timing = A.commandTiming(node, robot).timing;
+      // The row's tooltip says where an estimate comes from, or where an untimed command could get one.
+      const time = timing === 'estimate' ? 'Preview estimate from its Runs for'
+        : timing === 'unknown' && !node.ends?.endWhen && node.invocation?.commandId && node.invocation.loop?.until?.kind !== 'output' ? 'Untimed: add a Runs for to its power estimate' : '';
+      return { meta: [endsPhrase(node, routine, catalog), time].filter(Boolean).join(' · '), dur: durationOf(node) };
     }
     return { meta: 'Unsupported step · ignored by the preview', problem: 'warn' };
+  }
+  /** A branching command's output ("Branches on Has piece") or a repeat's early stop, else ''. */
+  function flowMeta(node) {
+    if (node.type === 'repeat') return node.until ? 'Until ' + describeStop(node.until, routine, catalog) : '';
+    if (!node.outputBranch) return '';
+    const command = catalog?.commands?.find((item) => item.id === node.invocation?.commandId);
+    return 'Branches on ' + (A.branchOutputs(command).find((item) => item.name === node.outputBranch.output)?.label || node.outputBranch.output);
+  }
+  /** The bound command's label when the team gave the step its own name, else ''. */
+  function boundName(node) {
+    if (node.type !== 'function' || node.cat !== 'command' || !A.commandOwnName(node)) return '';
+    return catalog?.commands?.find((item) => item.id === node.invocation?.commandId)?.label || '';
   }
   function durationOf(node, seg) {
     if (node.type === 'path') return seg ? fmt(seg.t1 - seg.t0) : '';
     if (node.type === 'builtin') return (node.ends?.endWhen ? '≤ ' : '') + fmt(node.arguments?.durationS);
     if (node.type === 'function' && node.cat === 'command') {
-      const until = node.invocation?.loop?.until;
-      if (until?.kind === 'time' && Number.isFinite(until.seconds)) return fmt(until.seconds);
+      const until = node.invocation?.loop?.until, { durS, timing } = A.commandTiming(node, robot);
+      if (timing === 'estimate' || timing === 'upperBound') return A.timingPrefix(timing) + fmt(durS);
       if (until?.kind === 'output') return 'Until result';
-      return node.ends?.timeoutS !== undefined ? '≤ ' + fmt(node.ends.timeoutS) : 'Untimed';
+      return 'Untimed';
     }
     if (node.type === 'group') {
-      const timing = A.groupTiming(node), span = groupSpan.get(node.id);
+      const timing = A.groupTiming(node, robot), span = groupSpan.get(node.id);
       if (timing === 'unknown') return 'Untimed';
-      return span ? (timing === 'upperBound' ? '≤ ' : '') + fmt(span.t1 - span.t0) : '';
+      return span ? A.timingPrefix(timing) + fmt(span.t1 - span.t0) : '';
     }
     if (node.type === 'repeat') return node.times === undefined ? 'Until result' : (node.until ? '≤ ' : '') + node.times + '×';
     return '';
@@ -871,7 +948,7 @@ export function RoutinePanel(props) {
       h('span', { className: 'rt-step-ic' }, h(Glyph, { name: glyphFor(node) })), h('span', { className: 'library-drag-label' }, stepTitle(node, paths, catalog))), document.body);
   }
 
-  function stepRow(node, ctx, numbered) {
+  function stepRow(node, ctx) {
     const { depth, offPreview, readOnly } = ctx;
     const sel = selId === node.id || range.includes(node.id);
     const active = activeId === node.id;
@@ -895,7 +972,7 @@ export function RoutinePanel(props) {
       className: 'rt-step ' + kind + (sel ? ' sel' : '') + (active ? ' active' : '') + (offPreview ? ' off' : '') + (info.problem === 'muted' ? ' unreachable' : '') + (change?.nodeId === node.id ? ' replacing' : '')
         + (kids.length && !isCollapsed ? '' : dragClass(node.id)) },
       readOnly ? h('span', { className: 'rt-grip-space' }) : h(Grip, { onPointerDown: (e) => dnd.start(node.id, e) }),
-      h('span', { className: 'rt-step-num', 'aria-hidden': true }, numbered ? topIndex.get(node.id) : ''),
+      h('span', { className: 'rt-step-num', 'aria-hidden': true }, stepNumbers.get(node.id)),
       kids.length
         ? h('button', { className: 'rt-collapse' + (isCollapsed ? ' on' : ''), type: 'button', tabIndex: -1, 'aria-expanded': !isCollapsed,
             'aria-label': (isCollapsed ? 'Expand ' : 'Collapse ') + title, onClick: () => toggleCollapse(node.id) },
@@ -904,24 +981,28 @@ export function RoutinePanel(props) {
       h('button', { className: 'rt-step-body', type: 'button', 'data-nav': 'row:' + node.id, tabIndex: stop('row:' + node.id), 'aria-pressed': sel, 'aria-keyshortcuts': readOnly ? undefined : 'Shift+F10 A Shift+A Delete Alt+ArrowUp Alt+ArrowDown', 'aria-expanded': kids.length ? !isCollapsed : undefined,
         onClick: () => { setRange([]); onSelect(sel && selId === node.id ? null : node.id); },
         onKeyDown: onBodyKeyDown(node), title: isCollapsed ? undefined : info.meta },
+        h('span', { className: 'sr-only' }, 'Step ' + stepNumbers.get(node.id) + ': '),
         // A looping command carries the loop mark after its name, wrapping with its last word; the sentence is in the tooltip.
         h('span', { className: 'rt-step-title' }, title, loop && h('span', { className: 'rt-step-loop', 'aria-hidden': true }, h(Glyph, { name: 'loop', size: 12 }))),
         // A named group still says how it runs; an unnamed one already does in its name.
         node.type === 'group' && node.title?.trim() && h('span', { className: 'rt-step-kind' }, node.mode === 'sequential' ? 'In sequence' : 'In parallel'),
+        // Likewise a command the team named still says which command it runs, so the name never hides the binding.
+        boundName(node) && h('span', { className: 'rt-step-kind runs' }, boundName(node)),
+        // What a branching command reads, and when a repeat stops early, as quiet text after the name.
+        flowMeta(node) && h('span', { className: 'rt-step-kind' }, flowMeta(node)),
         // A warning is a mark beside the name; its sentence is the tooltip and stays in the accessible name.
-        info.problem === 'warn' && h('span', { className: 'rt-step-flag', 'aria-hidden': true }),
+        // A pose jump's mark is sized like the jump (AUTO.jumpSize), as on the field and in the inspector.
+        info.problem === 'warn' && h('span', { className: 'rt-step-flag', 'data-jump': info.jump, 'aria-hidden': true }),
         h('span', { className: 'rt-step-meta' + (A.isRoutineMotion(node) && node.invocation?.commandId ? ' motion' : '') + (info.problem ? ' ' + info.problem : '') },
           isCollapsed ? plural(nestedCount, 'step') + ' inside' + (chosen ? ' · previewing ' + (kids.find((list) => routeIdOf(list.ref) === chosen.id)?.label || chosen.label) : '') : info.meta)),
-      h('span', { className: 'rt-step-time', 'aria-hidden': true }, (spans.get(node.id) || []).map((step) => h('i', { key: step.occurrenceId || step.t0,
-        className: step.kind + (step.timing === 'upperBound' ? ' upper' : ''), style: { left: pct(step.t0), width: pct(step.t1 - step.t0) } }))),
-      h('span', { className: 'rt-step-dur' + (info.dur === 'Untimed' || info.dur === 'Runtime' ? ' unknown' : '') }, live ? h('span', { className: 'rt-step-live' }, live) : (info.dur || '')),
+      h('span', { className: 'rt-step-dur' + (info.dur === 'Untimed' || info.dur === 'Runtime' ? ' unknown' : info.dur?.startsWith('≈') ? ' estimate' : '') }, live ? h('span', { className: 'rt-step-live' }, live) : (info.dur || '')),
       h('span', { className: 'rt-step-tools' }, !readOnly && h('button', { className: 'rt-tool rt-more', type: 'button', tabIndex: -1, 'aria-haspopup': 'menu', 'aria-expanded': menu?.id === node.id, title: 'Step actions (⇧F10)',
         'aria-label': 'Actions for ' + title, ...deletionInput((e) => { if (acq.preflight?.() === false) return; setAdd(null); setMenu({ id: node.id, anchor: e.currentTarget }); }) }, h(Glyph, { name: 'more', size: 15 }))));
   }
 
-  /** The slot's action strip. Paths stay outside groups, so a slot inside a group offers no Path. */
   function inserter() {
-    return h(InsertStrip, { key: adding.slot || 'first', steps: stepItems.filter((item) => item.group === 'steps' && item.kind !== 'command'), allowPath: !addInGroup,
+    const pathBlocked = addInGroup ? A.groupChildError({ type: 'path' }) : null;
+    return h(InsertStrip, { key: adding.slot || 'first', steps: stepItems.filter((item) => item.group === 'steps' && item.kind !== 'command'), allowPath: !addInGroup, pathBlocked,
       motionSources: stepItems.filter(item => item.group === 'motion').map(item => item.kind),
       source: adding.source, onSource: setSource, focusLibrary, onPick: pick, onClose: closeAdd,
       added: adding.added, label: adding.label, dest: destination(adding.where), persistent: adding.persistent });
@@ -948,26 +1029,26 @@ export function RoutinePanel(props) {
   // `exitTo` is what the nearest enclosing repeat reaches when an Exit leaves it.
   function renderList(nodes, ref, ctx, addLabel) {
     // Add before or after a step opens between the rows, where the step will land.
-    const at = () => h('div', { key: 'insert', className: 'rt-addwrap open at' }, inserter());
+    const at = () => h('div', { key: 'insert', className: 'rt-addwrap open at', style: { '--depth': ctx.depth } }, inserter());
     const out = [];
     nodes.forEach((node, index) => {
       if (adding?.where.beforeId === node.id) out.push(at());
-      out.push(renderNode(node, { ...ctx, after: index + 1 < nodes.length ? { kind: 'step', node: nodes[index + 1] } : ctx.after }, ref.kind === 'root'));
+      out.push(renderNode(node, { ...ctx, after: index + 1 < nodes.length ? { kind: 'step', node: nodes[index + 1] } : ctx.after }));
       if (adding?.where.afterId === node.id) out.push(at());
     });
     if (!ctx.readOnly) out.push(addRow(ref, ctx.depth, addLabel, !nodes.length));
     return out;
   }
 
-  function renderNode(node, ctx, numbered) {
+  function renderNode(node, ctx) {
     const { depth, offPreview, readOnly } = ctx;
     const kids = A.childLists(node);
     const open = kids.length > 0 && !collapsed.has(node.id);
-    const row = stepRow(node, ctx, numbered);
+    const row = stepRow(node, ctx);
     if (node.type === 'generateAndFollow') return h('div', { key: node.id, className: 'rt-step-wrap' }, row,
       (!node.fallback || open) && h('div', { className: 'rt-motion-failure', style: { '--depth': depth } },
         'If generation fails', node.fallback
-          ? renderList([node.fallback], kids[0].ref, { ...ctx, depth: depth + 1, offPreview: true, readOnly: true })
+          ? renderList([node.fallback], kids[0].ref, { ...ctx, depth: 0, offPreview: true, readOnly: true })
           : h('strong', null, 'End routine')));
     if (!open) return h('div', { key: node.id, className: 'rt-step-wrap' }, row);
     const body = [];
@@ -1010,6 +1091,7 @@ export function RoutinePanel(props) {
   return h('div', { className: 'rt-panel' + (dnd.drag ? ' dragging' : ''), 'data-input': keyboard ? 'keyboard' : 'pointer', style: dnd.drag ? { '--drag-gap': dnd.drag.box.height + 'px' } : undefined,
     // Arrow keys move focus by script, which withholds :focus-visible after a click; track the input instead.
     onKeyDownCapture: (e) => { if (!keyboard && !e.metaKey && !e.ctrlKey) setKeyboard(true); }, onPointerDownCapture: () => keyboard && setKeyboard(false) },
+    routine.nodes.length > 0 && h(RoutineSummary, { run }),
     range.length > 1 && h('div', { className: 'rt-range-bar', role: 'toolbar', 'aria-label': 'Selected steps' },
       h('span', null, plural(range.length, 'step') + ' selected'),
       h('button', { type: 'button', className: 'qbtn', onClick: () => wrapRange() }, h(Glyph, { name: 'repeat', size: 14 }), 'Repeat these steps'),
@@ -1018,8 +1100,7 @@ export function RoutinePanel(props) {
     h('div', { className: 'rt-scroll', ref: scrollRef, onFocusCapture: (e) => { const key = e.target.dataset?.nav; if (key && key !== tabStop) setTabStop(key); } },
       // An empty routine is the same list holding only its first step's Add, so a keep-open pick keeps Add in place.
       h('div', { className: 'rt-list' + (routine.nodes.length ? '' : ' rt-empty'), role: 'list', 'aria-label': 'Routine run order' },
-        renderList(routine.nodes, { kind: 'root' }, { depth: 0, offPreview: false, readOnly: false, after: { kind: 'end' }, exitTo: null }, 'Add step at the end'),
-        running && run.total > 0 && h(RoutinePlayhead, { store, total: run.total }))),
+        renderList(routine.nodes, { kind: 'root' }, { depth: 0, offPreview: false, readOnly: false, after: { kind: 'end' }, exitTo: null }, 'Add step at the end'))),
     h('div', { className: 'rt-flow-note', role: 'status', 'aria-live': 'polite' }, note),
     dnd.drag && dragCard(dnd.drag),
     menu && h(RowMenu, { anchor: menu.anchor, items: rowItems(menu.id), onClose: (refocus) => { const anchor = menu.anchor; setMenu(null); if (refocus) anchor?.closest('.rt-step')?.querySelector('.rt-step-body')?.focus(); } }),

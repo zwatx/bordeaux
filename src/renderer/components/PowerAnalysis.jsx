@@ -57,18 +57,6 @@ export function PowerReportBody({ report, robot, routine = false, error = '', up
 
 const UNTIMED_ROUTINE = 'This routine contains unknown or conditional durations. A whole-routine heat estimate needs exact timing; analyze its individual paths instead.';
 
-/** A step as the flow numbers it: top-level steps by their number, nested ones by the numbered step they are in. */
-function stepName(node, routine) {
-  const title = AUTO.nodeTitle(node);
-  const top = (routine?.nodes || []).findIndex((candidate) => {
-    let found = false;
-    AUTO.walk([candidate], (item) => { if (item.id === node.id) found = true; });
-    return found;
-  });
-  if (top < 0) return title;
-  return routine.nodes[top].id === node.id ? `${title} (step ${top + 1})` : `${title} (in step ${top + 1})`;
-}
-
 const listed = (names) => names.length < 3 ? names.join(' and ')
   : names.length === 3 ? `${names[0]}, ${names[1]} and ${names[2]}` : `${names[0]}, ${names[1]} and ${names.length - 2} more steps`;
 
@@ -78,8 +66,10 @@ const listed = (names) => names.length < 3 ? names.join(' and ')
  * limit-bound step keeps the general refusal.
  */
 export function untimedRoutineMessage(untimed, routine) {
-  const fixable = untimed.filter((step) => step.runTimeHelps).map((step) => stepName(step.node, routine));
-  const conditional = untimed.filter((step) => step.condition).map((step) => stepName(step.node, routine));
+  const numbers = AUTO.stepNumbers(routine);
+  const name = ({ node }) => `${AUTO.nodeTitle(node)} (step ${numbers.get(node.id)})`;
+  const fixable = untimed.filter((step) => step.runTimeHelps).map(name);
+  const conditional = untimed.filter((step) => step.condition).map(name);
   if (!fixable.length && !conditional.length) return UNTIMED_ROUTINE;
   const parts = [
     fixable.length && `Add a Runs for to ${listed(fixable)}`,

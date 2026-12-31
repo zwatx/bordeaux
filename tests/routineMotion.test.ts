@@ -112,7 +112,7 @@ describe("runtime motion authoring", () => {
     expect(run.total).toBeGreaterThan(0);
     expect(AUTO.poseAt(run, run.total, project.robot)).toBeNull();
     expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: true, selectedId: "after" }).map((seg: { nodeId: string }) => seg.nodeId)).toEqual(["before"]);
-    expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: false, selectedId: "after" })).toMatchObject([{ nodeId: "after", state: "focus" }]);
+    expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: false, selectedId: "after" })).toMatchObject([{ nodeId: "after", step: 3, state: "focus" }]);
   });
 
   it("shows the path's initial pose during an opening wait, and hides it during opening runtime motion", () => {
