@@ -302,7 +302,7 @@ function PoseJumps({ jumps, paths, pathLinks, routine, routines, onLink }) {
   const to = paths.find((path) => path.id === jumps[0].toPathId);
   const numbers = A.stepNumbers(routine);
   // What else moves with this start: points already linked to it, and this path wherever else it is followed.
-  const movable = to && onLink && jumps.some((issue) => issue.distanceM >= 5e-4 && issue.fromPathId !== to.id && paths.some((path) => path.id === issue.fromPathId));
+  const movable = to && onLink && jumps.some((issue) => A.authoredPathJump(routine, issue) && issue.distanceM >= 5e-4 && issue.fromPathId !== to.id && paths.some((path) => path.id === issue.fromPathId));
   const members = to ? PathLinks.positionMembers({ paths, pathLinks }, to.id, 0).length : 0;
   const usesHere = to ? routinePathUses(routine).get(to.id) || 0 : 0;
   const elsewhere = to ? (routines || []).filter((other) => other.id !== routine.id && routinePathUses(other).has(to.id)).length : 0;
@@ -317,8 +317,9 @@ function PoseJumps({ jumps, paths, pathLinks, routine, routines, onLink }) {
     const moves = issue.distanceM >= 5e-4, distance = UnitPrefs.format(issue.distanceM, 'm', 2);
     const number = numbers.get(issue.fromNodeId), end = number ? 'step ' + number + '\u2019s end' : 'the previous end';
     // Linking a path's start to its own end would fold it onto itself; that edit belongs in Paths.
-    const self = moves && from && to && from.id === to.id;
-    const link = moves && from && to && from.id !== to.id && onLink;
+    const authored = A.authoredPathJump(routine, issue);
+    const self = authored && moves && from && to && from.id === to.id;
+    const link = authored && moves && from && to && from.id !== to.id && onLink;
     const linkLabel = members ? 'Link start and ' + plural(members, 'linked point') + ' to ' + end : 'Link start to ' + end;
     return h('div', { key, className: 'rt-jump', 'data-size': issue.size },
       h('p', { className: 'rt-jump-text', title: fromName },
@@ -348,12 +349,16 @@ export function StepInspector(props) {
   // After a pose jump's link, a note takes the pressed button's place and focus, so keyboard users keep their place.
   const [linked, setLinked] = React.useState(null);
   const linkedNote = React.useRef(null);
-  React.useEffect(() => { if (linked && linkedNote.current) linkedNote.current.focus({ preventScroll: true }); }, [linked]);
-  React.useEffect(() => setLinked(null), [node?.id]);
+  const linkedStart = linked && linked.nodeId === node?.id && linked.toPathId === node.ref && PathLinks.positionMembers({ paths, pathLinks: props.pathLinks }, linked.toPathId, 0)
+    .some(({ pathId, index }) => pathId === linked.fromPathId && index === paths.find((path) => path.id === pathId)?.waypoints.length - 1);
+  React.useEffect(() => {
+    if (linkedStart) linkedNote.current?.focus({ preventScroll: true });
+    else if (linked) setLinked(null);
+  }, [linked, linkedStart]);
   const linkStart = (issue) => {
     if (acq.linkStart(issue) !== 'applied') return;
     const from = paths.find((path) => path.id === issue.fromPathId);
-    setLinked({ nodeId: issue.nodeId, text: 'Start linked to the end of ' + (from?.name || 'the previous path') + '.' });
+    setLinked({ ...issue, text: 'Start linked to the end of ' + (from?.name || 'the previous path') + '.' });
   };
   // Change command ranks and groups commands exactly like Add, including use in this routine and project.
   const usage = React.useMemo(() => commandUsage(props.routines, paths, routine), [props.routines, paths, routine]);
@@ -512,7 +517,7 @@ export function StepInspector(props) {
     const branchOutput = node.outputBranch && (A.branchOutputs(selected).find((output) => output.name === node.outputBranch.output)?.label || node.outputBranch.output);
     const argumentsValue = selected ? usableArguments(saved, selected) : saved;
     // The step's name in the flow. Empty means the binding's default; a name the team gives stays through Change command.
-    const ownName = A.commandOwnName(node), defaultName = A.commandDefaultTitle(selected);
+    const ownName = A.commandOwnName(node), defaultName = selected ? A.commandDefaultTitle(selected) : invocationId || A.commandDefaultTitle();
     body = h(React.Fragment, null,
       FieldLabel('Name'),
       h(DraftText, { id: 'routine-step-name-' + safeControlId(node.id), className: 'textinput routine-step-name', 'aria-label': 'Step name', value: ownName,
@@ -579,7 +584,7 @@ export function StepInspector(props) {
     closeLabel: 'Close step inspector', closeTitle: 'Close', onClose: () => acq.select(null), remove: removal,
     // Keyed by step so an unfinished draft never moves to another step.
     bodyKey: node.id },
-    linked?.nodeId === node.id && h('p', { ref: linkedNote, className: 'rt-insp-note rt-jump-done', role: 'status', tabIndex: -1 }, linked.text),
+    linkedStart && h('p', { ref: linkedNote, className: 'rt-insp-note rt-jump-done', role: 'status', tabIndex: -1 }, linked.text),
     h(Problems, { issues, jumps: (run?.issues || []).filter((issue) => issue.code === 'reference-discontinuity' && issue.nodeId === node.id),
       jump: { paths, pathLinks: props.pathLinks, routine, routines: props.routines, onLink: acq.linkStart && linkStart } }),
     body);

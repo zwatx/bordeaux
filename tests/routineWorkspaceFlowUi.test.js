@@ -154,6 +154,26 @@ describe('unsupported saved steps are described, not promoted', () => {
     expect(inspector).not.toContain('The preview ignores it');
   });
 
+  it('offers Link start only when both sides of a preview jump are authored path references', () => {
+    const from = path('from', 'a'), to = path('to', 'b');
+    const issue = { code: 'reference-discontinuity', severity: 'warning', fromNodeId: 'from', nodeId: 'to',
+      fromPathId: 'a', toPathId: 'b', size: 'large', distanceM: 1, headingRad: 0 };
+    const legacy = (step) => ({ ...step, type: 'function', cat: 'generate', preview: paths.find((p) => p.id === step.ref) });
+    const inspector = (first, second) => renderToStaticMarkup(React.createElement(StepInspector, {
+      node: second, paths: paths.map((p) => ({ ...p, waypoints: [{}, {}] })), routine: { id: 'r', nodes: [first, second] }, acq: { linkStart() {} }, run: { issues: [issue] },
+    }));
+    expect(inspector(from, to)).toContain('Link start to step 1');
+    expect(inspector(legacy(from), to)).not.toContain('Link start');
+    expect(inspector(from, legacy(to))).not.toContain('Link start');
+  });
+
+  it('keeps the saved command ID as the default name for an unavailable command', () => {
+    const node = { id: 'missing', type: 'function', cat: 'command', title: 'Team name', titleIsCustom: true,
+      invocation: { commandId: 'saved-id', arguments: {} } };
+    const html = renderToStaticMarkup(React.createElement(StepInspector, { node, paths, acq: {}, robotProject: { catalog } }));
+    expect(html).toContain('placeholder="saved-id"');
+  });
+
   it('describes a typed generated trajectory as an unsupported saved definition', () => {
     const node = { id: 'dynamic', type: 'generatedTrajectory', generatorId: 'drive', arguments: {}, fallback: { type: 'safeStop' } };
     const { plain } = panel([node]);

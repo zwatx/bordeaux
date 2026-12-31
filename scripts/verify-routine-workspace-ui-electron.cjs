@@ -624,6 +624,7 @@ app.whenReady().then(async () => {
       await snapshot('pose-jump-linked-' + width);
       await key('z', ['meta']);
       await wait(() => JSON.stringify(published.paths) === JSON.stringify(pathsBefore), 'one Undo restores both paths');
+      assert.equal(await evaluate(() => Boolean(document.querySelector('.rt-jump-done'))), false, 'Undo clears the link confirmation');
       assert.equal((await source())[0].nodes[1].ref, spare.id, 'That Undo keeps the changed path step');
       await key('z', ['meta']);
       await wait(async () => JSON.stringify(await source()) === JSON.stringify(baseline), 'the next Undo restores the step');

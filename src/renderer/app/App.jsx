@@ -2249,7 +2249,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       // A pose jump's fix: link the next path's start to the previous path's end, as Paths links points (its start
       // and any points already linked to it move there), named like a new shared point. One project Undo step.
       linkStart: (jump) => {
-        const before = materializeProject(), from = before.paths.find((path) => path.id === jump.fromPathId);
+        const before = materializeProject();
+        if (!AUTO.authoredPathJump(before.routines.find((item) => item.id === before.activeRoutineId), jump)) return 'unchanged';
+        const from = before.paths.find((path) => path.id === jump.fromPathId);
         if (!from?.waypoints.length || from.id === jump.toPathId || !before.paths.find((path) => path.id === jump.toPathId)?.waypoints.length) return 'unchanged';
         let next = PathLinks.linkPosition(before, jump.toPathId, 0, from.id, from.waypoints.length - 1, pathLinkId());
         if (next !== before) next = PathLinks.nameNewSharedPoint(next, jump.toPathId, 0);

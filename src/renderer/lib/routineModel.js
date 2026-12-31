@@ -372,7 +372,11 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
       for (let index = lists.length - 1; index >= 0; index--) stack.push({ nodes: lists[index].nodes || [], index: 0, depth: frame.depth + 1, branch: lists[index].ref.route || lists[index].ref.routeId || lists[index].ref.kind });
     }
   }
-  function findNode(routine, id) { let hit = null; walk(routine.nodes, (n) => { if (n.id === id) hit = n; }); return hit; }
+  function findNode(routine, id) { let hit = null; walk(routine?.nodes, (n) => { if (n.id === id) hit = n; }); return hit; }
+  function authoredPathJump(routine, issue) {
+    const from = findNode(routine, issue.fromNodeId), to = findNode(routine, issue.nodeId);
+    return from?.type === 'path' && to?.type === 'path' && from.ref === issue.fromPathId && to.ref === issue.toPathId;
+  }
   function countSteps(routine) { let n = 0; walk(routine.nodes, () => n++); return n; }
   /**
    * The flow's step numbers: every step in reading order from 1, nested steps included, so a number names one row.
@@ -755,7 +759,7 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     });
   }
 
-export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, commandTiming, groupTiming, timingPrefix, previewTotalLabel, durationFacts, durationNotes, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, commandDefaultTitle, commandOwnName, newNode, duplicateNode, walk, findNode, countSteps, stepNumbers, branchCount, isRoutineMotion, groupHasDrive,
+export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowSummary, isResultConsumer, newCommandEnds, branches, groupLabel, commandTiming, groupTiming, timingPrefix, previewTotalLabel, durationFacts, durationNotes, loopSummary, carryLoop, groupChildError: routineGroupChildError, selectedBranch, branchOutputs, newOutputBranch, carryBranch, branchEdit, routeSteps, routeSummary, CATS, AUTHORABLE_STEPS, authoritativeConditions, conditionPickerItems, hasWaitBuiltIn, authorableSteps, nodeDeploymentState, nodeTitle, commandDefaultTitle, commandOwnName, newNode, duplicateNode, walk, findNode, authoredPathJump, countSteps, stepNumbers, branchCount, isRoutineMotion, groupHasDrive,
     planningPaths, buildRun, poseAt, stepAt, fieldOverlay, jumpSize,
     update, remove, insertAfter, prepend, appendBranch, append, move, siblingNodes, canReorderRelative, reorderRelative };
 
