@@ -3032,7 +3032,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         else if (command === 'open-project') void switchFromMenu(() => api.openProject());
         else if (command === 'open-project-file') void switchFromMenu(() => api.openProjectFile());
         else if (command === 'open-folder') void switchFromMenu(() => api.openProjectFolder());
-        else if (command === 'open-recent') void switchFromMenu(() => api.openRecentProject(payload));
+        else if (command === 'open-recent') void switchFromMenu(() => api.openRecentProjectById(payload));
         else if (command === 'save-project') void requestSaveCopy(false);
         else if (command === 'save-project-as') void requestSaveCopy();
         else if (command === 'export-bdx') void onExportBdx();

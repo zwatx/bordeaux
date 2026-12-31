@@ -57,7 +57,6 @@ contextBridge.exposeInMainWorld("bordeauxAPI", {
     return { project: clone(fixture) };
   }),
   openProject,
-  openRecentProject: openProject,
   newProject: async () => {
     state.currentFile = null;
     state.mainDirty = false;
