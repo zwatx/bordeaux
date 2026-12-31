@@ -58,3 +58,14 @@ it("keeps the calibrated center-origin projection fixed regardless of retired vi
   expect(red).not.toMatch(/<foreignObject[^>]* transform=/);
   expect(red).toBe(blue);
 });
+
+it("turns both endpoint footprints to the displayed facing on a backward path", () => {
+  const project = createDemoProject(), doc = project.paths[0];
+  doc.driveBackward = true; doc.headingMode = "manual";
+  doc.waypoints[0].theta = 15; doc.waypoints.at(-1).theta = 35;
+  const derived = PM.derivePath(doc, project.robot, 14, "profiledSpline");
+  const html = renderToString(React.createElement(FieldView, { doc, derived, sel: { kind: null, idx: -1 }, tool: "select",
+    view: { x: 307, y: 7, w: 3285, h: 1569 }, setView() {}, showGrid: false, robot: project.robot,
+    drive: project.robot.drive, accent: "#fff", metric: "velocity", playTime: 0, actions: {} }));
+  expect([...html.matchAll(/rotate\((-?\d+)\)" opacity="0\.28"/g)].map(match => Number(match[1]))).toEqual([-195, -215]);
+});

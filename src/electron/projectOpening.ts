@@ -27,7 +27,8 @@ async function lstatIfPresent(filePath: string) {
 async function holdsProjectDocuments(folder: string): Promise<boolean> {
   for (const [directory, extension] of [["Paths", ".path"], ["Routines", ".routine"], ["Robots", ".robot"]]) {
     const names = await fs.readdir(path.join(folder, directory)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+      if (error.code === "ENOTDIR") throw new Error(`${directory} must be a regular directory`);
+      if (error.code !== "ENOENT") throw error;
       return [] as string[];
     });
     if (names.some(name => name.toLowerCase().endsWith(extension))) return true;
@@ -38,7 +39,10 @@ async function holdsProjectDocuments(folder: string): Promise<boolean> {
 export async function loadProjectFolderSelection(folder: string, options: ProjectSelectionReadOptions = {}): Promise<ProjectSelection> {
   const opened = await openProjectFolderSource(folder, options);
   options.assertCurrent?.();
-  if (options.requireSource && !opened.project && (options.requireSource === true || await holdsProjectDocuments(folder))) throw Object.assign(new Error("The project source is no longer available"), { code: "ENOENT" });
+  if (options.requireSource && !opened.project) {
+    if (options.requireSource === true) throw Object.assign(new Error("The project source is no longer available"), { code: "ENOENT" });
+    if (await holdsProjectDocuments(folder)) throw Object.assign(new Error(`This folder has path, routine or robot files but no ${PROJECT_WORKSPACE_FILE}, so it can't be opened as a project`), { code: "ENOENT" });
+  }
   return { project: { ...(opened.project ?? createStarterProject()), name: path.basename(path.resolve(folder)) },
     sourceEvidence: opened.sourceEvidence, projectPath: opened.projectPath, folderPath: folder, recentPath: folder, legacyFile: opened.legacyFile ?? null };
 }

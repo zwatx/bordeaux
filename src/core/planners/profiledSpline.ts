@@ -7,7 +7,7 @@ import type {
   TrajectorySample,
   ValidationIssue,
 } from "../types";
-import { DEFAULT_SAMPLES_PER_SEGMENT, MAX_TRAJECTORY_SAMPLES } from "./limits";
+import { assertSampleBudget, DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
 import { exportedInvocation } from "../markerCommands";
 
 const R = (value: number, places = 4) => Number(value.toFixed(places));
@@ -65,13 +65,7 @@ function markersFor(
 
 function deriveProfiledSpline(input: PlannerInput): ReturnType<typeof PM.derivePath> {
   const samplesPerSegment = input.samplesPerSegment ?? DEFAULT_SAMPLES_PER_SEGMENT;
-  if (!Number.isInteger(samplesPerSegment) || samplesPerSegment < 1) {
-    throw new Error("Planner samples per segment must be a positive integer");
-  }
-  const segmentCount = Math.max(0, input.path.waypoints.length - 1);
-  if (segmentCount > Math.floor((MAX_TRAJECTORY_SAMPLES - 1) / samplesPerSegment)) {
-    throw new Error(`Path requires more than ${MAX_TRAJECTORY_SAMPLES} trajectory samples`);
-  }
+  assertSampleBudget(input.path.waypoints.length, samplesPerSegment);
   // Stationary rotations are sampled by the shared post-processor. Keep the
   // authored turn visible to heading continuity, but do not time it here.
   return PM.derivePath(input.path, input.robot, samplesPerSegment, { skipStationaryActions: true });

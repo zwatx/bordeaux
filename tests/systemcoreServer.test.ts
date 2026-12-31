@@ -5,7 +5,9 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { binaryWriterFixture } from "./fixtures/binaryWriterFixture";
+import { createSystemcoreHost } from "../src/hosts/systemcore/webHost";
 
 const python = spawnSync("python3", ["--version"]).status === 0;
 const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -73,6 +75,110 @@ describe.skipIf(!python)("SystemCore server", () => {
       writes: [{ file: "Paths/Auto.path", base64: b64("v2"), expectedSha256: null }], removes: [] });
     expect(copy.status).toBe(200);
     expect(await fs.readFile(file, "utf8")).toBe("edited over ssh");
+  });
+
+  it.each(["connection", "body", "different workspace", "conflict"])("handles an uncertain save (%s) using only the exact sent workspace", async kind => {
+    const realFetch = fetch;
+    const requested = vi.fn(async (route: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers); headers.set("Origin", base);
+      const response = await realFetch(base + route, { ...init, headers });
+      if (route === "/api/commit" && drop) {
+        drop = false;
+        if (kind === "connection" || kind === "different workspace") {
+          await response.arrayBuffer();
+          if (kind === "different workspace") await fs.writeFile(workspace, original);
+          throw new TypeError("Connection lost");
+        }
+        if (kind === "body") return { ok: true, json: async () => { throw new TypeError("Reply body lost"); } };
+      }
+      return response;
+    });
+    let drop = false, original: string;
+    const name = "Lost response " + kind, workspace = path.join(home, "robot", "projects", name, ".bordeaux-workspace.json");
+    vi.stubGlobal("fetch", requested);
+    try {
+      const browser = createSystemcoreHost();
+      const { project } = await browser.createNamedProject({ name, parentDirectory: path.join(home, "robot", "projects") });
+      original = await fs.readFile(workspace, "utf8");
+      project.paths[0].name = "Edited";
+      if (kind === "conflict") {
+        // A matching workspace still does not clear an HTTP conflict, even if the GET would confirm the hash.
+        await browser.autosaveProject(project);
+        await fs.writeFile(path.join(home, "robot", "projects", name, "Paths", "Edited.path"), "outside edit");
+      }
+      requested.mockClear(); drop = true;
+      const result = await browser.autosaveProject(project);
+      if (kind === "conflict") {
+        expect(result).toMatchObject({ saved: false, error: expect.stringContaining("changed on the robot") });
+        expect(requested.mock.calls.map(([route]) => route)).toEqual(["/api/commit"]);
+      } else if (kind === "different workspace") {
+        expect(result).toMatchObject({ saved: false, error: "Connection lost" });
+        expect(await fs.readFile(workspace, "utf8")).toBe(original);
+        const confirmation = requested.mock.calls.find(([route]) => route === `/api/projects/${encodeURIComponent(name)}/workspace`);
+        expect(confirmation?.[1]?.signal).toBeInstanceOf(AbortSignal);
+      } else {
+        expect(result.saved).toBe(true);
+        project.paths[0].waypoints[0].x += 0.1;
+        expect((await browser.autosaveProject(project)).saved).toBe(true);
+        expect((await browser.openRecentProjectById(name)).project.paths[0]).toEqual(project.paths[0]);
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([["reached the robot", true], ["never arrived", false]])("saves again once the robot is back, when a lost save %s", async (_name, arrived) => {
+    const realFetch = fetch;
+    let down = false;
+    vi.stubGlobal("fetch", async (route: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers); headers.set("Origin", base);
+      if (down && !(arrived && route === "/api/commit")) throw new TypeError("Connection lost");
+      const response = await realFetch(base + route, { ...init, headers });
+      if (down) { await response.arrayBuffer(); throw new TypeError("Connection lost"); }
+      return response;
+    });
+    try {
+      const browser = createSystemcoreHost(), name = arrived ? "Lost and stored" : "Lost and gone";
+      const { project } = await browser.createNamedProject({ name, parentDirectory: path.join(home, "robot", "projects") });
+      project.paths[0].waypoints[0].x += 0.1;
+      down = true;
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: false, error: "Connection lost" });
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: false, error: "Connection lost" });
+      down = false;
+      project.paths[0].waypoints[0].x += 0.1;
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: true });
+      expect((await browser.openRecentProjectById(name)).project.paths[0]).toEqual(project.paths[0]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("still reports and preserves a conflicting BDX after losing the save reply", async () => {
+    const realFetch = fetch;
+    let drop = false;
+    vi.stubGlobal("fetch", async (route: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers); headers.set("Origin", base);
+      const response = await realFetch(base + route, { ...init, headers });
+      if (route === "/api/commit" && drop) {
+        drop = false;
+        await response.arrayBuffer();
+        throw new TypeError("Connection lost");
+      }
+      return response;
+    });
+    try {
+      const browser = createSystemcoreHost();
+      await browser.createNamedProject({ name: "Lost BDX response", parentDirectory: path.join(home, "robot", "projects") });
+      const { project: draft } = binaryWriterFixture(false, false);
+      await expect(browser.saveProject(draft, false)).resolves.toMatchObject({ bdxCount: 1 });
+      const dir = path.join(home, "robot", "projects", "Lost BDX response", "Paths");
+      const file = path.join(dir, (await fs.readdir(dir)).find(item => item.endsWith(".bdx"))!);
+      const previous = await fs.readFile(file);
+      await fs.writeFile(file, "outside copy");
+      drop = true;
+      await expect(browser.saveProject(draft, false)).resolves.toMatchObject({ saved: true, bdxCount: 0, exportError: expect.stringContaining("Bordeaux left") });
+      expect(await fs.readFile(file, "utf8")).toBe("outside copy");
+      await fs.writeFile(file, previous);
+      draft.paths[0].waypoints[1].x += 0.25;
+      await expect(browser.saveProject(draft, false)).resolves.toMatchObject({ saved: true, bdxCount: 1 });
+      expect(await fs.readFile(file)).not.toEqual(previous);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("publishes only a reviewed batch, and a bad destination replaces nothing", async () => {

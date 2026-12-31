@@ -115,6 +115,7 @@ export function insertOptimizationBoundaries(
     waypointFractions,
     totalDistance,
   );
+  const departureHeadings = new Map<number, number>();
   const targetBoundaries = (input.path.targets ?? []).map((target) => ({
     fraction: featureFraction(target, { length: totalDistance }, waypointFractions),
     headingRad: target.deg * DEG + (input.path.driveBackward ? Math.PI : 0),
@@ -129,6 +130,7 @@ export function insertOptimizationBoundaries(
     // turns to before leaving.
     const startsNewLaw = !target.directed && input.path.waypoints[segmentIndex]?.stop && segmentIndex > 0 && laws[segmentIndex - 1] !== "targets"
       && (target.fraction - waypointFractions[segmentIndex]) * totalDistance <= KNOT_MERGE_DISTANCE_M;
+    if (startsNewLaw) departureHeadings.set(segmentIndex, target.headingRad);
     return segmentIndex >= 0 && !startsNewLaw ? [{ ...target, segmentIndex }] : [];
   });
   const boundaries = [
@@ -149,9 +151,10 @@ export function insertOptimizationBoundaries(
   );
   // Keep exact Zone edges even beside an existing sample. Otherwise the
   // dense grid can straddle an edge and apply its speed cap outside the Zone.
-  const missing = boundaries.filter((fraction) => !samples.some((sample) => (
-    Math.abs(sample.f - fraction) <= EPSILON || (!isHardBoundary(fraction) && besideBoundary(sample, fraction))
-  )));
+  const missing = boundaries.filter((fraction) => {
+    const hard = isHardBoundary(fraction);
+    return !samples.some((sample) => Math.abs(sample.f - fraction) <= EPSILON || (!hard && besideBoundary(sample, fraction)));
+  });
   // Such an edge takes the place of the grid sample beside it. Driving between the two would take a few microseconds,
   // so rounding their timestamps would read as an angular acceleration that slows the whole path.
   const requiredSamples = new Set([0, samples.length - 1, ...state.waypointSampleIndices]);
@@ -213,7 +216,8 @@ export function insertOptimizationBoundaries(
         startIndex = goalIndex;
         continue;
       }
-      const startHeading = adjusted[startIndex].headingRad;
+      const departureHeading = target === targets[0] ? departureHeadings.get(segmentIndex) : undefined;
+      const startHeading = departureHeading ?? adjusted[startIndex].headingRad;
       const goalHeading = startHeading + Math.atan2(
         Math.sin(target.headingRad - startHeading),
         Math.cos(target.headingRad - startHeading),
@@ -227,7 +231,7 @@ export function insertOptimizationBoundaries(
         return Math.sign(secant) * Math.min(Math.abs(slope), Math.abs(secant) * 3);
       };
       const previousDistance = startIndex > 0 ? adjusted[startIndex].s - adjusted[startIndex - 1].s : 0;
-      const startSlope = previousDistance > EPSILON
+      const startSlope = departureHeading !== undefined ? 0 : previousDistance > EPSILON
         ? limitSlope((startHeading - adjusted[startIndex - 1].headingRad) / previousDistance)
         : secant;
       const nextDistance = goalIndex + 1 < adjusted.length
@@ -236,7 +240,7 @@ export function insertOptimizationBoundaries(
       const endSlope = nextDistance > EPSILON
         ? limitSlope((adjusted[goalIndex + 1].headingRad - goalHeading) / nextDistance)
         : secant;
-      for (let index = startIndex; index <= goalIndex; index += 1) {
+      for (let index = startIndex + (departureHeading === undefined ? 0 : 1); index <= goalIndex; index += 1) {
         const t = span > EPSILON ? (adjusted[index].s - startDistance) / span : 1;
         const t2 = t * t;
         const t3 = t2 * t;

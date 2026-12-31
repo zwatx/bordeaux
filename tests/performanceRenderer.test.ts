@@ -60,8 +60,8 @@ describe('final trajectory projection performance', () => {
   it('interpolates missing samples with squared velocity and the shortest heading arc', () => {
     const { derived, trajectory } = fixture(3);
     trajectory.samples = [
-      { ...trajectory.samples[0], velocityMps: 2, headingRad: Math.PI - 0.1 },
-      { ...trajectory.samples[2], velocityMps: 4, headingRad: -Math.PI + 0.1 },
+      { ...trajectory.samples[0], velocityMps: 2, headingRad: Math.PI - 0.1, angularVelocityRadps: 0.1 },
+      { ...trajectory.samples[2], velocityMps: 4, headingRad: -Math.PI + 0.1, angularVelocityRadps: 0.1 },
     ];
     const result = applyFinalTrajectoryToPreview(derived, trajectory);
     expect(result.prof.t).toEqual([0, 1, 2]);

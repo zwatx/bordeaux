@@ -86,10 +86,10 @@ import path from "node:path";
 // scrolling preference, long-press drags and the touch input marker) measures 1,015,843 B (2026-11-27); 994 KiB keeps
 // about 2 KiB of headroom.
 // Routine drive handoff, generated path and start-pose authoring add about 10 KB of measured application JS.
-// Editor, routine and robot page fixes measure 1,028,605 B (2026-12-31); 1008 KiB keeps about 3.5 KiB of headroom.
+// Editor, routine and robot page fixes and the LabVIEW deploy target measure 1,032,163 B (2026-12-31).
 // The rebuilt routine workspace (Add palette, step inspector, routine Flip and automatic previews) measures
-// 1,061,327 B with those fixes (2026-12-31); 1039 KiB keeps about 2.5 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1039 * 1024;
+// 1,063,650 B with those fixes (2026-12-31); 1041 KiB keeps about 2.3 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1041 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.

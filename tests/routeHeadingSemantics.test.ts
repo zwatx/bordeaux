@@ -39,11 +39,11 @@ const anchorHashes: Record<string, string> = {
   "manual-false": "39302fbf339926b57ce370c36c9675e3bf6217827aa2becd3c22b76f507cea31",
   "manual-true": "48cd08060529e992a00a1e5341cddc12f987b01d83c9a6e3215948db95e3d41b",
   "tangent-turn-manual": "e65f58b6a8ef97b36579976074fd7e8d59e927137566620e9abccecd3311fac8",
-  "manual-tangent": "6bbff4f7771b293346ce9e0dd66ad666b0c21577f89a309f5c0be8be94290a80",
+  "manual-tangent": "ac03aa1977d9cbd75f31a2905a7a869d88f406a70be68973c958adb64f20303e",
   "targets-false": "4423db41e56aa061a9b85e752f540ea7020a2fd33cab122bb49cb1854868dad4",
   "targets-true": "f70a91a6d062f5fbafa915f0644efde7c8cdc05e55c6fc68882916f63cc99d5a",
   "tangent-turn-targets": "e65f58b6a8ef97b36579976074fd7e8d59e927137566620e9abccecd3311fac8",
-  "targets-tangent": "4146a801ef5b524547ac953236ca867a84accf9836cae33d3495d16dd7fd7bd6"
+  "targets-tangent": "b3774101b30279bd5b54e04a5c3f1ee1d92044afd8b816ffa56b7bc8ee26b0ae"
 };
 const tangentPaths = corpus.paths.filter((p) => p.headingMode === "tangent");
 const robot = createDemoProject().robot;

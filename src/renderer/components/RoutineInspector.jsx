@@ -54,7 +54,10 @@ function StartPoseFields({ check, onChange }) {
 function usableArguments(saved, command) {
   const defaults = commandArguments(command);
   return Object.fromEntries((command.parameters || []).filter((parameter) => parameter.role === 'argument')
-    .map((parameter) => [parameter.name, parameterValueError(saved?.[parameter.name], parameter) ? defaults[parameter.name] : saved[parameter.name]]));
+    .map((parameter) => {
+      const value = Object.hasOwn(saved ?? {}, parameter.name) ? saved[parameter.name] : undefined;
+      return [parameter.name, parameterValueError(value, parameter) ? defaults[parameter.name] : value];
+    }));
 }
 
 function ArgumentsMismatch({ onRepair }) {
@@ -92,7 +95,7 @@ function MotionInspector({ node, paths, robotProject, catalog, usage, set }) {
       parameters.map(parameter => h(CommandParameterEditor, { key: commandId + ':' + parameter.name,
         id: 'motion-param-' + id + '-' + safeControlId(parameter.name), label: parameter.label || parameter.name,
         schema: parameter.schema, parameter, value: values[parameter.name],
-        onChange: (value) => set({ invocation: { ...node.invocation, arguments: { ...values, [parameter.name]: value } } }) }))),
+        onChange: (value) => set({ invocation: { ...node.invocation, arguments: { ...node.invocation.arguments, [parameter.name]: value } } }) }))),
     driving
       ? Section('Drive control',
           Hint('This command controls translation and rotation. On completion, the routine waits for drive control to be released.'),
@@ -557,7 +560,7 @@ export function StepInspector(props) {
               schema: parameter.schema,
               parameter,
               value: argumentsValue[parameter.name],
-              onChange: (value) => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: { ...argumentsValue, [parameter.name]: value } } }),
+              onChange: (value) => set({ invocation: { ...node.invocation, commandId: selected.id, arguments: { ...saved, [parameter.name]: value } } }),
             }))),
       node.invocation?.commandId && h(CommandPowerEditor, { key: node.id, place: 'step', power: props.power,
         invocation: node.invocation, onInvocation: (invocation) => set({ invocation }) }),

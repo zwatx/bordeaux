@@ -63,11 +63,21 @@ function blendOntoAnchor(headings: number[], points: readonly { s: number }[], f
   blendHeadings(headings, points, start, anchor);
 }
 
+/** The heading at a sample, continued backward from the two samples after it. */
+function extrapolate(headings: readonly number[], points: readonly { s: number }[], index: number): number {
+  const spacing = points[index + 2].s - points[index + 1].s;
+  const slope = spacing > EPSILON ? (headings[index + 2] - headings[index + 1]) / spacing : 0;
+  return headings[index + 1] - slope * (points[index + 1].s - points[index].s);
+}
+
 function jumpBlendDistance(jump: number, segmentLength: number): number {
   return Math.min(TANGENT_JOINT_BLEND_DISTANCE_M * Math.max(1, jump / HEADING_JUMP_PER_BLEND_RAD), segmentLength / 2);
 }
 
-/** Replaces the headings between two samples with a smooth turn that keeps the turn rate on either side. */
+/**
+ * Replaces the headings between two samples with a smooth turn that keeps the turn rate on either side, as far as that
+ * does not carry the robot well past either heading.
+ */
 function blendHeadings(headings: number[], points: readonly { s: number }[], start: number, end: number): void {
   if (end <= start + 1) return;
   const slope = (first: number, second: number) => {
@@ -75,9 +85,11 @@ function blendHeadings(headings: number[], points: readonly { s: number }[], sta
     return travelled > EPSILON ? (headings[second] - headings[first]) / travelled : 0;
   };
   const span = points[end].s - points[start].s;
-  const startSlope = start > 0 ? slope(start - 1, start) : 0;
-  const endSlope = end < headings.length - 1 ? slope(end, end + 1) : slope(end - 1, end);
   const startHeading = headings[start], endHeading = headings[end];
+  const average = (endHeading - startHeading) / span;
+  const bounded = (value: number) => Math.sign(value) * Math.min(Math.abs(value), Math.abs(average) * (value * average > 0 ? 3 : 1));
+  const startSlope = bounded(start > 0 ? slope(start - 1, start) : 0);
+  const endSlope = bounded(end < headings.length - 1 ? slope(end, end + 1) : slope(end - 1, end));
   for (let index = start + 1; index < end; index += 1) {
     headings[index] = hermite((points[index].s - points[start].s) / span, span, startHeading, startSlope, endHeading, endSlope);
   }
@@ -341,7 +353,8 @@ export function smoothHeadingTransitions(
           headings[index] = unwrappedRaw[index] + branchOffset;
         }
       }
-      if (goalAtWaypoint) {
+      // With the goal on a later sample, the slope past the waypoint would be the jump itself.
+      if (goalAtWaypoint && goalIndex === boundaryIndex) {
         const previousBoundary = clamp(waypointIndices[segment - 1], 0, boundaryIndex);
         const turn = Math.abs(goalHeading - headings[boundaryIndex - 1]);
         if (turn > HEADING_JUMP_RAD) blendOntoAnchor(headings, points, previousBoundary, boundaryIndex, turn);
@@ -362,7 +375,10 @@ export function smoothHeadingTransitions(
         previous = headings[index];
       }
       // A stopped robot turns in place instead.
-      const jump = Math.abs(wrapRadians(rawHeadings[boundaryIndex] - incoming));
+      // The path direction at the waypoint is the arriving segment's, so take the departing one from the samples after it.
+      const outgoing = outgoingLaw === "tangent" && boundaryIndex + 2 <= nextBoundary
+        ? extrapolate(headings, points, boundaryIndex) : rawHeadings[boundaryIndex];
+      const jump = Math.abs(wrapRadians(outgoing - incoming));
       if (!incomingWaypoint?.stop && jump > HEADING_JUMP_RAD) {
         blendIntoOutgoingLaw(headings, points, boundaryIndex, nextBoundary, jump);
       }

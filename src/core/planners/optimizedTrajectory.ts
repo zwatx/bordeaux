@@ -16,6 +16,7 @@ import { orderedWaypointSampleIndices } from "./waypointSamples";
 import { resolveCgHeightM } from "../loadTransfer";
 import { rememberByInput } from "./rememberByInput";
 import { wrapRadians } from "../math/angles";
+import { limitTurnRate } from "../math/turnRate";
 
 const R = (value: number, places = 4) => Number(value.toFixed(places));
 const MAX_REFINEMENT_PASSES = 2;
@@ -58,12 +59,21 @@ export function remapTiming(samples: TrajectorySample[], velocities: number[], f
   const stopped = (index: number) => Math.abs(velocities[index]) <= 1e-6;
   const angularVelocities = samples.map((sample, index) => {
     if (stopped(index)) return 0;
+    let slope: number;
     // An interval that touches a stop can hold a heading jump, so a sample beside one uses only the slope on its other side.
-    if (index === 0 || (index < samples.length - 1 && stopped(index - 1))) return headingSlopes[index] * velocities[index];
-    if (index === samples.length - 1 || stopped(index + 1)) return headingSlopes[index - 1] * velocities[index];
-    const before = Math.max(1e-6, sample.s - samples[index - 1].s);
-    const after = Math.max(1e-6, samples[index + 1].s - sample.s);
-    return (headingSlopes[index - 1] * after + headingSlopes[index] * before) / (before + after) * velocities[index];
+    if (index === 0 || (index < samples.length - 1 && stopped(index - 1))) slope = headingSlopes[index];
+    else if (index === samples.length - 1 || stopped(index + 1)) slope = headingSlopes[index - 1];
+    else {
+      const before = Math.max(1e-6, sample.s - samples[index - 1].s);
+      const after = Math.max(1e-6, samples[index + 1].s - sample.s);
+      slope = (headingSlopes[index - 1] * after + headingSlopes[index] * before) / (before + after);
+    }
+    let rate = slope * velocities[index];
+    for (const end of [index, index + 1]) {
+      if (end === 0 || end === samples.length || times[end] <= times[end - 1]) continue;
+      rate = limitTurnRate(rate, wrapRadians(samples[end].headingRad - samples[end - 1].headingRad), times[end] - times[end - 1]);
+    }
+    return rate;
   });
 
   return samples.map((sample, i) => {
@@ -304,6 +314,15 @@ function nearestFractionIndex(samples: readonly TrajectorySample[], fraction: nu
   return low;
 }
 
+/**
+ * The speed limit that repairs a violation for a sample near it, from `ratio` times the speed at the violation back to
+ * the sample's own speed as `blend` goes from 0 to 1. A faster sample is scaled from its own speed instead, because
+ * beside a stop the speed at the violation is almost zero.
+ */
+export function repairedSpeed(speed: number, centerSpeed: number, ratio: number, blend: number) {
+  return Math.max(speed, centerSpeed) * ratio * (1 - blend) + speed * blend;
+}
+
 function locallyRetimeViolations(
   input: PlannerInput,
   geometrySamples: TrajectorySample[],
@@ -328,7 +347,6 @@ function locallyRetimeViolations(
       if (fraction === undefined) continue;
       const center = nearestFractionIndex(geometrySamples, fraction);
       const ratio = Math.max(0.05, Math.min(0.95, violation.limit / violation.measured));
-      const centerLimit = Math.abs(samples[center].velocityMps) * Math.sqrt(ratio) * 0.97;
       // A heading-law seam is spatial, so its repair window must not shrink
       // when dense validation raises the samples-per-segment count.
       const radius = violation.kind === "angular-acceleration"
@@ -338,7 +356,7 @@ function locallyRetimeViolations(
         const index = center + offset;
         if (index <= 0 || index >= velocityLimits.length - 1) continue;
         const blend = Math.abs(offset) / (radius + 1);
-        const localLimit = centerLimit + (Math.abs(samples[index].velocityMps) - centerLimit) * blend;
+        const localLimit = repairedSpeed(Math.abs(samples[index].velocityMps), Math.abs(samples[center].velocityMps), Math.sqrt(ratio) * 0.97, blend);
         const next = Math.max(0, localLimit);
         if (next < velocityLimits[index] - 1e-6) {
           velocityLimits[index] = next;

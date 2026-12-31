@@ -1,6 +1,6 @@
+import { exportDivisions, turnRateCorrection } from "../math/turnRate";
 import type { TrajectorySample } from "../types";
 
-const MAX_INTERVAL_S = 0.020;
 const MAX_SAMPLES = 100_000;
 const fields = ["t", "s", "f", "x", "y", "headingRad", "velocityMps", "accelerationMps2", "angularVelocityRadps", "curvatureInvM"] as const;
 const angleBetween = (before: number, after: number, ratio: number) => before
@@ -20,19 +20,6 @@ function distanceRatio(before: number, after: number, ratio: number) {
   return ratio * (2 * before + (after - before) * ratio) / sum;
 }
 
-/**
- * How much to bend the angular velocity between two samples so that it turns the robot through the planned heading
- * change. The planner's endpoint rates average the turns on either side, so where the turn rate changes quickly, a
- * straight line between them can miss the planned heading by several degrees. Point `step` of `divisions` gets
- * `step * (divisions - step)` times this value: both endpoint rates stay as planned, and the trapezoid sum of the
- * points equals `turned`. One undivided interval has no interior point to adjust.
- */
-function turnRateCorrection(turned: number, duration: number, before: number, after: number, divisions: number) {
-  if (divisions < 2 || !(duration > 0)) return 0;
-  const missingRate = turned / duration - (before + after) / 2;
-  return missingRate * 6 / (divisions ** 2 - 1);
-}
-
 /** Subdivide timestamp intervals to the 20 ms BDX spacing without removing velocity corners or authored boundaries. */
 export function densifyRobotSamples(samples: readonly TrajectorySample[], headings: readonly number[], curvatures: readonly number[] = samples.map(sample => sample.curvatureInvM)) {
   if (samples.length < 2 || samples.length > MAX_SAMPLES || headings.length !== samples.length || curvatures.length !== samples.length) {
@@ -45,7 +32,7 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
     }
     const duration = index ? sample.t - samples[index - 1].t : 0;
     if (duration < 0) throw new Error("BDX sample time must be nondecreasing");
-    return index ? Math.max(1, Math.ceil(duration / MAX_INTERVAL_S - 1e-9)) : 0;
+    return index ? exportDivisions(duration) : 0;
   });
   const count = 1 + divisions.reduce((sum, value) => sum + value, 0);
   if (!Number.isFinite(count) || count > MAX_SAMPLES) throw new Error(`BDX 20 ms sampling exceeds ${MAX_SAMPLES} samples`);
@@ -63,9 +50,9 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
       const ratio = step / divisions[index];
       const travelled = distanceRatio(before.velocityMps, after.velocityMps, ratio);
       const sample = { ...before, i: output.length };
-      // Time, speed, acceleration and angular velocity stay linear in time, as the timestamped
-      // reader interpolates them. Position, distance, fraction and curvature follow the distance
-      // those speeds cover; f still moves independently of s (stationary actions can advance s alone).
+      // Time, speed and acceleration stay linear in time, as the timestamped reader interpolates
+      // them. Position, distance, fraction and curvature follow the distance those speeds cover;
+      // f still moves independently of s (stationary actions can advance s alone).
       for (const field of fields) {
         const share = travelFields.has(field) ? travelled : ratio;
         sample[field] = before[field] + (after[field] - before[field]) * share;

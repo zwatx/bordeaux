@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { createHash, randomUUID } from "node:crypto";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
+import * as deploy from "../src/electron/systemcoreDeployTarget";
 import * as links from "../src/electron/projectLabviewLink";
 import * as bookmarks from "../src/electron/robotProjectBookmarks";
 import { resolveLabviewProject, statLabviewLocalPath } from "../src/electron/labviewProjectDiscovery";
@@ -23,6 +24,8 @@ import { loadProjectSelection } from "../src/electron/projectOpening";
 import { projectWriteFactFromMessage } from "../src/core/project/writeErrors";
 import { projectCommandIds } from "../src/electron/usedCommands";
 
+const practiceEndpoint = { target: "systemcore", host: "practice.local", port: 22, directory: "/home/systemcore/paths" } as const;
+const matchEndpoint = { ...practiceEndpoint, host: "match.local" };
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => fs.promises.rm(root, { recursive: true, force: true }))); });
 async function fixture() {
@@ -32,7 +35,7 @@ async function fixture() {
   let context = { windowEpoch: randomUUID(), documentSessionId: randomUUID(), targetGeneration: 1 };
   const handlers = new Map<string, (...args: any[]) => any>();
   const sandbox: Record<string, any> = {
-    ...links, ...bookmarks, fs, path, createHash, randomUUID, console, Error, Object,
+    ...links, ...bookmarks, ...deploy, fs, path, createHash, randomUUID, console, Error, Object,
     process: { platform: "win32" },
     resolveLabviewProject, statLabviewLocalPath, robotCatalogSemanticSignature, LABVIEW_CATALOG_SOURCE, sameProjectContext,
     projectContext: () => ({ ...context, targetGeneration: sandbox.projectTargetGeneration }), currentProjectFolder: folder, projectTargetGeneration: 1,
@@ -48,15 +51,14 @@ async function fixture() {
     syncLabviewCommands: vi.fn(() => { throw new Error("Automatic restoration must not inspect NI"); }),
     // Restore schedules a quiet background read of changed commands; it never inspects inline.
     scheduleCommandSync: vi.fn(), refreshLinkedCommands: vi.fn(async () => null), projectCommandIds,
-    // A new link points LabVIEW's Systemcore deploy at the active robot; the Electron smoke covers that write.
-    syncSystemcoreDeployTarget: vi.fn(async () => {}),
+    robotFileDelivery: { settings: vi.fn(() => ({ endpoint: practiceEndpoint })), saveSettings: vi.fn(async () => {}), use: vi.fn(async () => {}), trust: vi.fn(async () => {}) },
     handle: (channel: string, listener: (...args: any[]) => any) => handlers.set(channel, listener),
     autosaveProjectFolder,
   };
   // Execute the real main functions/IPC listeners and write hook, not a copied implementation.
   const text = await fs.promises.readFile("src/electron/main.ts", "utf8"), ast = ts.createSourceFile("main.ts", text, ts.ScriptTarget.Latest, true);
   const evaluate = (text: string) => vm.runInNewContext(ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, sandbox);
-  for (const name of ["readableRobotProjectError", "activateProjectTarget", "clearLinkedRobotProject", "rememberLinkedRobotProject", "assertRobotProjectContext", "linkedProjectMatches", "connectRobotProject", "replaceRobotProject", "rememberExplicitRobotLink", "restoreProjectRobotCode", "captureLinkedProject", "exportSaved"]) {
+  for (const name of ["readableRobotProjectError", "activateProjectTarget", "clearLinkedRobotProject", "syncSystemcoreDeployTarget", "rememberLinkedRobotProject", "assertRobotProjectContext", "linkedProjectMatches", "connectRobotProject", "replaceRobotProject", "rememberExplicitRobotLink", "restoreProjectRobotCode", "captureLinkedProject", "exportSaved"]) {
     const node = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     if (!node) throw new Error(`Missing actual main function ${name}`);
     evaluate(node.getText(ast));
@@ -64,7 +66,7 @@ async function fixture() {
   for (const statement of ast.statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
     const call = statement.expression;
-    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:refresh", "robotProject:buildCatalog"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
+    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:refresh", "robotProject:buildCatalog", "robotFiles:systemcoreDeployTarget", "robotFiles:save", "robotFiles:use", "robotFiles:trust"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
   }
   const declaration = ast.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).find(node => node.name.getText(ast) === "projectSources");
   const initializer = declaration?.initializer;
@@ -377,4 +379,138 @@ it("proposes for an unresolved legacy bookmark and suppresses proposal lookup fa
   f.sandbox.suggestProjectLabviewLink = vi.fn(async () => { throw Object.assign(new Error("EACCES: permission denied, opendir"), { code: "EACCES" }); });
   const result = await f.sandbox.restoreProjectRobotCode(f.context);
   expect(result).toEqual({ status: "missing", error: "" }); expect(f.sandbox.suggestedRobotProject).toBeNull();
+});
+
+async function deployFixture() {
+  const f = await fixture();
+  const shared = path.join(f.folder, deploy.SHARED_INI), local = path.join(f.folder, deploy.LOCAL_INI);
+  await fs.promises.writeFile(shared, "[robot]\ntarget = team.local\n");
+  await f.sandbox.restoreProjectRobotCode(f.context);
+  const sync = (endpoint: unknown = practiceEndpoint, context = f.context) => f.handlers.get("robotFiles:systemcoreDeployTarget")!(null, context, endpoint);
+  return { ...f, shared, local, sync };
+}
+
+it("restores robot code and changes the global connection without writing a deploy target", async () => {
+  const f = await deployFixture();
+  await f.handlers.get("robotFiles:save")!(null, matchEndpoint);
+  await f.handlers.get("robotFiles:use")!(null, matchEndpoint);
+  await f.handlers.get("robotFiles:trust")!(null, "fingerprint");
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(f.sandbox.robotFileDelivery.settings).not.toHaveBeenCalled();
+  expect(await f.sync()).toEqual({ target: "practice.local", file: f.local });
+});
+
+it("ignores a stale request and a link owned by a different project context", async () => {
+  const f = await deployFixture();
+  const stale = { ...f.context, documentSessionId: randomUUID() };
+  expect(await f.sync(practiceEndpoint, stale)).toBeNull();
+  f.sandbox.linkedRobotContext = stale;
+  expect(await f.sync(practiceEndpoint, stale)).toBeNull();
+  expect(await f.sync()).toBeNull();
+  f.sandbox.linkedRobotContext = null;
+  expect(await f.sync()).toBeNull();
+  expect(f.sandbox.robotFileDelivery.settings).not.toHaveBeenCalled();
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("leaves projects without robot code or systemcore.ini alone", async () => {
+  const f = await deployFixture();
+  await fs.promises.unlink(f.shared);
+  expect(await f.sync()).toBeNull();
+  f.sandbox.linkedLabviewProjectFile = null;
+  expect(await f.sync()).toBeNull();
+  expect(f.sandbox.robotFileDelivery.settings).toHaveBeenCalledOnce();
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("reads without writing for read-only requests, no address, or a different active host or robot type", async () => {
+  const f = await deployFixture();
+  const status = { target: "team.local", file: f.shared };
+  const roboRio = { ...practiceEndpoint, target: "roborio" };
+  const blank = { ...practiceEndpoint, host: "" };
+  expect(await f.sync(null)).toEqual(status);
+  expect(await f.sync(matchEndpoint)).toEqual(status);
+  expect(await f.sync(roboRio)).toEqual(status);
+  f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint: roboRio });
+  expect(await f.sync(practiceEndpoint)).toEqual(status);
+  f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint: blank });
+  expect(await f.sync(blank)).toEqual(status);
+  f.sandbox.robotFileDelivery.settings.mockReturnValue(null);
+  expect(await f.sync()).toEqual(status);
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("returns the current target and a plain problem after a failed write, then retries", async () => {
+  const f = await deployFixture();
+  await fs.promises.writeFile(f.local, "[robot]\ntarget = old.local\n");
+  const access = vi.spyOn(fs.promises, "access").mockRejectedValue(Object.assign(new Error("denied"), { code: "EACCES" }));
+  expect(await f.sync()).toEqual({ target: "old.local", file: f.local, problem: "Couldn’t update systemcore.local.ini. Check its permissions." });
+  access.mockRestore();
+  expect(await f.sync()).toEqual({ target: "practice.local", file: f.local });
+});
+
+it.each(["context", "link", "file", "generation", "endpoint"] as const)("refuses replacement when the captured %s changes during a write", async (changed) => {
+  const f = await deployFixture();
+  const writeFile = fs.promises.writeFile;
+  vi.spyOn(fs.promises, "writeFile").mockImplementation(async (...args) => {
+    await writeFile(...args);
+    if (changed === "context") f.sandbox.projectTargetGeneration++;
+    if (changed === "link") f.sandbox.linkedRobotContext = { ...f.context, documentSessionId: "new" };
+    if (changed === "file") f.sandbox.linkedLabviewProjectFile = path.join(f.folder, "Other.lvproj");
+    if (changed === "generation") f.sandbox.robotConnectionGeneration++;
+    if (changed === "endpoint") f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint: matchEndpoint });
+  });
+  await f.sync();
+  expect(await fs.promises.readdir(f.folder)).not.toContain(deploy.LOCAL_INI);
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("writes the latest endpoint while an earlier request is stalled", async () => {
+  const f = await deployFixture();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.sandbox.findSystemcoreRoot = vi.fn(deploy.findSystemcoreRoot).mockImplementationOnce(async (file) => { await gate; return deploy.findSystemcoreRoot(file); });
+  const stalled = f.sync();
+  f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint: matchEndpoint });
+  expect(await f.sync(matchEndpoint)).toEqual({ target: "match.local", file: f.local });
+  release();
+  expect(await stalled).toEqual({ target: "match.local", file: f.local });
+});
+
+it("does not read an INI when the link is replaced during root search", async () => {
+  const f = await deployFixture();
+  f.sandbox.findSystemcoreRoot = vi.fn(async () => {
+    f.sandbox.robotConnectionGeneration++;
+    return f.folder;
+  });
+  f.sandbox.readDeployTarget = vi.fn(deploy.readDeployTarget);
+  expect(await f.sync()).toBeNull();
+  expect(f.sandbox.readDeployTarget).not.toHaveBeenCalled();
+});
+
+it("shows a shared-file lookup failure without trying to write", async () => {
+  const f = await deployFixture();
+  f.sandbox.findSystemcoreRoot = vi.fn(async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
+  expect(await f.sync()).toEqual({ problem: "Couldn’t read systemcore.ini. Check its permissions." });
+  await expect(fs.promises.stat(f.local)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("drops an old read reply after the linked project changes", async () => {
+  const f = await deployFixture();
+  f.sandbox.readDeployTarget = vi.fn(async (root: string) => {
+    const result = await deploy.readDeployTarget(root);
+    f.sandbox.linkedRobotContext = null;
+    return result;
+  });
+  expect(await f.sync(null)).toBeNull();
+});
+
+it("does not clear a saved target when the active Systemcore has an empty address", async () => {
+  const f = await deployFixture();
+  const ini = "[robot]\ntarget = old.local\n";
+  await fs.promises.writeFile(f.local, ini);
+  const endpoint = { ...practiceEndpoint, host: "" };
+  f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint });
+  expect(await f.sync(endpoint)).toEqual({ target: "old.local", file: f.local });
+  expect(await fs.promises.readFile(f.local, "utf8")).toBe(ini);
 });

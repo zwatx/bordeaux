@@ -2,6 +2,7 @@ import * as React from "react";
 import { PointerDrag } from "../hooks/usePointerDrag";
 import { committedDraftValue } from "../lib/numericDraft";
 import { PM } from "../lib/pathMath";
+import { sameDeployHost } from "../lib/systemcoreDeployTarget";
 import { UnitPrefs } from "../lib/unitPreferences";
 import { UI } from "./ui";
 import { DRIVE_MOTOR_PRESETS } from "../../core/motorPresets";
@@ -110,9 +111,11 @@ import "../styles/settings.css";
 
   // Where LabVIEW's Tools > Systemcore deploy sends the linked robot code, from systemcore.local.ini or systemcore.ini.
   function DeployTarget({ deployTarget, endpoint }) {
-    const elsewhere = endpoint?.target === 'systemcore' && endpoint.host !== deployTarget.target;
-    return h('span', { className: 'robot-deploy-target', 'data-elsewhere': elsewhere || undefined, title: deployTarget.file },
-      'LabVIEW deploys to ' + deployTarget.target + (elsewhere ? ', not this robot' : ''));
+    const elsewhere = endpoint?.target === 'systemcore' && deployTarget.target && !sameDeployHost(endpoint.host, deployTarget.target);
+    return h(React.Fragment, null,
+      deployTarget.target && h('span', { className: 'robot-deploy-target', 'data-elsewhere': elsewhere || undefined, title: deployTarget.file },
+        'LabVIEW deploys to ' + deployTarget.target + (elsewhere ? ', not this robot' : '')),
+      deployTarget.problem && h('span', { className: 'robot-deploy-target', 'data-elsewhere': true, 'data-problem': true, title: deployTarget.problem }, deployTarget.problem));
   }
 
   // `robots` and its handlers come from App; without them the page edits the one robot it is given. An editor served by
@@ -128,7 +131,11 @@ import "../styles/settings.css";
     const previewRef = useRef(null);
     const vertexDrag = PointerDrag.useController();
     // Another robot's outline replaces this one, so an unfinished drag must not land on it.
-    useEffect(() => () => vertexDrag.cancel({ flush: false }), [selectedRobot?.id, vertexDrag]);
+    const robotId = selectedRobot?.id ?? robot.id;
+    useEffect(() => {
+      setSelectedVertex(0);
+      return () => vertexDrag.cancel({ flush: false });
+    }, [robotId, vertexDrag]);
     const shape = footprintShape(robot);
     const roundPreset = robot.footprintPreset && robot.footprintPreset.kind === 'round'
       ? robot.footprintPreset : { kind: 'round', vertices: 12 };
@@ -362,7 +369,6 @@ import "../styles/settings.css";
                     connection.pairing || connection.busy ? connection.connectionLabel : 'Not set up'),
                   h('button', { className: 'qbtn quiet library-connection', type: 'button', onClick: connection.openConnection },
                     connection.busy ? 'Show progress' : connection.pairing ? 'Edit' : 'Set up')),
-                // LabVIEW's Systemcore deploy follows the selected robot; a different target means Bordeaux could not set it.
                 deployTarget && h(DeployTarget, { deployTarget, endpoint: connection?.pairing?.endpoint }),
                 // Reading this robot's details back is explicit and read-only, like comparing pushed paths.
                 connection?.pairing && onPull && h('button', { className: 'qbtn quiet rp-pull', type: 'button', disabled: connection.busy, onClick: onPull }, 'Pull from robot…'))
@@ -430,7 +436,7 @@ import "../styles/settings.css";
               customVerticesEditor)),
 
           h(Section, { id: 'cameras', title: 'Cameras', hint: 'What each camera sees from where it is mounted. Cameras never change a plan.' },
-            h(RobotCameras, { robot, setRobot, footprint, BigNum })),
+            h(RobotCameras, { key: robotId, robot, setRobot, footprint, BigNum })),
 
           h(Section, { id: 'drive', title: 'Drivetrain' },
             h('div', { className: 'settings-card' },

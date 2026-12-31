@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { ProjectDepartureCoordinator, type ProjectDepartureDependencies } from "./projectDeparture";
 import type { ProjectDeparturePermit, ProjectDepartureReason, ProjectDurabilityContext } from "../core/project/projectDurability";
+import type { ProjectSession } from "../core/project/projectPersistence";
+
+export function hasNothingToSave(dirty: boolean, session: ProjectSession): boolean {
+  return !dirty && !session.location.folderPath && !session.recoveredFrom && !session.latestSource && !session.latestRecovery;
+}
 
 interface Dependencies extends Omit<ProjectDepartureDependencies, "onContinue" | "onCancelled"> {
   onCancelled(requestId: string): void;

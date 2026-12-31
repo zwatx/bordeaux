@@ -151,15 +151,15 @@ try {
   assert.deepEqual(result.keyRulesSaved, savedRules, "Saving drops a second File menu command on one key");
   assert.deepEqual(result.keyRulesFile, savedRules, "keybindings.json holds the saved rules");
   assert.deepEqual(result.keyRulesSavedMenu, { save: "CmdOrCtrl+S", export: "CmdOrCtrl+Shift+E" }, "The File menu follows saved rules");
-  // Each robot tab moved LabVIEW's deploy target; the roboRIO left it. Kept as evidence in .ui-artifacts/.
+  // Keep the deploy target reported for each robot tab and the final file as evidence.
   const localIni = await fs.readFile(path.join(smokeDirectory, "systemcore.local.ini"), "utf8");
   await fs.mkdir(".ui-artifacts", { recursive: true });
   await fs.writeFile(path.join(".ui-artifacts", "systemcore-deploy-target.json"), JSON.stringify({ steps: result.deployTargetSteps, localIni }, null, 2) + "\n");
   assert.deepEqual(result.deployTargetSteps.map(({ step, target }) => [step, target]), [
-    ["Practice bot address saved", "10.24.68.2"], ["Comp bot address saved", "robot-b.local"], ["switched to Practice bot", "10.24.68.2"],
-    ["Old roboRIO address saved", "10.24.68.2"], ["switched to Comp bot", "robot-b.local"],
+    ["Practice bot address saved", "10.24.68.2"], ["Comp bot address saved", "[fe80::2]"], ["switched to Practice bot", "10.24.68.2"],
+    ["robot without an address selected", "10.24.68.2"], ["Old roboRIO address saved", "10.24.68.2"], ["switched to Comp bot", "[fe80::2]"],
   ], "Robot tabs move LabVIEW's Systemcore deploy target");
-  assert.equal(localIni, "[auth]\r\nkey = C:\\Users\\me\\.ssh\\robot_key\r\n\r\n[robot]\r\ntarget = robot-b.local\r\n",
+  assert.equal(localIni, "[auth]\r\nkey = C:\\Users\\me\\.ssh\\robot_key\r\n\r\n[robot]\r\ntarget = [fe80::2]\r\n",
     "systemcore.local.ini keeps its SSH key and line endings");
   assert.match(await fs.readFile(path.join(smokeDirectory, "systemcore.ini"), "utf8"), /^target = robot\.local$/m, "The team's systemcore.ini stays as committed");
   const generatedPaths = await fs.readdir(path.join(smokeDirectory, "Paths"));

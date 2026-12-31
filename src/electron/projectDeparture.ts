@@ -174,7 +174,7 @@ export class ProjectDepartureCoordinator {
     if (operation && !operation.terminal) return false;
     if (response.outcome === "choosing") {
       // Without an operation the drain's checkpoint was refused before it began (a project that can't be encoded), so nothing was saved.
-      if (operation ? active.phase === "waiting-transition" || operation.update.source === "saved" : active.phase !== "draining") return false;
+      if (operation ? active.phase === "waiting-transition" || operation.update.source === "saved" : !["draining", "native-fallback"].includes(active.phase)) return false;
       this.dismissFallback(active);
       active.phase = "choosing";
       this.clearDeadline();

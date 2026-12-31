@@ -115,6 +115,17 @@ describe("runtime motion authoring", () => {
     expect(AUTO.fieldOverlay(run, { time: run.total, running: true, playing: false, selectedId: "after" })).toMatchObject([{ nodeId: "after", step: 3, state: "focus" }]);
   });
 
+  it("shows the path's initial pose during an opening wait, and hides it during opening runtime motion", () => {
+    const { project } = routineRuntimeFixture(), path = project.paths[0];
+    const follow = { id: "follow", type: "path", ref: path.id } as const;
+    const wait = { id: "wait", type: "builtin", builtinId: "bordeaux.wait", arguments: { durationS: 1 } } as const;
+    const run = (nodes: RoutineNode[]) => AUTO.buildRun(routine(nodes), project.paths, project.robot, {}, project.plannerId, null);
+    const atStart = AUTO.poseAt(run([follow]), 0);
+    expect(atStart).toMatchObject({ x: path.waypoints[0].x, y: path.waypoints[0].y });
+    expect(AUTO.poseAt(run([wait, follow]), 0)).toEqual({ x: atStart.x, y: atStart.y, heading: atStart.heading, speed: 0 });
+    expect(AUTO.poseAt(run([drive, follow]), 0)).toBeNull();
+  });
+
   it("closes the preview span when runtime motion starts inside a sequential group", () => {
     const { project } = routineRuntimeFixture();
     const source = routine([{ id: "group", type: "group", mode: "sequential", nodes: [

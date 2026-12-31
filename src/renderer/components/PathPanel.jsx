@@ -209,6 +209,7 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
             icon: 'bolt', placeholder: 'No command', searchThreshold: 0, activateFirstMatch: true, defaultOpen: commandPickFor != null && commandPickFor === marker.id,
             disabled: robotProject.status === 'loading',
             onChange: (commandId) => {
+              if (commandId === marker.invocation?.commandId) return;
               const command = commands.find((candidate) => candidate.id === commandId);
               const tag = marker.actionIntent?.semanticTag;
               actions.setMarker(i, {

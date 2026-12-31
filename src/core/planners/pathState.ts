@@ -1,4 +1,5 @@
 import { wrapRadians } from "../math/angles";
+import { cornerAngle } from "../math/geometry";
 import type { PathDoc, TrajectorySample } from "../types";
 
 const EPSILON = 1e-9;
@@ -53,17 +54,20 @@ export function isStationaryHeadingTransition(
   const waypointIndex = point.waypointIndex;
   if (path.waypoints[waypointIndex]?.turnInPlace) return true;
   if (waypointIndex <= 0 || waypointIndex >= path.waypoints.length - 1) return false;
+  const incomingLaw = segmentHeadingLaw(path, waypointIndex - 1), outgoingLaw = segmentHeadingLaw(path, waypointIndex);
+  if (incomingLaw !== outgoingLaw) return true;
+  // Facing along the path, the robot turns exactly as far as the path does. A smaller corner than this is rounding.
+  const corner = outgoingLaw === "tangent" ? cornerAngle(path.waypoints, waypointIndex) : undefined;
+  if (corner !== undefined) return Math.abs(corner) > 1e-3;
   const outgoing = points[outgoingIndex], following = points[outgoingIndex + 1];
-  if (outgoing) {
-    const change = wrapRadians(outgoing.headingRad - point.headingRad);
-    const followingDistance = following ? following.s - outgoing.s : 0;
-    const expected = followingDistance > EPSILON
-      ? wrapRadians(following.headingRad - outgoing.headingRad) * (outgoing.s - point.s) / followingDistance
-      : 0;
-    const drivenTurn = change * expected > 0 ? 2 * Math.abs(expected) : 0;
-    if (Math.abs(change) > drivenTurn + 1e-4) return true;
-  }
-  return segmentHeadingLaw(path, waypointIndex - 1) !== segmentHeadingLaw(path, waypointIndex);
+  if (!outgoing) return false;
+  const change = wrapRadians(outgoing.headingRad - point.headingRad);
+  const followingDistance = following ? following.s - outgoing.s : 0;
+  const expected = followingDistance > EPSILON
+    ? wrapRadians(following.headingRad - outgoing.headingRad) * (outgoing.s - point.s) / followingDistance
+    : 0;
+  const drivenTurn = change * expected > 0 ? 2 * Math.abs(expected) : 0;
+  return Math.abs(change) > drivenTurn + 1e-4;
 }
 
 function unwrap(values: readonly number[]): number[] {

@@ -1,5 +1,4 @@
 import { wrapRadians } from "../math/angles";
-import { featureFraction } from "../math/pathRanges";
 import { orderedWaypointSampleIndices } from "./waypointSamples";
 import type { ConstraintRange, PathDoc, PlannerResult, RobotConfig, TrajectorySample } from "../types";
 import { headingTransitionWindows, segmentHeadingLaws, type HeadingTransitionWindow } from "./headingTransitions";
@@ -481,10 +480,12 @@ export function applyRotationPriority(path: PathDoc, result: PlannerResult, robo
     if (startIndex == null || endIndex == null) return;
     const outgoingStart = waypointF[transition.waypointIndex] ?? transition.start;
     const outgoingLaw = laws[transition.waypointIndex];
-    const targetKnots = (outgoingLaw === "targets" ? path.targets ?? [] : []).map((target) => ({
-      fraction: featureFraction(target, { length: result.totalDistanceM }, waypointF),
-      heading: target.deg * DEG + (path.driveBackward ? Math.PI : 0),
-    })).filter((target) => (
+    const targetKnots = (outgoingLaw === "targets" ? path.targets ?? [] : []).map((target) => {
+      const fraction = target.anchor === "dist"
+        ? (target.d ?? target.f * result.totalDistanceM) / Math.max(result.totalDistanceM, EPSILON)
+        : target.f;
+      return { fraction: clamp(fraction, 0, 1), heading: target.deg * DEG };
+    }).filter((target) => (
       target.fraction > outgoingStart + EPSILON
       && target.fraction < transition.end - EPSILON
     )).sort((first, second) => first.fraction - second.fraction);

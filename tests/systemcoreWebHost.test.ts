@@ -58,6 +58,38 @@ describe("SystemCore web host", () => {
     await expect(host.saveProject(createStarterProject(), false)).resolves.not.toHaveProperty("exportError", expect.any(String));
   });
 
+  it("uses one bounded request even when the page has no cached robot info", async () => {
+    const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
+      if (!init?.signal) throw new Error("Connection check made an unbounded request");
+      return reply(info);
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(host.checkRobotFileConnection()).resolves.toMatchObject({ endpoint: { directory: info.pushDirectory } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the page's confirmed directory when a connection check sees a different shared setting", async () => {
+    await host.getRobotFileConnection();
+    const fetch = vi.fn(async () => reply({ ...info, pushDirectory: "/robot/other" }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(host.checkRobotFileConnection()).resolves.toMatchObject({ endpoint: { directory: info.pushDirectory } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports an HTTP command-list failure even when the robot sends an HTML error page", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => path === "/api/info" ? reply(info)
+      : new Response("<html>Service unavailable</html>", { status: 503 })));
+    await expect(host.restoreProjectRobotCode()).resolves.toEqual({ status: "error", error: "The robot answered 503" });
+  });
+
+  it("leaves the server's last project alone if the opening project has no resolved location", async () => {
+    await host.createNamedProject({ name: "There", parentDirectory: info.projectsRoot });
+    const opening = createSystemcoreHost();
+    server.fail.add("/api/info"); server.fetch.mockClear();
+    await expect(opening.openRecentProjectById("There")).rejects.toThrow("Failed to fetch");
+    expect(server.fetch.mock.calls.map(([route]) => route)).not.toContain("/api/settings");
+  });
+
   it("checks the connection with the robot, not its own memory", async () => {
     await expect(host.checkRobotFileConnection()).resolves.toMatchObject({ endpoint: { directory: info.pushDirectory } });
     server.cut.add("/api/info");

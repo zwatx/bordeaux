@@ -38,7 +38,7 @@ process.on('unhandledRejection', error => void fail(error));
 const handle = ipcMain.handle.bind(ipcMain);
 // Reads of saved robot settings, password status and the ini that names LabVIEW's deploy target stay local; anything
 // else would contact a robot.
-const localRobotReads = new Set(['robot:getPairing', 'robotFiles:connection', 'robotFiles:password', 'robotFiles:deployTarget']);
+const localRobotReads = new Set(['robot:getPairing', 'robotFiles:connection', 'robotFiles:password', 'robotFiles:systemcoreDeployTarget']);
 ipcMain.handle = (channel, listener) => handle(channel, async (event, ...args) => {
   if (/^(robot|robotFiles):/.test(channel) && !localRobotReads.has(channel)) {
     result.robotCalls.push(channel); void fail(new Error('Local lifecycle attempted forbidden robot action: ' + channel));

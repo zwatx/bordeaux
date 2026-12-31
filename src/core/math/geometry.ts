@@ -143,6 +143,23 @@ function clothoidTable(p0: ControlPoint, p1: ControlPoint, th0: number, th1: num
   return { xs, ys, hs, ks };
 }
 
+/**
+ * How far the path itself turns at a middle waypoint, from the shape of the segments on either side. Undefined where a
+ * clothoid or a handle on top of its waypoint leaves a direction open.
+ */
+export function cornerAngle(waypoints: readonly Waypoint[], index: number): number | undefined {
+  const headingAt = (segment: number, end: 0 | 1) => {
+    const from = waypoints[segment], to = waypoints[segment + 1], type = from.segType ?? 'bezier';
+    if (type === 'clothoid') return undefined;
+    const arc = type === 'arc' ? arcSetup(from, to, from.nextC) : null;
+    if (arc) return arc.a0 + arc.sweep * end + (arc.sweep >= 0 ? Math.PI / 2 : -Math.PI / 2);
+    const direction = type === 'bezier' ? bezD(from, from.nextC, to.prevC, to, end) : { x: to.x - from.x, y: to.y - from.y };
+    return Math.hypot(direction.x, direction.y) > 1e-6 ? Math.atan2(direction.y, direction.x) : undefined;
+  };
+  const arrival = headingAt(index - 1, 1), departure = headingAt(index, 0);
+  return arrival === undefined || departure === undefined ? undefined : angWrap(departure - arrival);
+}
+
 // ---- sample the whole path into dense points with arclength + curvature ----
 // waypoints: [{x,y, prevC, nextC, segType?}]  segType: bezier | line | arc | clothoid
 export function sample(waypoints: readonly Waypoint[], perSeg = 60, trackWaypointIndices = false): SampledPath {

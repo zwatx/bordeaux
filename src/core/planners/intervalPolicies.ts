@@ -102,6 +102,7 @@ export function indexIntervalPolicies(
   const toIndexed = (policy: IntervalPolicy): IndexedPolicy | null => {
     const start = Math.min(policy.start, policy.end);
     const end = Math.max(policy.start, policy.end);
+    if (overlapOnly && end - start <= EPSILON) return null;
     const first = Math.max(0, (overlapOnly ? upperBound(fractions, start + EPSILON) : lowerBound(fractions, start - EPSILON)) - 1);
     const last = Math.min(count - 1, (overlapOnly ? lowerBound(fractions, end - EPSILON) : upperBound(fractions, end + EPSILON)) - 1);
     return first <= last ? { ...policy, first, last } : null;
