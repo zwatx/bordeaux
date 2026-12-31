@@ -108,9 +108,16 @@ import "../styles/settings.css";
       error && h('span', { id: errorId, className: 'cmd-param-error', role: 'alert' }, error));
   }
 
+  // Where LabVIEW's Tools > Systemcore deploy sends the linked robot code, from systemcore.local.ini or systemcore.ini.
+  function DeployTarget({ deployTarget, endpoint }) {
+    const elsewhere = endpoint?.target === 'systemcore' && endpoint.host !== deployTarget.target;
+    return h('span', { className: 'robot-deploy-target', 'data-elsewhere': elsewhere || undefined, title: deployTarget.file },
+      'LabVIEW deploys to ' + deployTarget.target + (elsewhere ? ', not this robot' : ''));
+  }
+
   // `robots` and its handlers come from App; without them the page edits the one robot it is given. An editor served by
   // the robot (`connection.servedByRobot`) pushes only to that robot, so it shows its push folder instead of robot tabs.
-  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, fallbackHost, onPull }) {
+  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, deployTarget, fallbackHost, onPull }) {
     const isSwerve = robot.drive === 'swerve';
     const [customEditing, setCustomEditing] = useState(false);
     const servedByRobot = connection?.servedByRobot === true, listed = Boolean(robots) && !servedByRobot;
@@ -355,6 +362,8 @@ import "../styles/settings.css";
                     connection.pairing || connection.busy ? connection.connectionLabel : 'Not set up'),
                   h('button', { className: 'qbtn quiet library-connection', type: 'button', onClick: connection.openConnection },
                     connection.busy ? 'Show progress' : connection.pairing ? 'Edit' : 'Set up')),
+                // LabVIEW's Systemcore deploy follows the selected robot; a different target means Bordeaux could not set it.
+                deployTarget && h(DeployTarget, { deployTarget, endpoint: connection?.pairing?.endpoint }),
                 // Reading this robot's details back is explicit and read-only, like comparing pushed paths.
                 connection?.pairing && onPull && h('button', { className: 'qbtn quiet rp-pull', type: 'button', disabled: connection.busy, onClick: onPull }, 'Pull from robot…'))
             : h('h1', { className: 'rp-title' }, 'Robot'),

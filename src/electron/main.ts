@@ -75,6 +75,7 @@ import { ProjectRecoveryCatalog } from "./projectRecoveryCatalog";
 import { ProjectStartup } from "./projectStartup";
 import type { ProjectDepartureCoordinator } from "./projectDeparture";
 import { ProjectNativeDeparture } from "./projectNativeDeparture";
+import { findSystemcoreRoot, readDeployTarget, writeDeployTarget } from "./systemcoreDeployTarget";
 import type { ProjectDepartureFallback, ProjectDurabilityContext } from "../core/project/projectDurability";
 import type { ProjectCheckpointRequest, ProjectCheckpointSaveResult, ProjectSaveCheckpointRequest, ProjectReloadRequest, ProjectRecoveredFrom, ProjectResumeDescriptor, ProjectStartupRequest, ProjectStartupDetachResult, ProjectTransitionToken } from "../core/project/projectPersistence";
 
@@ -542,6 +543,7 @@ async function connectRobotProject(projectPath: string, runtime: RobotProjectRun
   projectSources.revalidateExports();
   agentSessions.refreshRobotCatalog();
   if (cachedOnly) scheduleCommandSync(2500);
+  await syncSystemcoreDeployTarget();
   return {
     catalog,
     integration,
@@ -1716,14 +1718,35 @@ handle("robotProject:buildCatalog", async (_event, context) => {
 handle("robotFiles:connection", () => robotFileDelivery.settings());
 handle("robotFiles:check", () => robotFileDelivery.checkConnection());
 handle("robotFiles:password", () => robotFileDelivery.passwordStatus());
-handle("robotFiles:save", (_event, endpoint, password) => robotFileDelivery.saveSettings(endpoint as RobotFileEndpoint, password));
-handle("robotFiles:use", (_event, endpoint) => robotFileDelivery.use(endpoint));
+handle("robotFiles:save", (_event, endpoint, password) => robotFileDelivery.saveSettings(endpoint as RobotFileEndpoint, password).finally(syncSystemcoreDeployTarget));
+handle("robotFiles:use", (_event, endpoint) => robotFileDelivery.use(endpoint).finally(syncSystemcoreDeployTarget));
+handle("robotFiles:deployTarget", async () => {
+  const root = linkedLabviewProjectFile && await findSystemcoreRoot(linkedLabviewProjectFile);
+  return root ? readDeployTarget(root) : null;
+});
 handle("robotFiles:probe", (_event, endpoint, password) => robotFileDelivery.probe(endpoint as RobotFileEndpoint, password));
 handle("robotFiles:cancelProbe", () => robotFileDelivery.cancelProbe());
 handle("robotFiles:trust", (_event, fingerprint) => {
   if (typeof fingerprint !== "string") throw new Error("Review the robot SSH identity first");
-  return robotFileDelivery.trust(fingerprint);
+  return robotFileDelivery.trust(fingerprint).finally(syncSystemcoreDeployTarget);
 });
+/**
+ * Points LabVIEW's Systemcore deploy for the linked robot code at the active Systemcore robot, so switching robots (or
+ * editing the selected one's address) also switches where LabVIEW deploys. It runs after the active address or the
+ * LabVIEW link changes. Robot code without systemcore.ini, a roboRIO and a robot without an address leave every file
+ * as it is. A failed write never fails the switch; the Robot page shows the target LabVIEW actually uses.
+ */
+let deployTargetSync: Promise<void> = Promise.resolve();
+function syncSystemcoreDeployTarget(): Promise<void> {
+  deployTargetSync = deployTargetSync.then(async () => {
+    const endpoint = robotFileDelivery.settings()?.endpoint, projectFile = linkedLabviewProjectFile;
+    if (endpoint?.target !== "systemcore" || !projectFile) return;
+    const root = await findSystemcoreRoot(projectFile);
+    if (root && await writeDeployTarget(root, endpoint.host)) console.log(`Systemcore deploy target: ${endpoint.host} (${root})`);
+  }).catch((error) => { console.warn("Systemcore deploy target:", error instanceof Error ? error.message : error); });
+  return deployTargetSync;
+}
+
 /**
  * A SystemCore also receives the linked LabVIEW project's command list beside the pushed files, so the robot app can
  * author and export command events. It is part of the reviewed file set; other robots and unlinked projects get none.

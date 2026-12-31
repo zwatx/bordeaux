@@ -44,6 +44,8 @@ export interface RobotProjectConnection {
 export interface RobotProjectLink extends RobotProjectConnection {
   editorLink: { labviewProjectPath: string } | { robotProjectBookmarkId: string };
 }
+/** Where LabVIEW's Systemcore deploy sends robot code (`target`), and the ini file that sets it. */
+export interface SystemcoreDeployTarget { target: string; file: string }
 export type RobotProjectRestore = RobotProjectConnection | { suggestion?: { id: string; name: string }; status: string; error: string };
 
 /**
@@ -73,6 +75,11 @@ export interface HostInvokes {
   "robotFiles:save": { method: "saveRobotFileSettings"; call: (endpoint: RobotFileEndpoint, password?: RobotPasswordChange) => Promise<RobotFileSettings> };
   /** Makes a project robot's address the active one without contacting it; a host key reviewed here before is trusted again. Null clears it. */
   "robotFiles:use": { method: "useRobotFileEndpoint"; call: (endpoint?: RobotFileEndpoint | null) => Promise<RobotFileSettings | null> };
+  /**
+   * The robot LabVIEW's Systemcore deploy sends the linked robot code to, read from systemcore.local.ini or
+   * systemcore.ini. Bordeaux keeps the local file on the active Systemcore robot. Null for code without systemcore.ini.
+   */
+  "robotFiles:deployTarget": { method: "getSystemcoreDeployTarget"; call: () => Promise<SystemcoreDeployTarget | null> };
   "robotFiles:probe": { method: "probeRobotFiles"; call: (endpoint: RobotFileEndpoint, password?: RobotPasswordChange) => Promise<RobotFileConnection> };
   "robotFiles:trust": { method: "trustRobotFiles"; call: (fingerprint: string) => Promise<RobotFileConnection> };
   /** `options.robotFile` adds the selected robot's `.robot` file (core/project/robotFile.ts) to the reviewed files. */

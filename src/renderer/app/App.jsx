@@ -1771,6 +1771,17 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (selectedEndpointKey === 'none') { if (pushController.pairing) void pushController.useEndpoint?.(null); return; }
       if (JSON.stringify(pushController.pairing?.endpoint ?? null) !== selectedEndpointKey) void pushController.useEndpoint?.(selectedConnection);
     }, [selectedEndpointKey, pushController.busy, pushController.pairing]);
+    // Where LabVIEW's Systemcore deploy sends the linked robot code. Main moves it to the active Systemcore robot before
+    // a switch or link finishes, so it is read again whenever the active address or the LabVIEW link changes.
+    const [deployTarget, setDeployTarget] = useState(null);
+    const deployTargetKey = JSON.stringify([pushController.pairing?.endpoint ?? null, robotProjectState.bookmarkId, robotProjectState.status]);
+    useEffect(() => {
+      const read = window.bordeauxAPI?.getSystemcoreDeployTarget;
+      if (SERVED_BY_ROBOT || typeof read !== 'function' || pushController.busy) return;
+      let current = true;
+      read().then((value) => { if (current) setDeployTarget(value); }, () => { if (current) setDeployTarget(null); });
+      return () => { current = false; };
+    }, [deployTargetKey, pushController.busy]);
 
     const addTargetMid = useCallback(() => commit((d) => {
       const pts = derived.sample.pts;
@@ -3316,7 +3327,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         // Its trigger lives in the closed connection dialog; return to what opened that dialog instead.
         onClose: () => pushController.returnFocus() || focusIfAvailable(document.querySelector('.push-menu-trigger')) || focusIfAvailable(document.querySelector('.push-button')) }),
       page === 'robot'
-        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController,
+        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.
           onPull: robotPull.available ? () => { if (flushProjectDraft()) robotPull.start(); } : undefined,
           fallbackHost: listed ? undefined : pushController.pairing?.endpoint?.host, agentProposal: agentProposal && agentProposal.operation === 'configureRobot' ? agentProposal : null, onApplyProposal: applyAgentProposal, onRejectProposal: rejectAgentProposal }))

@@ -48,6 +48,8 @@ async function fixture() {
     syncLabviewCommands: vi.fn(() => { throw new Error("Automatic restoration must not inspect NI"); }),
     // Restore schedules a quiet background read of changed commands; it never inspects inline.
     scheduleCommandSync: vi.fn(), refreshLinkedCommands: vi.fn(async () => null), projectCommandIds,
+    // A new link points LabVIEW's Systemcore deploy at the active robot; the Electron smoke covers that write.
+    syncSystemcoreDeployTarget: vi.fn(async () => {}),
     handle: (channel: string, listener: (...args: any[]) => any) => handlers.set(channel, listener),
     autosaveProjectFolder,
   };
