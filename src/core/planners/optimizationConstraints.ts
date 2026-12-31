@@ -1,6 +1,7 @@
+import { featureFraction, KNOT_MERGE_DISTANCE_M } from "../math/pathRanges";
 import type { PlannerInput, TrajectorySample } from "../types";
 import { robotHardLimits } from "../robotLimits";
-import { headingTransitionWindows, segmentHeadingLaws } from "./headingTransitions";
+import { headingTransitionWindows, isDirected, segmentHeadingLaws } from "./headingTransitions";
 import { MAX_TRAJECTORY_SAMPLES } from "./limits";
 import { buildDrivetrainProjection } from "./drivetrainProjection";
 import {
@@ -20,7 +21,6 @@ const NUMERICAL_SAFETY = 0.99;
 const DRIVETRAIN_SAFETY = 0.95;
 const ANGULAR_ACCELERATION_SAFETY = 0.85;
 const DEG = Math.PI / 180;
-const OPTIMIZATION_BOUNDARY_POSITION_TOLERANCE_M = 1e-4;
 
 export interface LinearLimits {
   freeSpeed: number;
@@ -115,18 +115,23 @@ export function insertOptimizationBoundaries(
     waypointFractions,
     totalDistance,
   );
+  const departureHeadings = new Map<number, number>();
   const targetBoundaries = (input.path.targets ?? []).map((target) => ({
-    fraction: target.anchor === "dist"
-      ? (target.d ?? target.f * totalDistance) / Math.max(totalDistance, EPSILON)
-      : target.f,
-    headingRad: target.deg * DEG,
+    fraction: featureFraction(target, { length: totalDistance }, waypointFractions),
+    headingRad: target.deg * DEG + (input.path.driveBackward ? Math.PI : 0),
+    directed: isDirected(target),
   })).flatMap((target) => {
     const segmentIndex = laws.findIndex((law, segment) => (
       law === "targets"
       && target.fraction >= (waypointFractions[segment] ?? 0) - EPSILON
       && target.fraction <= (waypointFractions[segment + 1] ?? 1) + EPSILON
     ));
-    return segmentIndex >= 0 ? [{ ...target, segmentIndex }] : [];
+    // Where the heading law changes at a stop, the robot arrives with the incoming heading. A target there is what it
+    // turns to before leaving.
+    const startsNewLaw = !target.directed && input.path.waypoints[segmentIndex]?.stop && segmentIndex > 0 && laws[segmentIndex - 1] !== "targets"
+      && (target.fraction - waypointFractions[segmentIndex]) * totalDistance <= KNOT_MERGE_DISTANCE_M;
+    if (startsNewLaw) departureHeadings.set(segmentIndex, target.headingRad);
+    return segmentIndex >= 0 && !startsNewLaw ? [{ ...target, segmentIndex }] : [];
   });
   const boundaries = [
     ...ranges.flatMap((range) => [range.start, range.end]),
@@ -136,21 +141,26 @@ export function insertOptimizationBoundaries(
     .filter((fraction) => fraction > EPSILON && fraction < 1 - EPSILON)
     .sort((left, right) => left - right)
     .filter((fraction, index, values) => index === 0 || Math.abs(fraction - values[index - 1]) > EPSILON);
+  const isHardBoundary = (fraction: number) => targetBoundaries.some((target) => (
+    Math.abs(target.fraction - fraction) <= EPSILON
+  )) || ranges.some((range) => (
+    Math.abs(range.start - fraction) <= EPSILON || Math.abs(range.end - fraction) <= EPSILON
+  ));
+  const besideBoundary = (sample: TrajectorySample, fraction: number) => (
+    Math.abs(sample.s - fraction * totalDistance) <= KNOT_MERGE_DISTANCE_M
+  );
+  // Keep exact Zone edges even beside an existing sample. Otherwise the
+  // dense grid can straddle an edge and apply its speed cap outside the Zone.
   const missing = boundaries.filter((fraction) => {
-    const boundaryDistance = fraction * totalDistance;
-    // Keep exact Zone edges even beside an existing sample. Otherwise the
-    // dense grid can straddle an edge and apply its speed cap outside the Zone.
-    const hardConstraintBoundary = targetBoundaries.some((target) => (
-      Math.abs(target.fraction - fraction) <= EPSILON
-    )) || ranges.some((range) => (
-      Math.abs(range.start - fraction) <= EPSILON || Math.abs(range.end - fraction) <= EPSILON
-    ));
-    return !samples.some((sample) => (
-      Math.abs(sample.f - fraction) <= EPSILON
-      || (!hardConstraintBoundary
-        && Math.abs(sample.s - boundaryDistance) <= OPTIMIZATION_BOUNDARY_POSITION_TOLERANCE_M)
-    ));
+    const hard = isHardBoundary(fraction);
+    return !samples.some((sample) => Math.abs(sample.f - fraction) <= EPSILON || (!hard && besideBoundary(sample, fraction)));
   });
+  // Such an edge takes the place of the grid sample beside it. Driving between the two would take a few microseconds,
+  // so rounding their timestamps would read as an angular acceleration that slows the whole path.
+  const requiredSamples = new Set([0, samples.length - 1, ...state.waypointSampleIndices]);
+  const replaced = new Set(samples.filter((sample, index) => !requiredSamples.has(index)
+    && !boundaries.some((fraction) => Math.abs(sample.f - fraction) <= EPSILON)
+    && missing.some((fraction) => besideBoundary(sample, fraction))));
   if (samples.length + missing.length > MAX_TRAJECTORY_SAMPLES) {
     throw new Error(`Optimization boundaries require more than ${MAX_TRAJECTORY_SAMPLES} trajectory samples`);
   }
@@ -166,7 +176,7 @@ export function insertOptimizationBoundaries(
     const before = result[afterIndex - 1];
     result.splice(afterIndex, 0, interpolateSample(before, result[afterIndex], fraction, automaticStops.has(before)));
   }
-  const adjusted = result.map((sample, index) => {
+  const adjusted = result.filter((sample) => !replaced.has(sample)).map((sample, index) => {
     const target = targetBoundaries.find((candidate) => Math.abs(candidate.fraction - sample.f) <= EPSILON);
     const headingRad = target
       ? sample.headingRad + Math.atan2(
@@ -206,7 +216,8 @@ export function insertOptimizationBoundaries(
         startIndex = goalIndex;
         continue;
       }
-      const startHeading = adjusted[startIndex].headingRad;
+      const departureHeading = target === targets[0] ? departureHeadings.get(segmentIndex) : undefined;
+      const startHeading = departureHeading ?? adjusted[startIndex].headingRad;
       const goalHeading = startHeading + Math.atan2(
         Math.sin(target.headingRad - startHeading),
         Math.cos(target.headingRad - startHeading),
@@ -220,7 +231,7 @@ export function insertOptimizationBoundaries(
         return Math.sign(secant) * Math.min(Math.abs(slope), Math.abs(secant) * 3);
       };
       const previousDistance = startIndex > 0 ? adjusted[startIndex].s - adjusted[startIndex - 1].s : 0;
-      const startSlope = previousDistance > EPSILON
+      const startSlope = departureHeading !== undefined ? 0 : previousDistance > EPSILON
         ? limitSlope((startHeading - adjusted[startIndex - 1].headingRad) / previousDistance)
         : secant;
       const nextDistance = goalIndex + 1 < adjusted.length
@@ -229,7 +240,7 @@ export function insertOptimizationBoundaries(
       const endSlope = nextDistance > EPSILON
         ? limitSlope((adjusted[goalIndex + 1].headingRad - goalHeading) / nextDistance)
         : secant;
-      for (let index = startIndex; index <= goalIndex; index += 1) {
+      for (let index = startIndex + (departureHeading === undefined ? 0 : 1); index <= goalIndex; index += 1) {
         const t = span > EPSILON ? (adjusted[index].s - startDistance) / span : 1;
         const t2 = t * t;
         const t3 = t2 * t;
@@ -298,11 +309,7 @@ export function buildReachabilityInput(
   // into the moving reachability solve on either adjacent interval.
   const state = buildCanonicalPathState(input.path, samples);
   const stationaryTurnBoundary = (index: number) => (
-    isStationaryHeadingTransition(
-      input.path,
-      state.points[index],
-      state.points[index + 1]?.headingRad,
-    )
+    isStationaryHeadingTransition(input.path, state.points, index)
   );
   const trackedHeadingIntervals = samples.slice(1).map((_sample, index) => (
     stationaryTurnBoundary(index) || stationaryTurnBoundary(index + 1)
@@ -343,12 +350,7 @@ export function buildReachabilityInput(
   const angularIntervalVelocityLimits = samples.slice(1).map((sample, index) => {
     const before = samples[index];
     const distance = sample.s - before.s;
-    const stationaryTurnBoundary = isStationaryHeadingTransition(
-      input.path,
-      state.points[index + 1],
-      state.points[index + 2]?.headingRad,
-    );
-    if (stationaryTurnBoundary
+    if (stationaryTurnBoundary(index + 1)
       || trackedHeadingIntervals[index]
       || distance <= EPSILON) return Number.POSITIVE_INFINITY;
     const headingDelta = state.points[index + 1].headingRad - state.points[index].headingRad;
@@ -359,15 +361,8 @@ export function buildReachabilityInput(
   });
   const angularAccelerationConstraints = state.points.slice(1).map((point, index): AffineScalarAccelerationConstraint[] => {
     const before = state.points[index];
-    const stationaryTurnBoundary = (candidate: typeof point) => (
-      isStationaryHeadingTransition(
-        input.path,
-        candidate,
-        state.points[candidate.sourceIndex + 1]?.headingRad,
-      )
-    );
-    if (stationaryTurnBoundary(before)
-      || stationaryTurnBoundary(point)
+    if (stationaryTurnBoundary(index)
+      || stationaryTurnBoundary(index + 1)
       || trackedHeadingIntervals[index]) return [];
     const midpoint = interpolatePathPoint(before, point);
     const limits = angularAccelerationLimitsForInterval(input, ranges, before.f, point.f);

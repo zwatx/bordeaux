@@ -15,6 +15,8 @@ import { buildCanonicalPathState, isStationaryHeadingTransition } from "./pathSt
 import { orderedWaypointSampleIndices } from "./waypointSamples";
 import { resolveCgHeightM } from "../loadTransfer";
 import { rememberByInput } from "./rememberByInput";
+import { wrapRadians } from "../math/angles";
+import { limitTurnRate } from "../math/turnRate";
 
 const R = (value: number, places = 4) => Number(value.toFixed(places));
 const MAX_REFINEMENT_PASSES = 2;
@@ -26,11 +28,16 @@ export function remapWaypointIndices(base: PlannerResult, samples: readonly Traj
   const boundaries = new Set(base.waypointSampleIndices);
   let cursor = 0;
   base.samples.forEach((source, index) => {
-    while (cursor < samples.length && (samples[cursor].s !== source.s
-      || samples[cursor].x !== source.x || samples[cursor].y !== source.y)) cursor += 1;
-    if (cursor === samples.length) throw new Error("Optimization lost a source geometry sample");
-    if (boundaries.has(index)) remapped.set(index, cursor);
-    cursor += 1;
+    let match = cursor;
+    while (match < samples.length && (samples[match].s !== source.s
+      || samples[match].x !== source.x || samples[match].y !== source.y)) match += 1;
+    if (match === samples.length) {
+      // A constraint knot may take the place of the grid sample beside it, but never of a waypoint.
+      if (boundaries.has(index)) throw new Error("Optimization lost a waypoint sample");
+      return;
+    }
+    if (boundaries.has(index)) remapped.set(index, match);
+    cursor = match + 1;
   });
   return base.waypointSampleIndices.map((index) => remapped.get(index)!);
 }
@@ -46,23 +53,27 @@ export function remapTiming(samples: TrajectorySample[], velocities: number[], f
     times[i] = times[i - 1] + ds / avgV;
   }
 
-  const intervalAngularVelocities = samples.slice(1).map((sample, index) => {
-    const headingDelta = Math.atan2(
-      Math.sin(sample.headingRad - samples[index].headingRad),
-      Math.cos(sample.headingRad - samples[index].headingRad),
-    );
-    return headingDelta / Math.max(1e-6, times[index + 1] - times[index]);
-  });
-  const angularVelocities = samples.map((_sample, index) => {
-    if (Math.abs(velocities[index]) <= 1e-6) return 0;
-    if (index === 0) return intervalAngularVelocities[0];
-    if (index === samples.length - 1) return intervalAngularVelocities.at(-1)!;
-    if (Math.abs(velocities[index - 1]) <= 1e-6) return intervalAngularVelocities[index];
-    if (Math.abs(velocities[index + 1]) <= 1e-6) return intervalAngularVelocities[index - 1];
-    const beforeDt = Math.max(1e-6, times[index] - times[index - 1]);
-    const afterDt = Math.max(1e-6, times[index + 1] - times[index]);
-    return (intervalAngularVelocities[index - 1] * afterDt
-      + intervalAngularVelocities[index] * beforeDt) / (beforeDt + afterDt);
+  // The robot's heading is planned along the path, so its angular velocity is the heading change per metre times the speed.
+  const headingSlopes = samples.slice(1).map((sample, index) => wrapRadians(sample.headingRad - samples[index].headingRad)
+    / Math.max(1e-6, sample.s - samples[index].s));
+  const stopped = (index: number) => Math.abs(velocities[index]) <= 1e-6;
+  const angularVelocities = samples.map((sample, index) => {
+    if (stopped(index)) return 0;
+    let slope: number;
+    // An interval that touches a stop can hold a heading jump, so a sample beside one uses only the slope on its other side.
+    if (index === 0 || (index < samples.length - 1 && stopped(index - 1))) slope = headingSlopes[index];
+    else if (index === samples.length - 1 || stopped(index + 1)) slope = headingSlopes[index - 1];
+    else {
+      const before = Math.max(1e-6, sample.s - samples[index - 1].s);
+      const after = Math.max(1e-6, samples[index + 1].s - sample.s);
+      slope = (headingSlopes[index - 1] * after + headingSlopes[index] * before) / (before + after);
+    }
+    let rate = slope * velocities[index];
+    for (const end of [index, index + 1]) {
+      if (end === 0 || end === samples.length || times[end] <= times[end - 1]) continue;
+      rate = limitTurnRate(rate, wrapRadians(samples[end].headingRad - samples[end - 1].headingRad), times[end] - times[end - 1]);
+    }
+    return rate;
   });
 
   return samples.map((sample, i) => {
@@ -171,13 +182,7 @@ function remapProfileForValidation(
   });
   const anchors = [...correspondence].sort(([left], [right]) => left - right);
   let anchorIndex = 0;
-  const stationaryTurnAt = (index: number) => (
-    isStationaryHeadingTransition(
-      input.path,
-      timedState.points[index],
-      timedState.points[index + 1]?.headingRad,
-    )
-  );
+  const stationaryTurnAt = (index: number) => isStationaryHeadingTransition(input.path, timedState.points, index);
   let sourceIndex = 0;
   const profile = geometrySamples.map((sample, index) => {
     while (anchorIndex < anchors.length - 2 && anchors[anchorIndex + 1][0] < index) anchorIndex += 1;
@@ -221,7 +226,11 @@ function remapProfileForValidation(
         );
     const distance = after.s - before.s;
     const startSlope = timedState.points[sourceIndex].headingDerivativeRadPerM;
-    const endSlope = timedState.points[Math.min(timedState.points.length - 1, sourceIndex + 1)].headingDerivativeRadPerM;
+    // The slope stored at a stop belongs to the path leaving it. Arrive with the incoming interval's own slope.
+    const arrivesAtStop = sourceIndex + 1 < timedSamples.length - 1 && Math.abs(after.velocityMps) <= 1e-9;
+    const endSlope = arrivesAtStop
+      ? headingDelta / Math.max(1e-6, distance)
+      : timedState.points[Math.min(timedState.points.length - 1, sourceIndex + 1)].headingDerivativeRadPerM;
     const t2 = ratio * ratio, t3 = t2 * ratio;
     // Preserve heading rate through sample boundaries. Linear densification
     // creates artificial rate jumps which validation mistakes for acceleration.
@@ -305,6 +314,15 @@ function nearestFractionIndex(samples: readonly TrajectorySample[], fraction: nu
   return low;
 }
 
+/**
+ * The speed limit that repairs a violation for a sample near it, from `ratio` times the speed at the violation back to
+ * the sample's own speed as `blend` goes from 0 to 1. A faster sample is scaled from its own speed instead, because
+ * beside a stop the speed at the violation is almost zero.
+ */
+export function repairedSpeed(speed: number, centerSpeed: number, ratio: number, blend: number) {
+  return Math.max(speed, centerSpeed) * ratio * (1 - blend) + speed * blend;
+}
+
 function locallyRetimeViolations(
   input: PlannerInput,
   geometrySamples: TrajectorySample[],
@@ -329,7 +347,6 @@ function locallyRetimeViolations(
       if (fraction === undefined) continue;
       const center = nearestFractionIndex(geometrySamples, fraction);
       const ratio = Math.max(0.05, Math.min(0.95, violation.limit / violation.measured));
-      const centerLimit = Math.abs(samples[center].velocityMps) * Math.sqrt(ratio) * 0.97;
       // A heading-law seam is spatial, so its repair window must not shrink
       // when dense validation raises the samples-per-segment count.
       const radius = violation.kind === "angular-acceleration"
@@ -339,7 +356,7 @@ function locallyRetimeViolations(
         const index = center + offset;
         if (index <= 0 || index >= velocityLimits.length - 1) continue;
         const blend = Math.abs(offset) / (radius + 1);
-        const localLimit = centerLimit + (Math.abs(samples[index].velocityMps) - centerLimit) * blend;
+        const localLimit = repairedSpeed(Math.abs(samples[index].velocityMps), Math.abs(samples[center].velocityMps), Math.sqrt(ratio) * 0.97, blend);
         const next = Math.max(0, localLimit);
         if (next < velocityLimits[index] - 1e-6) {
           velocityLimits[index] = next;

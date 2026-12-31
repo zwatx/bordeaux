@@ -29,7 +29,7 @@ export interface HeadingForTagsResult {
 const SLOT_SPACING_M = 0.6, MIN_SLOTS = 3, MAX_SLOTS = 12;
 /** A new heading stays this share of the path away from every heading the user set. */
 const ANCHOR_CLEARANCE = 0.04;
-/** Turns tried at each place, degrees from the drawn heading there. Smaller sets are fallbacks when the full plan rejects a stronger turn. */
+/** Turns tried at each place, degrees from the drawn heading there. Smaller sets are tried when the full plan rejects a stronger turn or is slowed by it. */
 const TURNS_DEG = [[-90, -60, -45, -30, -15, 15, 30, 45, 60, 90], [-30, -15, 15, 30], [-15, 15]] as const;
 const ROUNDS = 3;
 /** A second with exactly one tag counts as this share of a second with none: one tag gives a much worse pose than two. */
@@ -40,6 +40,8 @@ const MATERIAL_GAIN_S = 0.1;
 const TURN_TIME_ROOM = 1.15;
 /** The result may be this much slower than the drawn path, as a share of the drawn path’s time. */
 const SLOWER_SHARE = 0.1;
+/** Plans this close in time count as equally fast. */
+const SAME_TIME_S = 0.01;
 
 /**
  * Seconds a path goes without enough tags: every second with none, and part of every second with exactly one. Lower
@@ -165,6 +167,7 @@ export function optimizeHeadingForTags(input: PlannerInput, tags: readonly Field
     return { path: { ...path, targets: [...path.targets, ...added] }, added };
   };
 
+  let found: HeadingForTagsResult | null = null;
   for (const turns of TURNS_DEG) {
     const chosen: Array<number | null> = slots.map(() => null);
     let best = estimate(path);
@@ -191,13 +194,15 @@ export function optimizeHeadingForTags(input: PlannerInput, tags: readonly Field
       if (!turnsFit(tried.added) || estimate(tried.path) > best + 1e-3) chosen[index] = kept;
     });
     const candidate = withTargets(chosen);
-    if (!candidate.added.length) return null;
+    if (!candidate.added.length) return found;
     const plan = planPath({ ...input, path: candidate.path });
     if (plan.status !== "ok" || !plan.trajectory) continue;
     const after = tagCoverageOf(plan.trajectory.samples, cameras, tags);
     if (after.totalS > before.totalS * (1 + SLOWER_SHARE)) continue;
     if (lack(after) > lack(before) - MATERIAL_GAIN_S) continue;
-    return { path: candidate.path, addedTargets: candidate.added, before, after, trajectory: plan.trajectory };
+    if (!found || lack(after) < lack(found.after)) found = { path: candidate.path, addedTargets: candidate.added, before, after, trajectory: plan.trajectory };
+    // Turns that slow the path may lack tags for longer than gentler ones that don't, so those are tried too.
+    if (after.totalS <= before.totalS + SAME_TIME_S) return found;
   }
-  return null;
+  return found;
 }

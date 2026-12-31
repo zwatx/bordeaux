@@ -26,7 +26,7 @@ describe('field hover readout leaf', () => {
   });
   it('counts tags at the same interpolated turn pose as the ghost', () => {
     const trajectorySamples = [-165, -160].map((deg, i) => ({
-      t: i / 10, x: -7, y: -3, headingRad: deg * Math.PI / 180, velocityMps: 0,
+      t: i / 10, x: -7, y: -3, headingRad: deg * Math.PI / 180, velocityMps: 0, angularVelocityRadps: 50 * Math.PI / 180,
     }));
     const cameras = [{ id: 'front', name: 'Front', positionM: { x: .32, y: 0, z: .6 },
       yawDeg: 0, pitchDeg: 10, horizontalFovDeg: 70, verticalFovDeg: 60, maxRangeM: 6 }];

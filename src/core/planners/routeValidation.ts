@@ -1,10 +1,9 @@
-import { physicalPlannerInput } from "../robotLimits";
 import { waypointHeadingSemantics } from "../math/waypointHeading";
 import { activeAngularLimits, waypointTurnDelta } from "./stationaryActions";
 import { ACTIVE_FIELD_REFERENCE } from "../field/rebuilt2026";
 import type { FieldReference, PlannerInput, PlannerResult } from "../types";
 import { validateFinal } from "./fixedGeometryFinal";
-import { getPlanner } from "./index";
+import { canonicalPlanningInput, getPlanner } from "./index";
 import { segmentHeadingLaws } from "./headingTransitions";
 import { routePlanningPath, routeTask, routeUnsupportedReason, stable } from "./routeGeometry";
 import { routeSafetyIssue } from "./routeSafety";
@@ -22,7 +21,7 @@ const issue = (message: string, concrete = false): RouteCandidateIssue => ({ mes
 function stationaryFailure(input: PlannerInput, result: PlannerResult, reference: PlannerResult): RouteCandidateIssue | undefined {
   const actions = result.stationaryActions ?? [], expected = reference.stationaryActions ?? [];
   if (actions.length !== expected.length || actions.some((a, i) => a.kind !== expected[i].kind || a.waypointIndex !== expected[i].waypointIndex)) return issue("Route omitted or added a stationary action.");
-  const physical = physicalPlannerInput(input);
+  const { physicalInput: physical } = canonicalPlanningInput(input);
   for (let i = 0; i < actions.length; i++) {
     const action = actions[i], w = input.path.waypoints[action.waypointIndex];
     const samples = result.samples.filter((s) => s.t >= action.startTimeS - 1e-7 && s.t <= action.endTimeS + 1e-7);

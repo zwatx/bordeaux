@@ -578,10 +578,18 @@ describe("path preview worker final optimization", () => {
       .toThrow("Final optimization omitted turn timing metadata.");
   });
 
-  it("renders and plays implicit stop rotations from the real neutral-stop corpus path", () => {
+  it("renders and plays implicit stop rotations at a stopped corner of the neutral-stop corpus path", () => {
     const project = JSON.parse(readFileSync(new URL('../benchmarks/planner-corpus/v3/corpus.bordeaux.json', import.meta.url), 'utf8'));
     const path = project.paths.find((item: any) => item.id === 'corpus-neutral-stop');
     expect(path.waypoints.every((waypoint: any) => !waypoint.turnInPlace)).toBe(true);
+    // Facing travel through the stopped corner turns the robot in place there.
+    path.headingMode = 'tangent';
+    path.waypoints.forEach((waypoint: any) => { delete waypoint.segmentHeadingMode; });
+    path.waypoints.slice(0, -1).forEach((from: any, index: number) => {
+      const to = path.waypoints[index + 1];
+      from.nextC = { x: from.x + (to.x - from.x) / 3, y: from.y + (to.y - from.y) / 3 };
+      to.prevC = { x: to.x - (to.x - from.x) / 3, y: to.y - (to.y - from.y) / 3 };
+    });
     for (const optimize of [false, true]) {
       const result = processPathPreviewJob({
         id: 42, quality: 'final', plannerId: 'profiledSpline', optimize,

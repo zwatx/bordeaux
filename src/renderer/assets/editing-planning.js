@@ -1,4 +1,5 @@
 import { sample as sampleGeometry, pointAtFraction } from '../../core/math/geometry';
+import { turnBetween } from '../../core/math/turnRate';
 import { buildAnchors, headingAt } from '../../core/math/headingAnchors';
 import { directedHeadingSampleFractions, insertHeadingTargetSamples, effectiveRanges, featureFraction } from '../../core/math/pathRanges';
 
@@ -127,7 +128,7 @@ export function projectEditingTiming(geometry, bestEffort, issues = []) {
     const b = arrivals[Math.min(index + 1, arrivals.length - 1)].arrival;
     const u = Math.max(0, Math.min(1, (f - a.f) / Math.max(1e-9, b.f - a.f)));
     const mix = (x, y) => x + (y - x) * u;
-    return { t: mix(a.t, b.t), v: mix(a.velocityMps, b.velocityMps), head: a.headingRad + Math.atan2(Math.sin(b.headingRad - a.headingRad), Math.cos(b.headingRad - a.headingRad)) * u - (geometry.rev ? Math.PI : 0) };
+    return { t: mix(a.t, b.t), v: mix(a.velocityMps, b.velocityMps), head: turnBetween(a, b, u).headingRad - (geometry.rev ? Math.PI : 0) };
   });
   const t = projected.map(p => p.t), v = projected.map(p => p.v), head = projected.map(p => p.head);
   return { ...geometry, checks, trajectorySamples: samples,
@@ -195,6 +196,6 @@ export function editingPoseAtTime(time, samples) {
   const b = samples[lo], a = samples[Math.max(0, lo - 1)];
   const u = Math.max(0, Math.min(1, (time - a.t) / Math.max(1e-9, b.t - a.t)));
   const mix = (x, y) => x + (y - x) * u;
-  return { x: mix(a.x, b.x), y: mix(a.y, b.y), heading: a.headingRad + Math.atan2(Math.sin(b.headingRad - a.headingRad), Math.cos(b.headingRad - a.headingRad)) * u,
+  return { x: mix(a.x, b.x), y: mix(a.y, b.y), heading: turnBetween(a, b, u).headingRad,
     v: mix(a.velocityMps, b.velocityMps) };
 }

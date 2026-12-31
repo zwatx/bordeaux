@@ -3,6 +3,7 @@ import { optimizeHeadingForTags } from "../../core/planners/headingForTags";
 import { fieldTags } from "../../core/tagVisibility";
 import { planPath } from "../../core/planners/planPath";
 import { editingGeometry, projectEditingTiming } from "./editing-planning";
+import { turnBetween } from "../../core/math/turnRate";
 import { PM } from "../lib/pathMath";
 import { optimizeDrawnShapeFinal, optimizeDrawnShapeFinalParallel, optimizeRouteFinal, optimizeRouteFinalParallel } from "../../core/planners/routeFinal";
 import { evaluateRouteCandidate, probeRouteCandidate, qualifyRouteSeed, warmRouteEvaluation } from "../../core/planners/routeCandidateEvaluation";
@@ -62,10 +63,6 @@ function trajectoryAtGeometryPoint(samples, point, fraction, ordered) {
   if (span <= 1e-9) throw new Error('Final optimization did not preserve the renderer geometry.');
   const progress = Math.max(0, Math.min(1, (fraction - before.f) / span));
   const mix = (first, second) => first + (second - first) * progress;
-  const headingDelta = Math.atan2(
-    Math.sin(after.headingRad - before.headingRad),
-    Math.cos(after.headingRad - before.headingRad),
-  );
   const interpolated = {
     ...before,
     t: mix(before.t, after.t),
@@ -73,10 +70,9 @@ function trajectoryAtGeometryPoint(samples, point, fraction, ordered) {
     f: fraction,
     x: mix(before.x, after.x),
     y: mix(before.y, after.y),
-    headingRad: before.headingRad + headingDelta * progress,
     velocityMps: Math.sqrt(Math.max(0, mix(before.velocityMps ** 2, after.velocityMps ** 2))),
     accelerationMps2: mix(before.accelerationMps2, after.accelerationMps2),
-    angularVelocityRadps: mix(before.angularVelocityRadps, after.angularVelocityRadps),
+    ...turnBetween(before, after, progress),
     curvatureInvM: mix(before.curvatureInvM, after.curvatureInvM),
   };
   if (Math.hypot(interpolated.x - point.x, interpolated.y - point.y) > FINAL_INTERPOLATION_POSITION_TOLERANCE_M) {

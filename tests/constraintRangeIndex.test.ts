@@ -44,6 +44,15 @@ function plain(result: ReturnType<typeof indexIntervalPolicies>) {
 }
 
 describe("constraint range interval index", () => {
+  it("limits only the intervals a policy covers when touching its edge does not count", () => {
+    const fractions = [0, 0.25, 0.5, 0.75, 1];
+    const limits = (start: number, end: number) => [...indexIntervalPolicies(fractions, [{ start, end, maxVel: 1 }], [], true).maxVel].map(Number.isFinite);
+    expect(limits(0.25, 0.5)).toEqual(limits(0.3, 0.4));
+    expect(limits(0.25, 0.5).filter(Boolean)).toHaveLength(1);
+    expect(limits(0.3, 0.3)).not.toContain(true);
+    expect(limits(0.5, 0.5)).not.toContain(true);
+  });
+
   it("matches the prior inclusive scan at narrow, reversed, and shared boundaries", () => {
     const fractions = [0, 0.1, 0.25, 0.25, 0.6, 1];
     const ranges: IntervalPolicy[] = [

@@ -1,6 +1,6 @@
+import { exportDivisions, turnRateCorrection } from "../math/turnRate";
 import type { TrajectorySample } from "../types";
 
-const MAX_INTERVAL_S = 0.020;
 const MAX_SAMPLES = 100_000;
 const fields = ["t", "s", "f", "x", "y", "headingRad", "velocityMps", "accelerationMps2", "angularVelocityRadps", "curvatureInvM"] as const;
 const angleBetween = (before: number, after: number, ratio: number) => before
@@ -32,7 +32,7 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
     }
     const duration = index ? sample.t - samples[index - 1].t : 0;
     if (duration < 0) throw new Error("BDX sample time must be nondecreasing");
-    return index ? Math.max(1, Math.ceil(duration / MAX_INTERVAL_S - 1e-9)) : 0;
+    return index ? exportDivisions(duration) : 0;
   });
   const count = 1 + divisions.reduce((sum, value) => sum + value, 0);
   if (!Number.isFinite(count) || count > MAX_SAMPLES) throw new Error(`BDX 20 ms sampling exceeds ${MAX_SAMPLES} samples`);
@@ -43,22 +43,25 @@ export function densifyRobotSamples(samples: readonly TrajectorySample[], headin
   const sourceIndices = [0];
   for (let index = 1; index < samples.length; index += 1) {
     const before = samples[index - 1], after = samples[index];
+    const duration = after.t - before.t, turned = angleBetween(before.headingRad, after.headingRad, 1) - before.headingRad;
+    const correction = turnRateCorrection(turned, duration, before.angularVelocityRadps, after.angularVelocityRadps, divisions[index]);
+    let heading = before.headingRad, rate = before.angularVelocityRadps;
     for (let step = 1; step < divisions[index]; step += 1) {
       const ratio = step / divisions[index];
       const travelled = distanceRatio(before.velocityMps, after.velocityMps, ratio);
       const sample = { ...before, i: output.length };
-      // Time, speed, acceleration and angular velocity stay linear in time, as the timestamped
-      // reader interpolates them. Position, distance, fraction and curvature follow the distance
-      // those speeds cover; f still moves independently of s (stationary actions can advance s alone).
+      // Time, speed and acceleration stay linear in time, as the timestamped reader interpolates
+      // them. Position, distance, fraction and curvature follow the distance those speeds cover;
+      // f still moves independently of s (stationary actions can advance s alone).
       for (const field of fields) {
         const share = travelFields.has(field) ? travelled : ratio;
         sample[field] = before[field] + (after[field] - before[field]) * share;
       }
-      // Rotation is planned in time, so heading integrates the exported angular velocity the same way and keeps
-      // both ends exact. Any planned mismatch between the heading change and that velocity spreads evenly over the
-      // interval, as with plain time-linear interpolation.
-      sample.headingRad = angleBetween(before.headingRad, after.headingRad, ratio)
-        + (after.t - before.t) * (after.angularVelocityRadps - before.angularVelocityRadps) * ratio * (ratio - 1) / 2;
+      // Heading integrates the exported angular velocity as the timestamped reader interpolates it.
+      sample.angularVelocityRadps += correction * step * (divisions[index] - step);
+      heading += (rate + sample.angularVelocityRadps) / 2 * duration / divisions[index];
+      rate = sample.angularVelocityRadps;
+      sample.headingRad = heading;
       output.push(sample);
       travelHeadings.push(angleBetween(headings[index - 1], headings[index], travelled));
       outputCurvatures.push(curvatures[index - 1] + (curvatures[index] - curvatures[index - 1]) * travelled);

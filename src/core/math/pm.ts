@@ -304,7 +304,7 @@ export function deriveHeadingGeometry(doc: PathDoc, robot: RobotConfig | null, p
   const originalLast = Math.max(0, smp.pts.length - 1);
   let wpIdx = smp.wpIdx ?? doc.waypoints.map((_, k) => Math.min(originalLast, k * perSeg));
   const initialWpFrac = wpIdx.map((index) => smp.pts.length ? smp.pts[index].s / (smp.length || 1) : 0);
-  const targetFractions = (doc.targets || []).map((target) => featureFraction(target, smp)).filter((fraction) => {
+  const targetFractions = (doc.targets || []).map((target) => featureFraction(target, smp, initialWpFrac)).filter((fraction) => {
     let segment = 0;
     while (segment < nWp - 2 && fraction >= initialWpFrac[segment + 1] - 1e-9) segment++;
     const mode = robot && robot.drive === 'tank'
@@ -329,7 +329,7 @@ export function deriveHeadingGeometry(doc: PathDoc, robot: RobotConfig | null, p
     if (heading.manual) manualEntries.push(entry);
     if (heading.targets) targetEntries.push({ ...entry });
   });
-  (doc.targets || []).forEach((t) => targetEntries.push({ f: featureFraction(t, smp), rad: t.deg * D2R, rotationDirection: t.rotationDirection }));
+  (doc.targets || []).forEach((t) => targetEntries.push({ f: featureFraction(t, smp, wpFrac), rad: t.deg * D2R, rotationDirection: t.rotationDirection }));
   const manualAnchors = buildAnchors(manualEntries), targetAnchors = buildAnchors(targetEntries);
   const rawHead: number[] = [];
   // pointIndex only grows, so every boundary passed by an earlier sample is

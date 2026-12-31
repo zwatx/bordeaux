@@ -1615,14 +1615,14 @@ app.whenReady().then(async () => {
     // Omitted angular limits inherit the path defaults and no longer make this fixture invalid.
     const repairPath = { ...structuredClone(corpus.paths.find((item) => item.id === 'corpus-neutral-slalom')),
       id: 'repair-path', name: 'Restored path', targets: [{ f: .5, deg: 135 }],
-      ranges: [{ f0: .3, f1: .65, anchor: 'param', maxAngVel: .01, maxAngAccel: .01 }] };
+      ranges: [{ f0: .3, f1: .65, anchor: 'param', maxAngVel: .0001, maxAngAccel: .0001 }] };
     saved = { ...corpus, paths: [repairPath], routines: [], pathLinks: [], editor: { activePathId: repairPath.id } };
     await win.loadFile(rendererHtml);
     await wait(() => evaluate(() => document.querySelector('.library-pick[aria-current="true"] .library-name')?.textContent.includes('Restored path')), 'restored repair fixture');
     await pointerClick('.optimizer-toggle');
     await wait(() => evaluate(() => {
       const failure = document.querySelector('.optimizer-failure')?.textContent || '';
-      return failure.includes('Turn rate') && failure.includes('0.01 °/s');
+      return failure.includes('Turn rate') && failure.includes('0.0001 °/s');
     }), 'real final-planning angular-limit failure');
     assert.equal(await evaluate(() => document.querySelector('.optimizer-main').textContent), 'Optimize');
     assert.equal(await evaluate(() => document.querySelector('.optimizer-recovery').textContent), 'Edit path');

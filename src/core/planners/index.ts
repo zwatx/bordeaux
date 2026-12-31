@@ -2,6 +2,7 @@ import type { PlannerInput, PlannerResult, TrajectoryPlanner, TrajectoryPlannerI
 import {
   firstPassDuration,
   optimizedTrajectoryPlanner,
+  repairedSpeed,
   retimeTrajectoryWithVelocityLimits,
   scaleTrajectoryTiming,
 } from "./optimizedTrajectory";
@@ -13,8 +14,13 @@ import { applyRotationPriority, headingTransitionIntervalMask } from "./rotation
 import { physicalPlannerInput, electricalConfigurationError } from "../robotLimits";
 import { planningRobotForPath } from "../commandLoads";
 import { validateOptimizedTrajectory } from "./trajectoryValidation";
-import { DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
+import { assertSampleBudget, DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
 import { rememberByInput } from "./rememberByInput";
+import { effectiveRanges, featureFraction, KNOT_MERGE_DISTANCE_M, waypointFracs } from "../math/pathRanges";
+import { PM } from "../math/pm";
+import { wrapDegrees } from "../math/angles";
+import { waypointHeadingSemantics } from "../math/waypointHeading";
+import { isDirected, segmentHeadingLaws } from "./headingTransitions";
 
 const EPSILON = 1e-9;
 
@@ -38,6 +44,85 @@ function withoutLegacyTimingPriority(path: PlannerInput["path"]): PlannerInput["
       return rest;
     }),
   };
+}
+
+/** A tank robot always faces along its path, so heading modes and targets left over from a swerve do not apply to it. */
+function withDrivableHeadings(path: PlannerInput["path"], robot: PlannerInput["robot"]): PlannerInput["path"] {
+  if (robot.drive !== "tank") return path;
+  return {
+    ...path,
+    headingMode: "tangent",
+    targets: [],
+    waypoints: path.waypoints.map(({ segmentHeadingMode: _mode, segmentLookAt: _lookAt, ...waypoint }) => waypoint),
+  };
+}
+
+/**
+ * Heading targets and Zone edges that sit within a hair of a waypoint, or of each other, share one position. Left
+ * apart, they would create an interval too short to time accurately, and the false acceleration there would slow the
+ * whole path.
+ *
+ * A turn with a required direction needs distance to turn in, so its anchor stays where it was placed.
+ */
+function alignCloseFeatures(path: PlannerInput["path"], samplesPerSegment: number): PlannerInput["path"] {
+  if (path.targets.length === 0 && path.ranges.length === 0) return path;
+  assertSampleBudget(path.waypoints.length, samplesPerSegment);
+  const sampled = PM.sample(path.waypoints, samplesPerSegment, true);
+  if (!(sampled.length > EPSILON)) return path;
+  const waypointFractions = waypointFracs(path, sampled);
+  const positions: Array<{ fraction: number; waypoint: number; local?: number; directed: boolean }> = waypointFractions
+    .map((fraction, waypoint) => ({ fraction, waypoint, directed: isDirected(path.waypoints[waypoint]) }));
+  const laws = segmentHeadingLaws(path, false);
+  // A target acts only in its own segment. One just past a stop is where the robot turns next, not how it arrives.
+  const mayJoinWaypoint = (index: number, offset: number, target: PlannerInput["path"]["targets"][number]) => {
+    const waypoint = path.waypoints[index], incoming = laws[index - 1], outgoing = laws[index];
+    if (Math.abs(offset) <= EPSILON) return true;
+    // Sharing a position would drop one of two different headings.
+    if (waypointHeadingSemantics(waypoint, index, laws).targets && Math.abs(wrapDegrees(target.deg - waypoint.theta)) > EPSILON) return false;
+    if (incoming === undefined || outgoing === undefined) return true;
+    if (incoming !== outgoing && (offset < 0 ? incoming : outgoing) !== "targets") return false;
+    return offset < 0 || !waypoint.stop || !(waypoint.turnInPlace || (waypoint.thetaOn && waypoint.theta !== target.deg));
+  };
+  // Distances shift with sampling density in the same way, so they are anchored to the waypoints too.
+  let shared = [...path.targets, ...path.ranges].some((feature) => feature.anchor === "dist");
+  const place = (fraction: number, target?: PlannerInput["path"]["targets"][number]) => {
+    const directed = target !== undefined && isDirected(target);
+    const near = positions.filter((position) => Math.abs(position.fraction - fraction) * sampled.length <= KNOT_MERGE_DISTANCE_M);
+    if (near.length > 0) shared = true;
+    const joined = near.find((position) => !target || (!directed && !position.directed
+      && (position.local !== undefined || mayJoinWaypoint(position.waypoint, fraction - position.fraction, target))));
+    if (joined) return joined;
+    let waypoint = 0;
+    while (waypoint < waypointFractions.length - 2 && waypointFractions[waypoint + 1] <= fraction) waypoint += 1;
+    const start = waypointFractions[waypoint];
+    const local = (fraction - start) / Math.max(EPSILON, waypointFractions[waypoint + 1] - start);
+    const position = { fraction, waypoint, local, directed };
+    positions.push(position);
+    return position;
+  };
+  // A waypoint's fraction shifts slightly with sampling density, so anchor every position to the waypoints. Fixed
+  // fractions would drift apart again on the finer grids that the planner validates on.
+  // Targets that share a position cannot ask for different headings, so the last one along the path decides.
+  const targetByPosition = new Map(path.targets
+    .map((target) => ({ target, fraction: featureFraction(target, sampled, waypointFractions) }))
+    .sort((first, second) => first.fraction - second.fraction)
+    .map(({ target, fraction }) => [place(fraction, target), target] as const));
+  const targets = [...targetByPosition].map(([{ fraction, waypoint, local }, { d: _distance, ...target }]) => (
+    { ...target, anchor: "wp" as const, f: fraction, w: waypoint, t: local }
+  ));
+  const resolved = effectiveRanges(path, sampled);
+  const ranges = path.ranges.map((range, index) => {
+    const { f0, f1 } = resolved[index];
+    // Each edge can move by the merge distance, so a Zone too short to stay a Zone keeps both of its edges.
+    if (Math.abs(f1 - f0) * sampled.length <= 3 * KNOT_MERGE_DISTANCE_M) return range;
+    const start = place(f0), end = place(f1);
+    const { d0: _start, d1: _end, ...rest } = range;
+    return {
+      ...rest, anchor: "wp" as const, f0: start.fraction, f1: end.fraction,
+      w0: start.waypoint, t0: start.local, w1: end.waypoint, t1: end.local,
+    };
+  });
+  return shared ? { ...path, targets, ranges } : path;
 }
 
 function nearestFractionIndex(samples: PlannerResult["samples"], fraction: number): number {
@@ -65,7 +150,6 @@ function localVelocityLimitsForViolations(
     const ratio = Math.max(0.05, Math.min(0.99,
       (violation.limit / violation.measured) ** exponent * safetyFactor,
     ));
-    const centerLimit = Math.abs(base.samples[center].velocityMps) * ratio;
     const radius = violation.kind === "drivetrain-acceleration" || violation.kind === "angular-acceleration" || violation.kind === "electrical-power"
       ? 8
       : 3;
@@ -73,8 +157,7 @@ function localVelocityLimitsForViolations(
       const index = center + offset;
       if (index <= 0 || index >= limits.length - 1) continue;
       const blend = Math.abs(offset) / (radius + 1);
-      const localLimit = centerLimit
-        + (Math.abs(base.samples[index].velocityMps) - centerLimit) * blend;
+      const localLimit = repairedSpeed(Math.abs(base.samples[index].velocityMps), Math.abs(base.samples[center].velocityMps), ratio, blend);
       if (localLimit < limits[index] - 1e-6) {
         limits[index] = Math.max(0, localLimit);
         changed = true;
@@ -115,6 +198,7 @@ export const planners: Record<TrajectoryPlannerId, TrajectoryPlanner> = {
 
 /**
  * Shared front end of fixed-path planning: drops legacy timing priority,
+ * drops heading modes that a tank robot cannot follow, aligns targets and Zone edges that all but touch,
  * clamps limits to the robot's physical capability, and removes waits from
  * the moving solve (stationary actions re-insert them afterwards).
  */
@@ -122,7 +206,10 @@ export function canonicalPlanningInput(input: PlannerInput): {
   physicalInput: PlannerInput;
   planningInput: PlannerInput;
 } {
-  const canonicalPath = withoutLegacyTimingPriority(input.path);
+  const canonicalPath = alignCloseFeatures(
+    withDrivableHeadings(withoutLegacyTimingPriority(input.path), input.robot),
+    input.samplesPerSegment ?? DEFAULT_SAMPLES_PER_SEGMENT,
+  );
   const physicalInput = physicalPlannerInput(canonicalPath === input.path ? input : { ...input, path: canonicalPath });
   const { path } = physicalInput;
   const hasStationaryPause = path.waypoints.some((waypoint) => waypoint.turnInPlace || (waypoint.wait ?? 0) > 0);
@@ -197,7 +284,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
           || rotated.optimization?.status === "equivalent");
       if (validatesRotatedTrajectory) {
         let validation = validateOptimizedTrajectory(planningInput, rotated.samples, {
-          angularKinematics: "sample",
+          angularKinematics: "sample", exportedTurns: true,
         });
         let rotationError = rotated.diagnostics.find((issue) => issue.severity === "error");
         for (let attempt = 0; attempt < 10 && (validation.violations.length > 0 || rotationError); attempt += 1) {
@@ -214,7 +301,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
           timingBase = retimed;
           rotated = applyRotationPriority(path, timingBase, robot);
           validation = validateOptimizedTrajectory(planningInput, rotated.samples, {
-            angularKinematics: "sample",
+            angularKinematics: "sample", exportedTurns: true,
           });
           rotationError = rotated.diagnostics.find((issue) => issue.severity === "error");
         }
@@ -226,7 +313,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
           for (let timingScale = 0.9; timingScale >= minimumScale; timingScale *= 0.9) {
             const slowed = applyRotationPriority(path, scaleTrajectoryTiming(timingBase, timingScale), robot);
             const slowedValidation = validateOptimizedTrajectory(planningInput, slowed.samples, {
-              angularKinematics: "sample",
+              angularKinematics: "sample", exportedTurns: true,
             });
             const slowedRotationError = slowed.diagnostics.find((issue) => issue.severity === "error");
             if (slowedValidation.violations.length === 0 && !slowedRotationError) {
@@ -298,7 +385,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
               samplesPerSegment: (planningInput.samplesPerSegment ?? DEFAULT_SAMPLES_PER_SEGMENT) * 2,
             });
             const profiledValidation = validateOptimizedTrajectory(
-              input,
+              physicalInput,
               fixedPathSamples(profiled),
               { angularKinematics: "sample" },
             );

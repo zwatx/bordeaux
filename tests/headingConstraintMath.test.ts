@@ -6,7 +6,9 @@ import { buildCanonicalPathState } from "../src/core/planners/pathState";
 import type { PlannerInput, TrajectorySample } from "../src/core/types";
 import { buildDenseValidationSamples, remapTiming } from "../src/core/planners/optimizedTrajectory";
 import { solveReachabilityProfile } from "../src/core/planners/reachability";
+import { PM } from "../src/core/math/pm";
 import { getPlanner } from "../src/core/planners";
+import { optimizeFixedGeometryFinal } from "../src/core/planners/fixedGeometryFinal";
 import { validateOptimizedTrajectory } from "../src/core/planners/trajectoryValidation";
 import turnFixture from "./fixtures/rotation-target-turn.json";
 
@@ -92,7 +94,7 @@ describe("heading constraint math", () => {
     const minimum = Math.min(...result.samples.filter((sample) => sample.f > 0.48 && sample.f < 0.64)
       .map((sample) => sample.velocityMps / 0.3048));
     expect(minimum).toBeGreaterThan(4.5);
-    expect(result.totalTimeS).toBeLessThan(5);
+    expect(result.totalTimeS).toBeLessThan(4.85);
     expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
     for (const multiplier of [2, 4, 8]) {
       const dense = buildDenseValidationSamples(input, result.samples,
@@ -125,6 +127,157 @@ describe("heading constraint math", () => {
     const braking = result.samples.filter((sample) => sample.f > 0.85);
     expect(braking.every((sample, index) => !index || sample.velocityMps <= braking[index - 1].velocityMps)).toBe(true);
     expect(result.samples.at(-1)!.headingRad).toBeCloseTo(2 * Math.PI, 6);
+  });
+
+  it("plans the angular velocity beside a stop for the speed there, not for a heading jump at the stop", () => {
+    // 1 rad of turn per metre, accelerating from rest and braking to rest at 2 m/s².
+    const speeds = [0, 1, Math.SQRT2, 1, 0];
+    const samples: TrajectorySample[] = [0, 0.25, 0.5, 0.75, 1].map((s, i) => ({
+      i, s, f: s, x: s, y: 0, t: 0, headingRad: s, velocityMps: 0, accelerationMps2: 0, angularVelocityRadps: 0, curvatureInvM: 0,
+    }));
+    for (const jump of [0, 1.2]) {
+      const jumped = samples.map((sample, index) => index === 0 ? { ...sample, headingRad: -jump } : sample);
+      const timed = remapTiming(jumped, speeds);
+      expect(timed[1].angularVelocityRadps).toBeCloseTo(1, 12);
+      expect(timed[3].angularVelocityRadps).toBeCloseTo(1, 12);
+      expect(timed[0].angularVelocityRadps).toBe(0);
+      expect(timed[4].angularVelocityRadps).toBe(0);
+    }
+  });
+
+  it.each([
+    ["a grid sample", 20],
+    ["a waypoint", 56],
+  ])("plans the same time when a heading target or Zone edge all but touches %s", (_place, sampleIndex) => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "targets";
+    path.waypoints = buildWaypoints([{ x: -3, y: 0, theta: 0 }, { x: 0, y: 1 }, { x: 3, y: 0, theta: 90 }]);
+    path.waypoints[1].thetaOn = false;
+    path.markers = [];
+    const duration = (targets: typeof path.targets, ranges: typeof path.ranges) => {
+      const result = getPlanner("profiledSpline").generate({ path: { ...path, targets, ranges }, robot: project.robot });
+      expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
+      return result.totalTimeS;
+    };
+    const geometry = PM.sample(path.waypoints, 56, true);
+    const fraction = geometry.pts[sampleIndex].s / geometry.length;
+    const target = (f: number) => duration([{ f, deg: 40 }], []);
+    const zone = (f0: number) => duration([], [{ f0, f1: 0.8, anchor: "param", maxVel: 1.5 }]);
+    for (const offsetM of [-3e-5, -2e-6, -1e-8, 1e-8, 5e-7, 2e-6, 1e-5, 3e-5]) {
+      const near = fraction + offsetM / geometry.length;
+      expect(target(near), `target ${offsetM} m away`).toBeCloseTo(target(fraction), 3);
+      expect(zone(near), `Zone ${offsetM} m away`).toBeCloseTo(zone(fraction), 3);
+    }
+  });
+
+  it("does not slow down for a heading target on a waypoint, whose fraction shifts with sampling density", () => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "targets";
+    path.waypoints = buildWaypoints([
+      { x: -3.73, y: 0.92, theta: 32 }, { x: -1.81, y: -0.31, theta: 0 }, { x: -0.28, y: 0.97, theta: -177 },
+    ]);
+    path.waypoints[0].rotationDirection = "cw";
+    path.waypoints[1].thetaOn = false;
+    path.markers = [];
+    path.ranges = [];
+    const geometry = PM.sample(path.waypoints, 56, true);
+    const duration = (offsetM: number) => {
+      path.targets = [{ f: (geometry.pts[56].s + offsetM) / geometry.length, deg: -58 }];
+      return getPlanner("profiledSpline").generate({ path, robot: project.robot }).totalTimeS;
+    };
+    for (const offsetM of [-5e-5, 0, 2e-6, 5e-5]) expect(duration(offsetM)).toBeLessThan(duration(0.003) * 1.03);
+  });
+
+  it.each([-9e-5, -3e-5, -5e-6, 3e-5, 9e-5])("accepts the final plan when a target or Zone edge is %s m from a waypoint", (offsetM) => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "targets";
+    path.waypoints = buildWaypoints([{ x: -3, y: 0, theta: 0 }, { x: 0, y: 1 }, { x: 3, y: 0, theta: 90 }]);
+    path.waypoints[1].thetaOn = false;
+    path.markers = [];
+    const geometry = PM.sample(path.waypoints, 56, true);
+    const near = (geometry.pts[56].s + offsetM) / geometry.length;
+    const features: Array<Pick<typeof path, "targets" | "ranges">> = [
+      { targets: [{ f: near, deg: 40 }], ranges: [] },
+      { targets: [], ranges: [{ f0: near, f1: 0.8, anchor: "param", maxVel: 1 }] },
+      { targets: [], ranges: [{ f0: 0.2, f1: near, anchor: "param", maxVel: 1 }] },
+    ];
+    for (const feature of features) {
+      const result = optimizeFixedGeometryFinal({ path: { ...path, ...feature }, robot: project.robot });
+      expect(result.optimization?.fallback).toBe(false);
+      expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
+    }
+  });
+
+  it.each(["cw", "ccw"] as const)("still plans a %s target just before a waypoint", (rotationDirection) => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "targets";
+    path.waypoints = buildWaypoints([{ x: -3, y: 0, theta: 0 }, { x: 0, y: 1, theta: 40 }, { x: 3, y: 0, theta: 90 }]);
+    path.markers = [];
+    path.ranges = [];
+    const geometry = PM.sample(path.waypoints, 56, true);
+    path.targets = [{ f: (geometry.pts[56].s - 5e-5) / geometry.length, deg: 40, rotationDirection }];
+    const result = getPlanner("profiledSpline").generate({ path, robot: project.robot });
+    expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
+    expect(result.totalTimeS).toBeLessThan(3.5);
+  });
+
+  it("does not mistake the curve leaving a tangent stop for a heading jump on arrival", () => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "manual";
+    path.markers = [];
+    path.targets = [];
+    path.ranges = [];
+    path.waypoints = buildWaypoints([{ x: 0, y: 0, theta: 0 }, { x: 1, y: 0, theta: 0, stop: true }, { x: 2, y: 0, theta: 60 }]);
+    // Facing holds still up to the stop and turns only after it.
+    const heading = (s: number) => s <= 1 ? 0 : s - 1;
+    const samples = remapTiming(
+      Array.from({ length: 21 }, (_, i): TrajectorySample => ({
+        i, s: i / 10, f: i / 20, x: i / 10, y: 0, t: 0, headingRad: heading(i / 10), velocityMps: 0,
+        accelerationMps2: 0, angularVelocityRadps: 0, curvatureInvM: 0,
+      })),
+      Array.from({ length: 21 }, (_, i) => Math.sqrt(4 * Math.min(i % 10, 10 - (i % 10)) / 10) * (i % 10 ? 1 : 0)),
+    );
+    const dense = buildDenseValidationSamples({ path, robot: project.robot }, samples, 10, 8);
+    for (const sample of dense.filter((candidate) => candidate.s <= 1)) expect(sample.headingRad).toBeCloseTo(0, 9);
+  });
+
+  it.each([45, 90, 175])("turns %s degrees into a tangent segment without stopping", (jump) => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "manual";
+    path.markers = [];
+    path.targets = [];
+    path.ranges = [];
+    path.waypoints = buildWaypoints([{ x: -2, y: 0, theta: jump }, { x: 0, y: 0, theta: jump }, { x: 2, y: 0, theta: 0 }]);
+    path.waypoints[1].segmentHeadingMode = "tangent";
+    const result = getPlanner("profiledSpline").generate({ path, robot: project.robot });
+    expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
+    expect(Math.min(...result.samples.slice(5, -5).map((sample) => sample.velocityMps))).toBeGreaterThan(0.2);
+    expect(result.totalTimeS).toBeLessThan(4);
+  });
+
+  it("does not time a robot that keeps turning through a stop as if it turned in place there", () => {
+    const project = createDemoProject();
+    const path = project.paths[0];
+    path.headingMode = "manual";
+    path.markers = [];
+    path.waypoints = buildWaypoints([
+      { x: -3, y: 0, theta: 0 }, { x: 0, y: 0, theta: 45, stop: true }, { x: 3, y: 0, theta: 90 },
+    ]);
+    const timed = (theta: number) => {
+      path.waypoints[1].theta = theta;
+      path.waypoints[2].theta = theta * 2;
+      return getPlanner("profiledSpline").generate({ path, robot: project.robot });
+    };
+    const turning = timed(45), straight = timed(0);
+    expect(turning.stationaryActions ?? []).toEqual([]);
+    expect(turning.optimization?.refinementPasses).toBe(0);
+    expect(turning.totalTimeS).toBeLessThan(straight.totalTimeS * 1.05);
   });
 
   it("preserves an already exact heading law when inserting optimization boundaries", () => {

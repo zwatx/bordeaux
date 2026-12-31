@@ -1,6 +1,5 @@
 import type { PlannerInput, PlannerOptimizationDiagnostics, PlannerResult } from "../types";
-import { physicalPlannerInput } from "../robotLimits";
-import { fixedPathSamples, getPlanner } from "./index";
+import { canonicalPlanningInput, fixedPathSamples, getPlanner } from "./index";
 import { DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
 import { insertOptimizationBoundaries } from "./optimizationConstraints";
 import { buildDenseValidationSamples } from "./optimizedTrajectory";
@@ -53,7 +52,7 @@ export function invariantFailure(input: PlannerInput, interactive: PlannerResult
   }
   const samplesPerSegment = (input.samplesPerSegment ?? DEFAULT_SAMPLES_PER_SEGMENT)
     * (2 ** (candidate.optimization?.refinementPasses ?? 0));
-  const physicalInput = physicalPlannerInput({ ...input, samplesPerSegment });
+  const { physicalInput } = canonicalPlanningInput({ ...input, samplesPerSegment });
   const { path, robot } = physicalInput;
   const referenceSeed = profiledSplineOptimizationSeed(physicalInput);
   const fixedGeometryReference = {
@@ -203,7 +202,7 @@ function denselyValidated(input: PlannerInput, result: PlannerResult): FinalVali
     const timedSamples = fixedPathSamples(movingResult);
     const samplesPerSegment = (input.samplesPerSegment ?? DEFAULT_SAMPLES_PER_SEGMENT)
       * (2 ** (result.optimization?.refinementPasses ?? 0));
-    const physicalInput = physicalPlannerInput(input);
+    const { physicalInput } = canonicalPlanningInput(input);
     const samples = buildDenseValidationSamples(physicalInput, timedSamples, samplesPerSegment);
     const validation = validateOptimizedTrajectory(physicalInput, samples, { angularKinematics: "sample" });
     return {

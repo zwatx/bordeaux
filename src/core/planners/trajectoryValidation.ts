@@ -19,6 +19,8 @@ import { minimumBusVoltage } from "../electricalPower";
 import { driveContacts } from "../loadTransfer";
 import { peakMechanismCurrent, electricalConfigurationError, physicalPlannerInput, robotHardLimits } from "../robotLimits";
 import { pathCommandReserveA } from "../commandLoads";
+import { wrapRadians } from "../math/angles";
+import { exportedPeakTurnRate, exportedTurnSteps } from "../math/turnRate";
 
 const EPSILON = 1e-9;
 const DEG = Math.PI / 180;
@@ -57,6 +59,8 @@ export interface TrajectoryValidationOptions {
   skipAngularFromIndex?: number;
   skipAngularIntervals?: readonly boolean[];
   angularKinematics?: "path" | "sample";
+  /** The samples are the ones a robot file is made from, so also check the turns it adds between them. */
+  exportedTurns?: boolean;
 }
 
 function tolerance(limit: number, absolute = 1e-3, relative = 2e-3): number {
@@ -170,7 +174,7 @@ export function validateOptimizedTrajectory(
   const hasModules = driveContacts(input.robot).length > 0;
   const ranges = effectiveRanges(input.path, samples, state.totalDistanceM);
   const stationaryTurnBoundary = (index: number) => (
-    isStationaryHeadingTransition(input.path, state.points[index], state.points[index + 1]?.headingRad)
+    isStationaryHeadingTransition(input.path, state.points, index)
   );
   const skipsAngularAt = (index: number) => Boolean(options.skipAngular)
     || Boolean(skipAngularIntervals[index - 1] || skipAngularIntervals[index])
@@ -319,14 +323,47 @@ export function validateOptimizedTrajectory(
     // Both traces must honor signed acceleration/deceleration through reversals.
     if (usesSampleAngularKinematics && !skipsAngularForInterval(index) && after.t > before.t + EPSILON) {
       const angular = angularLimitsForInterval(input, ranges, before.f, after.f);
-      const previous = before.angularVelocityRadps;
-      const current = after.angularVelocityRadps;
-      const reversing = previous * current < 0;
-      const limit = reversing ? Math.min(angular.acceleration, angular.deceleration)
-        : Math.abs(current) > Math.abs(previous) ? angular.acceleration : angular.deceleration;
-      const measured = Math.abs(current - previous) / (after.t - before.t);
-      if (measured > limit * 1.02 + EPSILON) {
-        pushViolation(violations, "angular-acceleration", index + 1, measured, limit, true, "Sample angular acceleration");
+      const whole = { from: before.angularVelocityRadps, to: after.angularVelocityRadps, durationS: after.t - before.t };
+      // The robot file bends the rate between these samples to reach the planned heading, which takes extra acceleration.
+      const worst = [whole, ...(options.exportedTurns ? exportedTurnSteps(before, after) : [])].map(({ from, to, durationS }) => {
+        const limit = from * to < 0 ? Math.min(angular.acceleration, angular.deceleration)
+          : Math.abs(to) > Math.abs(from) ? angular.acceleration : angular.deceleration;
+        return { limit, measured: Math.abs(to - from) / durationS };
+      }).reduce((most, next) => next.measured * most.limit > most.measured * next.limit ? next : most);
+      if (worst.measured > worst.limit * 1.02 + EPSILON) {
+        pushViolation(violations, "angular-acceleration", index + 1, worst.measured, worst.limit, true, "Sample angular acceleration");
+        refinableIntervals.add(index);
+      }
+      const peak = options.exportedTurns ? exportedPeakTurnRate(before, after) : 0;
+      if (peak > angular.velocity + tolerance(angular.velocity, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, peak, angular.velocity, true, "Exported angular velocity");
+        refinableIntervals.add(index);
+      }
+    }
+    // The robot is still at a stop that turns it, so the driven intervals on either side start and end without turning.
+    // An automatic turn happens after arrival and ends at the next sample's heading. A turn in place ends at its own
+    // heading, which the stop's sample can already hold, so the interval before it is not checked.
+    const turnInPlace = (at: number) => input.path.waypoints[state.points[at].waypointIndex!]?.turnInPlace;
+    const arrives = stationaryTurnBoundary(index + 1), departs = stationaryTurnBoundary(index);
+    if (usesSampleAngularKinematics && !options.skipAngular && distance > EPSILON && after.t > before.t + EPSILON
+      && (arrives ? !departs && !turnInPlace(index + 1) : departs && options.exportedTurns)) {
+      const turn = departs ? turnInPlace(index) : undefined;
+      const departureHeading = turn ? turn.headingDeg * DEG + (input.path.driveBackward ? Math.PI : 0) : after.headingRad;
+      const from = departs ? { ...before, headingRad: departureHeading, angularVelocityRadps: 0 } : before;
+      const to = arrives ? { ...after, angularVelocityRadps: 0 } : after;
+      const where = arrives ? "arriving at" : "leaving";
+      const limits = angularLimitsForInterval(input, ranges, before.f, after.f);
+      const measured = Math.max(Math.abs(wrapRadians(to.headingRad - from.headingRad)) / (to.t - from.t),
+        options.exportedTurns ? exportedPeakTurnRate(from, to) : 0);
+      if (measured > limits.velocity + tolerance(limits.velocity, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, measured, limits.velocity, true, `Angular velocity ${where} a stop`);
+        refinableIntervals.add(index);
+      }
+      const steps = options.exportedTurns ? exportedTurnSteps(from, to) : [];
+      const acceleration = Math.max(0, ...steps.map((step) => Math.abs(step.to - step.from) / step.durationS));
+      const limit = Math.min(limits.acceleration, limits.deceleration);
+      if (acceleration > limit * 1.02 + EPSILON) {
+        pushViolation(violations, "angular-acceleration", index + 1, acceleration, limit, true, `Angular acceleration ${where} a stop`);
         refinableIntervals.add(index);
       }
     }

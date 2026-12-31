@@ -164,8 +164,9 @@ export function applyStationaryActions(path: PathDoc, result: PlannerResult, rob
       const implicitTurnHeading = !waypoint.turnInPlace
         && isStationaryHeadingTransition(
           path,
-          state.points[boundary],
-          movingIndex === null ? undefined : result.samples[movingIndex].headingRad,
+          state.points,
+          boundary,
+          movingIndex ?? undefined,
         )
         && movingIndex !== null
         ? result.samples[movingIndex].headingRad
