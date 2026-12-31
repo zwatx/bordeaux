@@ -2820,7 +2820,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const recoveredFromRef = useRef(recoveredFrom); recoveredFromRef.current = recoveredFrom;
     const departureDeps = useRef(null);
     departureDeps.current = {
-      api: lifecycle, channel: checkpointChannel, transitionRef: projectTransitionRef, takeTransition, releaseTransition,
+      api: lifecycle, readSession: readBoundSession, channel: checkpointChannel, transitionRef: projectTransitionRef, takeTransition, releaseTransition,
       enqueue: enqueuePersistence, invalidateScheduledAutosave, scheduleAutosave, finishEdit, flushProjectDraft, nextRevision: nextSnapshotRevision,
       capture: () => ({ project: projectRef.current, editRevision: editStore.getRevision(), draftGeneration: draftInputGeneration.current, materialized: materializeProject(),
         epoch: documentEpoch.current, sourceSaves: sourceSaves.current }),

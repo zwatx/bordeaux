@@ -79,7 +79,7 @@ export function useProjectDeparture(deps) {
     const d = deps.current;
     advance(entry, terminal);
     entry.recovery = terminal.recovery === 'saved' && terminal.recoveryReceipt ? terminal.recoveryReceipt : null;
-    const session = await Promise.resolve(d.api.getProjectSession()).catch(() => null);
+    const session = await d.readSession().catch(() => null);
     if (active.current !== entry) return;
     const restored = d.restored(), untitled = terminal.source === 'unavailable' && d.isUntitled();
     const outcome = {
