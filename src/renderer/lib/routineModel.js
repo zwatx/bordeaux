@@ -1,6 +1,7 @@
 import { routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
+import { turnBetween } from "../../core/math/turnRate";
 import { PM } from "./pathMath";
 import { createRoutineNodeId } from "../../core/project/ids";
 import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
@@ -352,15 +353,11 @@ import { groupDriveUsage, groupHasDrive, isRoutineMotion, parallelDriveConflict,
     }
     const after = samples[low], before = samples[low - 1];
     const ratio = Math.max(0, Math.min(1, (time - before.t) / Math.max(1e-9, after.t - before.t)));
-    const headingDelta = Math.atan2(
-      Math.sin(after.headingRad - before.headingRad),
-      Math.cos(after.headingRad - before.headingRad),
-    );
     const lerp = (first, second) => first + (second - first) * ratio;
     return {
       x: lerp(before.x, after.x),
       y: lerp(before.y, after.y),
-      heading: before.headingRad + headingDelta * ratio,
+      heading: turnBetween(before, after, ratio).headingRad,
       speed: lerp(before.velocityMps, after.velocityMps),
       s: lerp(before.s, after.s),
       f: lerp(before.f, after.f),

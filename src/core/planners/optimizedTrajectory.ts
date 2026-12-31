@@ -305,13 +305,11 @@ function nearestFractionIndex(samples: readonly TrajectorySample[], fraction: nu
 }
 
 /**
- * The speed limit that repairs a violation for a sample near it: `centerSpeed * ratio` at the violation, blending back to
- * the sample's own speed as `blend` goes from 0 to 1. Beside a stop, the violation's own speed is zero and says nothing
- * about how fast to drive up to it, so the sample's speed is scaled instead.
+ * The speed limit that repairs a violation nearby: the sample's own speed, scaled by `ratio` at the violation and less
+ * as `blend` goes from 0 to 1. Scaling the violation's speed instead would drag the samples beside a stop down to it.
  */
-export function repairedSpeed(speed: number, centerSpeed: number, ratio: number, blend: number) {
-  const slowed = (centerSpeed > 1e-6 ? centerSpeed : speed) * ratio;
-  return slowed + (speed - slowed) * blend;
+export function repairedSpeed(speed: number, ratio: number, blend: number) {
+  return speed * (ratio + (1 - ratio) * blend);
 }
 
 function locallyRetimeViolations(
@@ -347,7 +345,7 @@ function locallyRetimeViolations(
         const index = center + offset;
         if (index <= 0 || index >= velocityLimits.length - 1) continue;
         const blend = Math.abs(offset) / (radius + 1);
-        const localLimit = repairedSpeed(Math.abs(samples[index].velocityMps), Math.abs(samples[center].velocityMps), Math.sqrt(ratio) * 0.97, blend);
+        const localLimit = repairedSpeed(Math.abs(samples[index].velocityMps), Math.sqrt(ratio) * 0.97, blend);
         const next = Math.max(0, localLimit);
         if (next < velocityLimits[index] - 1e-6) {
           velocityLimits[index] = next;

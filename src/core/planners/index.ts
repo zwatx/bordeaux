@@ -16,7 +16,7 @@ import { planningRobotForPath } from "../commandLoads";
 import { validateOptimizedTrajectory } from "./trajectoryValidation";
 import { assertSampleBudget, DEFAULT_SAMPLES_PER_SEGMENT } from "./limits";
 import { rememberByInput } from "./rememberByInput";
-import { effectiveRanges, featureFraction, KNOT_MERGE_DISTANCE_M, waypointAnchorFraction, waypointFracs } from "../math/pathRanges";
+import { effectiveRanges, featureFraction, KNOT_MERGE_DISTANCE_M, waypointFracs } from "../math/pathRanges";
 import { PM } from "../math/pm";
 import { wrapDegrees } from "../math/angles";
 import { waypointHeadingSemantics } from "../math/waypointHeading";
@@ -85,13 +85,6 @@ function alignCloseFeatures(path: PlannerInput["path"], samplesPerSegment: numbe
   };
   // Distances shift with sampling density in the same way, so they are anchored to the waypoints too.
   let shared = [...path.targets, ...path.ranges].some((feature) => feature.anchor === "dist");
-  path.ranges.forEach((range) => {
-    if (range.anchor !== "wp") return;
-    for (const [waypoint, local] of [[range.w0, range.t0], [range.w1, range.t1]]) {
-      if (waypoint === undefined || local === undefined) continue;
-      positions.push({ fraction: waypointAnchorFraction(waypointFractions, waypoint, local), waypoint, local, directed: false });
-    }
-  });
   const place = (fraction: number, target?: PlannerInput["path"]["targets"][number]) => {
     const directed = target !== undefined && isDirected(target);
     const near = positions.filter((position) => Math.abs(position.fraction - fraction) * sampled.length <= KNOT_MERGE_DISTANCE_M);
@@ -119,7 +112,6 @@ function alignCloseFeatures(path: PlannerInput["path"], samplesPerSegment: numbe
   ));
   const resolved = effectiveRanges(path, sampled);
   const ranges = path.ranges.map((range, index) => {
-    if (range.anchor === "wp") return range;
     const { f0, f1 } = resolved[index];
     // Each edge can move by the merge distance, so a Zone too short to stay a Zone keeps both of its edges.
     if (Math.abs(f1 - f0) * sampled.length <= 3 * KNOT_MERGE_DISTANCE_M) return range;
@@ -165,7 +157,7 @@ function localVelocityLimitsForViolations(
       const index = center + offset;
       if (index <= 0 || index >= limits.length - 1) continue;
       const blend = Math.abs(offset) / (radius + 1);
-      const localLimit = repairedSpeed(Math.abs(base.samples[index].velocityMps), Math.abs(base.samples[center].velocityMps), ratio, blend);
+      const localLimit = repairedSpeed(Math.abs(base.samples[index].velocityMps), ratio, blend);
       if (localLimit < limits[index] - 1e-6) {
         limits[index] = Math.max(0, localLimit);
         changed = true;

@@ -129,6 +129,47 @@ describe("heading targets and Zones", () => {
     expect(plan(planned).totalTimeS).toBeLessThan(4);
   });
 
+  it("does not spin past a target when the next one turns back right after it", () => {
+    const planned = input([{ x: -2, y: 0, theta: 0 }, { x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 0 }]);
+    planned.path.waypoints[0].segmentHeadingMode = "tangent";
+    planned.path.waypoints[1].thetaOn = false;
+    planned.path.targets = [{ f: 0.5, deg: 90 }, { f: 0.505, deg: 0 }];
+    const headings = plan(planned).samples.map((sample) => sample.headingRad / DEG);
+    expect(Math.max(...headings)).toBeLessThan(100);
+    expect(Math.min(...headings)).toBeGreaterThan(-10);
+  });
+
+  it("turns over a distance into a tangent-facing segment that leaves in another direction", () => {
+    const planned = input([{ x: -2, y: 0, theta: 0 }, { x: 0, y: 0, theta: 0 }, { x: 0, y: 2, theta: 0 }], { headingMode: "manual" });
+    planned.path.waypoints.forEach((waypoint) => { waypoint.segType = "line"; });
+    planned.path.waypoints[1].segmentHeadingMode = "tangent";
+    // Turning 90 degrees between two samples takes 7.4 s.
+    expect(plan(planned).totalTimeS).toBeLessThan(4);
+  });
+
+  it("keeps the exported turn within the limits on arrival at a stop", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 0, stop: true }, { x: 2, y: 2, theta: 0 }]);
+    planned.path.waypoints.forEach((waypoint) => { waypoint.segType = "line"; });
+    Object.assign(planned.path.waypoints[1], { thetaOn: true, segmentHeadingMode: "tangent" });
+    planned.path.targets = [{ f: 0.49975, deg: 60 }];
+    const { samples } = plan(planned);
+    const exported = densifyRobotSamples(samples, samples.map((sample) => sample.headingRad)).samples;
+    const { maxAngVel, maxAngAccel } = planned.path.constraints;
+    exported.slice(1).forEach((sample, index) => {
+      const previous = exported[index], durationS = sample.t - previous.t;
+      expect(Math.abs(sample.angularVelocityRadps) / DEG).toBeLessThan(maxAngVel * 1.02);
+      if (durationS > 1e-6) expect(Math.abs(sample.angularVelocityRadps - previous.angularVelocityRadps) / DEG / durationS).toBeLessThan(maxAngAccel * 1.03);
+    });
+  });
+
+  it("joins a Zone edge saved a hair past a waypoint to that waypoint", () => {
+    const planned = input([{ x: 0, y: 0, theta: 0 }, { x: 2, y: 0, theta: 70 }, { x: 4, y: 0, theta: 180 }]);
+    planned.path.waypoints[1].thetaOn = true;
+    const timeWith = (t0: number) => plan({ ...planned, path: { ...planned.path,
+      ranges: [{ f0: 0.5, f1: 0.85, anchor: "wp", w0: 1, t0, w1: 1, t1: 0.7, maxAngAccel: 80 }] } }).totalTimeS;
+    expect(timeWith(0.0000125)).toBeCloseTo(timeWith(0), 3);
+  });
+
   it("plans a Zone saved as distances like the same one saved as fractions", () => {
     const planned = input([{ x: 0, y: 0, theta: 40 }, { x: 1.2, y: 1.5, theta: -60 }, { x: 3.9, y: 0.2, theta: -130 }]);
     const { length } = PM.sample(planned.path.waypoints, 56, true);

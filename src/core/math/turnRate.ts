@@ -32,3 +32,18 @@ export function exportedTurnSteps(before: TurnSample, after: TurnSample) {
   return divisions < 2 ? [{ from: start, to: end, durationS }]
     : [{ from: start, to: start + step + bend, durationS }, { from: end - step + bend, to: end, durationS }];
 }
+
+/**
+ * The heading and angular velocity at time share `ratio` of an interval, on the smooth curve that the exported steps
+ * follow. Playback uses it so that the robot on screen turns like the one that runs the file.
+ */
+export function turnBetween(before: TurnSample, after: TurnSample, ratio: number) {
+  const duration = after.t - before.t, turned = wrapRadians(after.headingRad - before.headingRad);
+  const start = before.angularVelocityRadps, change = after.angularVelocityRadps - start;
+  if (!(duration > 0)) return { headingRad: before.headingRad + turned * ratio, angularVelocityRadps: start + change * ratio };
+  const missingRate = turned / duration - start - change / 2;
+  return {
+    headingRad: before.headingRad + duration * ratio * (start + change * ratio / 2 + missingRate * ratio * (3 - 2 * ratio)),
+    angularVelocityRadps: start + change * ratio + 6 * missingRate * ratio * (1 - ratio),
+  };
+}

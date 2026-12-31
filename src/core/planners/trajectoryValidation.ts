@@ -340,10 +340,18 @@ export function validateOptimizedTrajectory(
     if (usesSampleAngularKinematics && !options.skipAngular && distance > EPSILON
       && stationaryTurnBoundary(index + 1) && !stationaryTurnBoundary(index)
       && !input.path.waypoints[state.points[index + 1].waypointIndex!]?.turnInPlace && after.t > before.t + EPSILON) {
-      const limit = angularLimitsForInterval(input, ranges, before.f, after.f).velocity;
-      const measured = Math.abs(wrapRadians(after.headingRad - before.headingRad)) / (after.t - before.t);
-      if (measured > limit + tolerance(limit, 2e-3, 0.02)) {
-        pushViolation(violations, "angular-velocity", index + 1, measured, limit, true, "Angular velocity arriving at a stop");
+      const limits = angularLimitsForInterval(input, ranges, before.f, after.f);
+      const steps = options.exportedTurns ? exportedTurnSteps(before, { ...after, angularVelocityRadps: 0 }) : [];
+      const measured = Math.max(Math.abs(wrapRadians(after.headingRad - before.headingRad)) / (after.t - before.t),
+        ...steps.map(({ from, to }) => Math.max(Math.abs(from), Math.abs(to))));
+      if (measured > limits.velocity + tolerance(limits.velocity, 2e-3, 0.02)) {
+        pushViolation(violations, "angular-velocity", index + 1, measured, limits.velocity, true, "Angular velocity arriving at a stop");
+        refinableIntervals.add(index);
+      }
+      const acceleration = Math.max(0, ...steps.map(({ from, to, durationS }) => Math.abs(to - from) / durationS));
+      const limit = Math.min(limits.acceleration, limits.deceleration);
+      if (acceleration > limit * 1.02 + EPSILON) {
+        pushViolation(violations, "angular-acceleration", index + 1, acceleration, limit, true, "Angular acceleration arriving at a stop");
         refinableIntervals.add(index);
       }
     }
