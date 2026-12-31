@@ -1,6 +1,7 @@
 import { routineChildLists as childLists, routineGroupChildError } from "../../core/routineChildren";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
-import { commandInvocationValueErrors, robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
+import { commandArgumentsMismatch } from "./commandArguments";
+import { robotParameterValueError, robotSchemaValueError } from "../../core/robotCommands";
 import { PM } from "./pathMath";
 import { createRoutineNodeId } from "../../core/project/ids";
 import { routineCommandStepRunS, routineStepTimedByRunTime } from "../../core/commandLoads";
@@ -923,7 +924,11 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
       if (isRoutineMotion(node)) {
         if (node.type === 'generateAndFollow' && !node.pathResult?.trim()) add(node, 'path-result-missing', 'Enter the path result name.');
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
-        else if (!catalog?.commands?.some(command => command.id === node.invocation.commandId)) add(node, 'command-unavailable', unavailable('command'));
+        else {
+          const command = catalog?.commands?.find(command => command.id === node.invocation.commandId);
+          if (!command) add(node, 'command-unavailable', unavailable('command'));
+          else if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
+        }
         return;
       }
       if (node.type === 'decision') predicate(node, { conditionId: node.cond });
@@ -934,7 +939,7 @@ export const AUTO = { childLists, locate, checkEdit, editRoutine, analyze, flowS
         if (!node.invocation?.commandId) add(node, 'command-missing', 'Choose a robot command.');
         const command = catalog?.commands?.find(command => command.id === node.invocation?.commandId);
         if (node.invocation?.commandId && !command) add(node, 'command-unavailable', unavailable('command'));
-        if (command?.parameters && commandInvocationValueErrors({ ...node.invocation, arguments: node.invocation.arguments || {} }, command).length) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
+        if (commandArgumentsMismatch(node.invocation, command)) add(node, 'command-arguments', 'Saved arguments no longer match this command.');
         const location = locations.get(node.id);
         const consumer = node.outputBranch || (location?.parent?.type === 'repeat' && location.parent.until?.source === 'output' && location.parent.until.nodeId === node.id);
         if (consumer && (node.ends?.endWhen || (node.ends?.timeoutS !== undefined && node.ends.onTimeout !== 'endRoutine'))) add(node, 'result-needs-completion', 'A result needs the command to finish.');

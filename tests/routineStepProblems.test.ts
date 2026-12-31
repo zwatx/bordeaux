@@ -1,11 +1,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildWaypoints, createDemoProject } from "../src/core/project/defaults";
 import { getPlanner } from "../src/core/planners";
 import type { RoutineNode } from "../src/core/types";
 // @ts-expect-error Intentional renderer JS API.
 import { AUTO } from "../src/renderer/lib/routineModel";
+// @ts-expect-error Intentional renderer JS API.
+import { commandArgumentsMismatch } from "../src/renderer/lib/commandArguments";
 // @ts-expect-error The routine inspector is a JavaScript component.
 import { StepInspector } from "../src/renderer/components/RoutineInspector";
 
@@ -30,6 +32,60 @@ describe("saved command arguments", () => {
     const { issues, markup } = inspect(shoot({ rpm: 4000 }));
     expect(issues).toEqual([]);
     expect(markup).not.toContain("Use current defaults");
+  });
+});
+
+it("agrees with export about defaults and SGL range", () => {
+  const command = catalog.commands[0], [rpm] = command.parameters;
+  const fits = (args: object, patch = {}, connector = {}) => !commandArgumentsMismatch({ commandId: "Shoot", arguments: args },
+    { ...command, labviewConnector: connector, parameters: [{ ...rpm, ...patch }] });
+  expect(fits({})).toBe(false);
+  expect(fits({}, {}, { defaults: { rpm: 3000 } })).toBe(true);
+  expect(fits({ rpm: 1e39 })).toBe(true);
+  expect(fits({ rpm: 1e39 }, { schema: { kind: "number", valueType: "SGL" } })).toBe(false);
+});
+
+it("reports a drive command's arguments with the same repair", () => {
+  const node = { id: "drive", type: "driveCommand", timeoutS: 5, invocation: { commandId: "Shoot", arguments: { removed: 1 } } };
+  const { issues, markup } = inspect(node as never);
+  expect(issues).toMatchObject([{ code: "command-arguments" }]);
+  expect(markup.match(/Saved arguments no longer match this command/g)).toHaveLength(1);
+});
+
+describe("switching a repeat between a count and an output", () => {
+  const segment = (tree: unknown): { onChange(mode: string): void } => {
+    const pending: unknown[] = [tree];
+    while (pending.length) {
+      const item = pending.pop() as { props?: { ariaLabel?: string; children?: unknown } } | unknown[] | null;
+      if (Array.isArray(item)) pending.push(...item);
+      else if (item && typeof item === "object" && item.props) {
+        if (item.props.ariaLabel === "Repeat mode") return item.props as never;
+        pending.push(...Object.values(item.props).filter((value) => value && typeof value === "object"));
+      }
+    }
+    throw new Error("Repeat mode control not found");
+  };
+  /** The mode control of a freshly mounted inspector, as after closing and reopening it. */
+  const control = (node: object, acq: object) => {
+    let tree: unknown;
+    renderToStaticMarkup(createElement(() => { tree = StepInspector({ node, routine: { id: "r", nodes: [node] }, routines: [], paths: [], issues: [], acq, run: { segs: [] }, robotProject: { catalog } }); return null; }));
+    return segment(tree);
+  };
+  it("restores the count after the inspector closes, and drops only an unfinished rule", () => {
+    const repeat = { id: "loop", type: "repeat", times: 7, nodes: [shoot({ rpm: 1 })] };
+    const set = vi.fn(), acq = { set, fixedCounts: {} };
+    control(repeat, acq).onChange("fixed");
+    expect(set).not.toHaveBeenCalled();
+    control(repeat, acq).onChange("dynamic");
+    const dynamic = { ...repeat, ...set.mock.calls[0][1] };
+    expect(dynamic.times).toBeUndefined();
+    control(dynamic, acq).onChange("fixed");
+    expect(set.mock.calls[1][1]).toEqual({ times: 7, until: undefined });
+    const until = { source: "output", nodeId: "shoot", output: "ready", operator: "eq", schema: { kind: "boolean" } };
+    control({ ...dynamic, until }, acq).onChange("fixed");
+    expect(set.mock.calls[2][1]).toEqual({ times: 7, until: undefined });
+    control({ ...dynamic, until: { ...until, value: true } }, acq).onChange("fixed");
+    expect(set.mock.calls[3][1]).toEqual({ times: 7 });
   });
 });
 

@@ -837,6 +837,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // Local preview choices: one route per branch and passes per conditional repeat. Never saved.
     const [routineOutcomes, setRoutineOutcomes] = useState({});
     const [routinePasses, setRoutinePasses] = useState({});
+    // A repeat's count while it runs until an output, by step, so switching back restores it.
+    const fixedCounts = useRef({});
     const [routineSel, setRoutineSel] = useState(null);
     // The routine's source library renders into this left-rail host while a step is added or a path changed; the flow
     // owns it, and the inspector's Change path reaches it through `routineSource`.
@@ -2181,7 +2183,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     };
     const acq = useMemo(() => ({
       outcomes: routineOutcomes,
-      passes: routinePasses,
+      passes: routinePasses, fixedCounts: fixedCounts.current,
       // Generated-fallback descendants are read-only: no edit reaches them from any surface.
       set: (id, patch) => { if (!AUTO.locate(routine, id)?.readOnly) setRoutine((r) => AUTO.update(r, id, patch)); },
       branch: branchIntent({ routine, catalog: robotProjectState.catalog, epoch: deletionEpoch, generation: branchGeneration.current }),
