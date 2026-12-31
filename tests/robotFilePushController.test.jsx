@@ -613,6 +613,31 @@ describe('robot details in a push', () => {
     expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: true });
     expect(render().preview.robotFile).toMatchObject({ status: 'changed', included: true });
   });
+  it('keeps the choice about the robot details when preparing again after a failure', async () => {
+    const { createDemoProject } = await import('../src/core/project/defaults');
+    project = createDemoProject();
+    const pathId = project.paths[0].id;
+    const c = await ready(); await c.requestPush({ kind: 'paths', pathIds: [pathId] });
+    bridge.prepareRobotFiles.mockRejectedValueOnce(new Error('Robot unreachable'));
+    const { operationId, robotFile: { included } } = render().preview;
+    await render().includeRobotFile(operationId, !included);
+    expect(render()).toMatchObject({ phase: 'failed', canRetry: true });
+    await render().retry();
+    expect(render().phase).toBe('review');
+    expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: !included });
+    render().close();
+    await render().requestPush({ kind: 'paths', pathIds: [pathId] });
+    expect(bridge.prepareRobotFiles.mock.calls.at(-1)[2]).toEqual({ robotFile: included });
+  });
+  it('opens the connection instead of the last push receipt, and keeps a waiting review', async () => {
+    await prepare();
+    render().close(); render().openConnection();
+    expect(render()).toMatchObject({ open: true, phase: 'review', preview });
+    await render().confirmPush();
+    expect(render().phase).toBe('transferred');
+    render().close(); render().openConnection();
+    expect(render()).toMatchObject({ open: true, phase: 'idle', result: null, connection });
+  });
 
   it('forgets what the robot held under the robot file after a push that included it failed', async () => {
     const { createDemoProject } = await import('../src/core/project/defaults');
