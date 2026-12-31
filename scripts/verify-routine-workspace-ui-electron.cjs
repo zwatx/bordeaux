@@ -22,7 +22,7 @@ async function focus() {
   const state = { window: win.isFocused(), contents: win.webContents.isFocused(), document: await evaluate(() => document.hasFocus()) };
   assert.deepEqual(state, { window: true, contents: true, document: true }, 'Native focus admission: ' + JSON.stringify(state));
 }
-async function click(selector, text) {
+async function click(selector, text, modifiers = []) {
   await focus();
   const point = await evaluate((selector, text) => {
     const el = [...document.querySelectorAll(selector)].find(el => el.getClientRects().length && (!text || el.textContent.trim() === text));
@@ -32,7 +32,7 @@ async function click(selector, text) {
     if (!el.contains(document.elementFromPoint(x, y))) throw Error('Obscured control: ' + selector);
     return { x, y };
   }, selector, text);
-  for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...point });
+  for (const type of ['mouseDown', 'mouseUp']) win.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...point, modifiers });
   await delay(80);
 }
 async function key(keyCode, modifiers = []) {
@@ -111,7 +111,8 @@ const pathPicker = () => evaluate(() => ({
   rows: [...document.querySelectorAll('#rt-source .rt-src-item.path')].map(el => ({ row: el.dataset.row, hint: el.querySelector('.rt-src-start')?.textContent ?? null, height: el.getBoundingClientRect().height })),
   labels: [...document.querySelectorAll('#rt-source .rt-src-label')].map(el => el.textContent),
   ghost: document.querySelector('.routine-workspace-field .routine-ghost')?.dataset.path ?? null,
-  ghostRobot: Boolean(document.querySelector('.routine-workspace-field .routine-ghost-robot')) }));
+  ghostRobot: Boolean(document.querySelector('.routine-workspace-field .routine-ghost-robot')),
+  ghostTransform: document.querySelector('.routine-workspace-field .routine-ghost-robot')?.getAttribute('transform') }));
 async function hoverRow(row) {
   const point = await evaluate((row) => { const el = document.querySelector('#rt-source [data-row="' + row + '"]'); el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; }, row);
   win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
@@ -312,6 +313,22 @@ app.whenReady().then(async () => {
       win.webContents.sendInputEvent({ type: 'mouseMove', x: 4, y: Math.round((await evaluate(() => innerHeight)) - 4) });
       await wait(async () => (await pathPicker()).ghost === null, 'leaving the row removes the ghost');
       await snapshot('insert-' + width);
+      await hoverRow('path:' + spare.id);
+      await wait(async () => (await pathPicker()).ghost === spare.id, 'hover before keeping the path library open');
+      const oldGhost = (await pathPicker()).ghostTransform;
+      await click('#rt-source [data-row="path:' + spare.id + '"]', undefined, ['meta']);
+      await wait(async () => (await source())[0].nodes.length === 3 && Boolean((await pathPicker()).rows.length), 'a modified click adds a path and keeps the library open');
+      await wait(async () => {
+        const current = await pathPicker();
+        return current.ghostRobot && current.ghostTransform !== oldGhost;
+      }, 'the kept-open picker moves the ghost start to the added path’s end');
+      win.webContents.sendInputEvent({ type: 'mouseMove', x: 4, y: Math.round((await evaluate(() => innerHeight)) - 4) });
+      await wait(async () => (await pathPicker()).ghost === null, 'moving off the library clears the ghost after a click');
+      await key('Escape');
+      await key('z', ['meta']);
+      await wait(async () => JSON.stringify(await source()) === JSON.stringify(baseline), 'undo the keep-open insertion');
+      await evaluate(() => document.querySelector('[data-id="return"] .rt-step-body').focus());
+      await key('A');
       assert.ok(await evaluate(() => {
         const pass = document.querySelector('.rt-timeline-pass-now'), step = document.querySelector('.rt-timeline-step');
         // A narrow transport leaves the pass to the flow's running row; a shown pass keeps its distance from the place.
@@ -351,6 +368,15 @@ app.whenReady().then(async () => {
       assert.equal((await source())[0].nodes[2].id, 'return', 'Shift+A inserts before the step');
       await key('z', ['meta']);
       await wait(async () => JSON.stringify(await source()) === JSON.stringify(baseline), 'exact undo of inserted-before path');
+      // The first path's own start is not a previous pose.
+      await click('[data-id="score"] .rt-step-body');
+      await click('.routine-change-path');
+      await wait(() => evaluate(() => document.activeElement?.matches('#rt-source.replace input')), 'open Change path for the first step');
+      await hoverRow('path:' + spare.id);
+      await wait(async () => (await pathPicker()).ghost === spare.id, 'hover a possible replacement for the first step');
+      const firstReplacement = await pathPicker();
+      assert.ok(firstReplacement.rows.every(row => row.hint === null) && !firstReplacement.ghostRobot, 'Replacing the first path has no preceding pose');
+      await key('Escape');
       // Change path opens the same library for the step, marks it in the flow, and replaces only its reference.
       await click('[data-id="return"] .rt-step-body');
       await click('.routine-change-path');
@@ -1060,6 +1086,7 @@ app.whenReady().then(async () => {
       await wait(() => evaluate(() => Boolean(document.querySelector('.rail-r .routine-slot-insp'))), 'slot again');
       await click('.rail-r [aria-label="Cancel adding a step"]');
       await wait(() => evaluate(() => !document.querySelector('.rt-slot') && document.querySelector('.rail-r [data-step-id]')?.dataset.stepId === 'polish-return'), 'the rail close cancels the slot');
+      assert.equal(await evaluate(() => document.activeElement?.closest('.rt-step')?.dataset.id), 'polish-return', 'The rail close returns focus to the insertion origin');
       assert.deepEqual(await source(), polishBaseline, 'A cancelled slot adds nothing');
       // Item 6: Duplicate from the row menu copies a repeat with fresh IDs right after it, its stop rule following the
       // copied command; the copy is selected and one Undo removes it.

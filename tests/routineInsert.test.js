@@ -120,7 +120,11 @@ function mount(name, initial) {
     },
     useRef: (current) => slot(() => ({ current })),
     useMemo: (read, deps) => { const cell = slot(() => ({})); if (!cell.deps || deps.some((value, index) => value !== cell.deps[index])) { cell.deps = deps; cell.value = read(); } return cell.value; },
-    useEffect: (run, deps) => { const cell = slot(() => ({})); if (deps && cell.deps && deps.every((value, index) => value === cell.deps[index])) return; cell.deps = deps; state.effects.push(run); },
+    useEffect: (run, deps) => {
+      const cell = slot(() => ({}));
+      if (deps && cell.deps && deps.every((value, index) => value === cell.deps[index])) return;
+      cell.deps = deps; state.effects.push(() => { cell.cleanup?.(); cell.cleanup = run(); });
+    },
   };
   React.useLayoutEffect = React.useEffect;
   const window = {}, focused = vi.fn();
@@ -206,6 +210,22 @@ describe('source library', () => {
   const search = (view) => view.all((node) => node.type === 'input')[0];
   const type = (view, value) => { search(view).props.onChange({ target: { value } }); view.render(); };
   const rows = (view) => view.all((node) => node.props['data-row']);
+  it('updates a hovered path preview in a kept-open library and clears it when the row disappears', () => {
+    const onPreview = vi.fn();
+    const paths = [{ id: 'a', name: 'Approach', waypoints: [{ x: 1, y: 1 }, { x: 2, y: 1 }] }];
+    const { props, view } = library({ kind: 'path', mode: 'insert', paths, onPreview });
+    const row = rows(view)[0];
+    row.props.onMouseEnter(); view.render();
+    expect(onPreview).toHaveBeenLastCalledWith('a');
+    row.props.onClick({ ctrlKey: true });
+    expect(props.onPick).toHaveBeenCalledWith(expect.objectContaining({ ref: 'a' }), { keep: true });
+    const moved = vi.fn();
+    view.render({ ...props, startPose: { x: 2, y: 1 }, onPreview: moved });
+    expect(moved).toHaveBeenLastCalledWith('a');
+    type(view, 'no matching path');
+    expect(moved).toHaveBeenLastCalledWith(null);
+  });
+
   it('names what it adds and where, and opens on the routine’s commands and closed subsystems', () => {
     const { view } = library();
     expect(view.tree.props).toMatchObject({ id: 'rt-source', 'aria-label': 'Add command' });

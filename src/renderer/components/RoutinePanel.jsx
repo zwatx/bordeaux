@@ -17,7 +17,7 @@ import { InsertStrip, SourceLibrary, initialSource } from './RoutineInsert';
 // route. A closing line states what authored control flow does next (shown when it is not obvious from the group
 // ending); those facts come from AUTO.flowSummary, never from the chosen preview route.
 // Explanations live in tooltips and the inspector. Selecting a row only changes the right inspector.
-const { useState, useRef, useEffect, useLayoutEffect, useMemo } = React;
+const { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } = React;
 const h = React.createElement;
 const { Icon } = UI;
 const A = AUTO;
@@ -618,7 +618,7 @@ export function RoutinePanel(props) {
   useEffect(() => {
     if (!open) return undefined;
     const away = (event) => {
-      if (event.target.closest?.('.rt-slot, #rt-source, .routine-change-path')) return;
+      if (event.target.closest?.('.rt-slot, #rt-source, .routine-change-path, .routine-slot-insp')) return;
       setChange(null); setAdd(null);
     };
     window.addEventListener('pointerdown', away, true);
@@ -725,9 +725,14 @@ export function RoutinePanel(props) {
     const marker = { ...A.newNode('builtin', 'wait'), arguments: { durationS: 0 } };
     const operation = insertOperation(routine, pickAt, marker);
     const trial = operation && A.editRoutine(routine, operation);
-    return trial?.changed ? props.traceRoutine(trial.routine).steps.find((step) => step.nodeId === marker.id)?.pose || null : null;
+    if (!trial?.changed) return null;
+    const { steps } = props.traceRoutine(trial.routine);
+    const at = steps.findIndex((step) => step.nodeId === marker.id);
+    return at > 0 && steps.slice(0, at).some((step) => step.segIdx != null) ? steps[at].pose : null;
   }, [routine, pickKey, props.traceRoutine]); // eslint-disable-line react-hooks/exhaustive-deps
-  const previewPath = (pathId) => props.onPathPreview?.(pathId ? { path: paths.find((path) => path.id === pathId), pose: startPose } : null);
+  const previewPath = useCallback((pathId) => {
+    props.onPathPreview?.(pathId ? { path: paths.find((path) => path.id === pathId), pose: startPose } : null);
+  }, [props.onPathPreview, paths, startPose]);
   const pathPick = { startPose, robot: props.robot, onPreview: previewPath };
   const library = changing
     ? h(SourceLibrary, { key: 'replace:' + change.nodeId, kind: 'path', mode: 'replace', title: 'Change path', autoFocus: true, current: changing.ref,

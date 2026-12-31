@@ -152,12 +152,16 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
   const hints = useMemo(() => new Map(kind === 'path' && startPose ? paths.map((path) => [path.id, pathStartHint(path, startPose, robot)]) : []), [kind, paths, startPose, robot]);
   const continues = useMemo(() => new Set([...hints].filter(([, hint]) => hint?.here).map(([id]) => id)), [hints]);
   // The field previews the path under the pointer, else the focused one, and nothing once the library closes.
-  const hovered = useRef(null), focusedPath = useRef(null);
-  const preview = () => onPreview?.(hovered.current ?? focusedPath.current ?? null);
-  useEffect(() => () => onPreview?.(null), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const [hovered, setHovered] = useState(null), [focusedPath, setFocusedPath] = useState(null);
   const rows = useMemo(() => (kind === 'path'
     ? pathSourceRows(paths, { folders: pathFolders, times: pathTimes, uses, query, closed, current, continues })
     : index ? commandSourceRows(index, { query, usage, open, limits }) : []), [kind, paths, pathFolders, pathTimes, uses, query, closed, current, continues, index, usage, open, limits]);
+  const previewId = [hovered, focusedPath].find((id) => id && rows.some((row) => row.ref === id));
+  useEffect(() => {
+    if (!previewId || !onPreview) return undefined;
+    onPreview(previewId);
+    return () => onPreview(null);
+  }, [onPreview, previewId]);
   const focusable = rows.filter((row) => row.type !== 'label');
   const firstItem = rows.find((row) => row.type === 'item');
   // The one Tab stop: the row last focused while it is still listed, else the current choice, else the first row.
@@ -252,9 +256,9 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
       const meta = [hint?.text, item.folder, item.time, used].filter(Boolean).join(' · ');
       return h('button', { ...common, className: 'rt-src-item path' + (top ? ' top' : '') + (chosen ? ' chosen' : ''), style: { '--depth': item.depth || 0 }, 'aria-current': chosen || undefined,
         'aria-label': item.label + (meta ? ', ' + meta : '') + (chosen ? ', current path' : ''), onClick: (event) => pick(item, event.ctrlKey || event.metaKey),
-        onMouseEnter: () => { hovered.current = item.ref; preview(); }, onMouseLeave: () => { hovered.current = null; preview(); },
-        onFocus: () => { setFocusKey(item.key); focusedPath.current = item.ref; preview(); },
-        onBlur: (event) => { if (!event.relatedTarget?.closest?.('.rt-src-item.path')) { focusedPath.current = null; preview(); } } },
+        onMouseEnter: () => setHovered(item.ref), onMouseLeave: () => setHovered(null),
+        onFocus: (event) => { setFocusKey(item.key); if (event.currentTarget.matches(':focus-visible')) setFocusedPath(item.ref); },
+        onBlur: () => setFocusedPath(null) },
         h('span', { className: 'rt-src-text' }, h('span', { className: 'rt-src-name' }, marked(item.label)),
           (hint || note) && h('small', null, hint && h('span', { className: 'rt-src-start' + (hint.here ? ' here' : '') }, hint.text), hint && note && ' · ', note)),
         h('span', { className: 'rt-src-time' }, item.time),
@@ -275,7 +279,7 @@ export function SourceLibrary({ kind, mode = 'insert', title, dest, paths = [], 
   const commandless = kind === 'command' && !commands.length;
   const empty = searching ? 'No ' + noun + ' matches “' + query.trim() + '”.' : kind === 'path' ? emptyNote || 'No paths yet. Create one in Paths.' : '';
   const keep = modifierName();
-  return h('section', { ref, id: 'rt-source', className: 'rt-source ' + kind + (mode === 'replace' ? ' replace' : ''), 'aria-label': title, onKeyDown },
+  return h('section', { ref, id: 'rt-source', className: 'rt-source ' + kind + (mode === 'replace' ? ' replace' : ''), 'aria-label': title, onKeyDown, onMouseLeave: () => setHovered(null) },
     h('header', { className: 'rt-src-head' },
       h('div', { className: 'rt-src-title' },
         h('span', { className: 'rt-src-kind ' + kind, 'aria-hidden': true }, h(Glyph, { name: kind === 'path' ? 'route' : 'bolt', size: 15 })),
