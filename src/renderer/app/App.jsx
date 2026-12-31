@@ -2016,6 +2016,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       catch (error) { return error.message + ' Nothing was created.'; }
       finishEdit(); playbackStore.reset();
       commitProjectChange(before, next);
+      keepOpenPath(next);
       branchGeneration.current += 1; resetForRoutine(); setRoutineFlipId(null);
       // The new routine's row takes focus from the dialog's opener once the dialog has closed.
       requestAnimationFrame(() => focusIfAvailable(document.querySelector('[data-library-item="' + next.activeRoutineId + '"]')));

@@ -1,9 +1,11 @@
 import { flipPath, type FieldFlipDirection } from "../../core/project/flipField";
-import { createMarkerId, createPathId, createPathLinkId, createRoutineId, createRoutineNodeId } from "../../core/project/ids";
-import { routineChildLists } from "../../core/routineChildren";
+import { createMarkerId, createPathId, createPathLinkId, createRoutineId } from "../../core/project/ids";
+import { rekeyRoutineNodes, routineChildLists } from "../../core/routineChildren";
+import { MAX_PROJECT_PATHS, MAX_PROJECT_ROUTINES } from "../../core/validation";
 import { isRoutineMotion } from "../../core/routineMotion";
 import type { AutonomousRoutine, BordeauxProject, PathDoc, RoutineNode } from "../../core/types";
 import { uniqueItemName } from "./editorProject";
+import { PathLinks } from "./pathLinks";
 
 type PathSource = Pick<BordeauxProject, "paths">;
 
@@ -34,25 +36,34 @@ export function routineFlipSummary(project: PathSource, routine: AutonomousRouti
  * Copies paths with new path and marker ids. Shared positions stay shared among the copies under new group ids; a
  * point shared only with a path outside the set is no longer linked, so the copies never move the originals.
  */
-export function copyPathsForFlip(sources: readonly PathDoc[], names: readonly string[]): PathDoc[] {
+export function copyPathsForFlip(sources: readonly PathDoc[], names: readonly string[],
+  project: { paths: readonly PathDoc[]; pathLinks?: BordeauxProject["pathLinks"] } = { paths: sources }): PathDoc[] {
   const copies = sources.map((source, index) => {
     const copy = structuredClone(source);
     copy.id = createPathId();
     copy.name = names[index];
     copy.markers = copy.markers.map((marker) => ({ ...marker, id: createMarkerId() }));
+    for (const point of copy.waypoints) delete point.positionLink;
     return copy;
   });
-  const groups = new Map<string, PathDoc["waypoints"]>();
-  for (const point of copies.flatMap((copy) => copy.waypoints)) {
-    if (!point.positionLink) continue;
-    groups.set(point.positionLink, [...(groups.get(point.positionLink) || []), point]);
+  const copyOf = new Map(sources.map((path, index) => [path.id, copies[index]]));
+  const groups = new Map<string | object, PathDoc["waypoints"]>();
+  for (const component of PathLinks.positionComponents(project)) {
+    const members = component.map(({ pi, wi, waypoint }) => ({
+      point: copyOf.get(project.paths[pi].id)?.waypoints[wi], positionLink: waypoint.positionLink,
+    })).filter(({ point }) => point !== undefined);
+    // An omitted member can bridge shared positions or endpoints that otherwise stayed linked.
+    for (const { point, positionLink } of members) {
+      const key = members.length < component.length ? component : positionLink;
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(point!);
+    }
   }
   for (const members of groups.values()) {
-    if (members.length === 1) delete members[0].positionLink;
-    else {
-      const id = createPathLinkId();
-      members.forEach((point) => { point.positionLink = id; });
-    }
+    if (members.length < 2) continue;
+    const id = createPathLinkId();
+    members.forEach((point) => { point.positionLink = id; });
   }
   return copies;
 }
@@ -67,7 +78,9 @@ export function copyPathsForFlip(sources: readonly PathDoc[], names: readonly st
 export function flipRoutine(project: BordeauxProject, routineId: string, direction: FieldFlipDirection, name: string): BordeauxProject {
   const source = project.routines.find((routine) => routine.id === routineId);
   if (!source) throw new Error("The routine is no longer in the project.");
+  if (project.routines.length >= MAX_PROJECT_ROUTINES) throw new Error("A project can hold at most " + MAX_PROJECT_ROUTINES.toLocaleString() + " routines.");
   const { paths: sources } = routineFlipSummary(project, source);
+  if (project.paths.length + sources.length > MAX_PROJECT_PATHS) throw new Error("Flipping this routine would exceed the project limit of " + MAX_PROJECT_PATHS.toLocaleString() + " paths.");
   const taken: { name: string }[] = [...project.paths];
   const names = sources.map((path) => {
     const copyName = uniqueItemName(taken, path.name + " flipped");
@@ -75,7 +88,7 @@ export function flipRoutine(project: BordeauxProject, routineId: string, directi
     return copyName;
   });
   // Applied curves are part of the path. Flip their waypoints along with the rest of each copy.
-  const copies = copyPathsForFlip(sources, names).map((copy, index) => {
+  const copies = copyPathsForFlip(sources, names, project).map((copy, index) => {
     try { return flipPath(copy, direction, project.robot); }
     catch (error) { throw new Error(sources[index].name + ": " + (error instanceof Error ? error.message : String(error))); }
   });
@@ -86,17 +99,10 @@ export function flipRoutine(project: BordeauxProject, routineId: string, directi
     return from && to ? [{ id: createPathLinkId(), fromPathId: from.id, toPathId: to.id }] : [];
   })];
 
-  const nodes = structuredClone(source.nodes), nodeIds = new Map<string, string>();
-  eachNode(nodes, (node) => {
-    const id = createRoutineNodeId();
-    nodeIds.set(node.id, id);
-    node.id = id;
-  });
-  // Steps refer to each other by id only through a repeat's output stop; routes have ids of their own.
+  const nodes = structuredClone(source.nodes);
+  rekeyRoutineNodes(nodes);
   eachNode(nodes, (node) => {
     if (node.type === "path") node.ref = copyOf.get(node.ref)?.id ?? node.ref;
-    if (node.type === "repeat" && node.until?.source === "output") node.until.nodeId = nodeIds.get(node.until.nodeId) ?? node.until.nodeId;
-    if (node.type === "function") node.outputBranch?.routes.forEach((route) => { route.id = createRoutineNodeId(); });
   });
   const flipped: AutonomousRoutine = { ...source, id: createRoutineId(), name, nodes };
   const at = project.routines.indexOf(source);

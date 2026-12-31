@@ -231,9 +231,13 @@ export function restoreProjectChange<T extends Project>(project: T, change: Proj
     }
     pathLinks = links;
   }
-  // Routine edits made since are their own entries, undone first or blocking this one, so the library restores whole,
-  // with its chosen routine, as a routine library entry does.
-  const restored = { ...project, paths, pathLinks, ...change.routines };
+  // A flip adds a routine. Keep live versions of the routines that survive undo or redo.
+  const currentRoutines = change.routines && new Map(project.routines?.map((routine) => [routine.id, routine]));
+  const routines = change.routines && {
+    routines: change.routines.routines?.map((routine) => currentRoutines?.get(routine.id) ?? routine),
+    activeRoutineId: change.routines.activeRoutineId,
+  };
+  const restored = { ...project, paths, pathLinks, ...routines };
   // Planning reverts on the robot it was set on, selected or not. A robot removed since keeps nothing to revert.
   const owner = change.planning && robotPlanning(project, change.planning.robotId);
   const planning = owner ? revertPlanning(owner.planning, change.planning!) : undefined;

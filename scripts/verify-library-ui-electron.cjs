@@ -2244,7 +2244,7 @@ app.whenReady().then(async () => {
       saved = { ...corpus, schemaVersion: '1.1', name: 'Routine flip', paths: [routeStart, sweep, score, outside, fallback],
         pathFolders: [{ id: 'flip-left', name: 'Left side' }], pathLinks: [{ id: 'flip-link', fromPathId: 'flip-p1', toPathId: 'flip-p2' }],
         routines: [flipSource, { id: 'flip-other', name: 'Other routine', nodes: [{ id: 'o-start', type: 'path', ref: 'flip-p1' }] }, { id: 'flip-empty', name: 'Empty routine', nodes: [] }],
-        activeRoutineId: 'flip-routine', editor: { activePathId: 'flip-p1' } };
+        activeRoutineId: 'flip-routine', editor: { activePathId: 'flip-p4' } };
       await win.loadFile(rendererHtml);
       await wait(() => evaluate(() => !!document.querySelector('[data-library-item="flip-p1"]')), 'flip fixture');
       win.setContentSize(1440, 900); win.show(); win.focus(); win.webContents.focus(); await delay(150);
@@ -2307,6 +2307,8 @@ app.whenReady().then(async () => {
       await wait(() => evaluate(() => document.activeElement?.closest('[data-library-item]')?.querySelector('.library-name')?.textContent === 'Left three piece flipped'), 'focus on the new routine row');
       await click('[aria-label="Save project"]');
       const afterFlip = structuredClone(saved);
+      assert.equal(beforeFlip.editor.activePathId, 'flip-p4', 'The fixture opens a path whose index shifts on flip');
+      assert.equal(afterFlip.editor.activePathId, beforeFlip.editor.activePathId, 'Flip keeps the open path');
       await evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await fs.writeFile(path.join(output, 'routine-flip-library-after.png'), (await win.webContents.capturePage()).toPNG());
 
