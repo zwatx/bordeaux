@@ -946,6 +946,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           (error) => { stop(); resolve({ source: 'failed', sourceFact: operationErrorMessage(error), recovery: 'failed', recoveryFact: 'Recovery copy could not be saved' }); });
       });
       noteRecovery(update);
+      // A first save advances main's target and a recovery copy may land in another record; later requests name both.
+      await readBoundSession().catch(() => undefined);
       if (update.source === 'saved') sourceSaves.current += 1;
       return { saved: update.source === 'saved', location: update.location, canonicalProject: update.canonicalProject,
         ...(update.source === 'failed' || update.source === 'timed-out' ? { error: update.sourceFact || 'Couldn’t write the project', sourceChange: sourceChangeOf(update) } : {}) };
@@ -2657,6 +2659,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           const renamed = { ...projectRef.current, name };
           projectRef.current = renamed;
           setProject(renamed);
+          // Reopening derives the same key, so choices made after a copy belong to the copy.
+          setLibraryPreferenceKey(name + ':' + renamed.paths[0].id);
           // The renamed model is the saved one; later comparisons use it.
           if (stayedCurrent) source.project = renamed;
         }
@@ -2724,6 +2728,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
               saving = api.saveProjectWithCheckpoint({ context: session.context, snapshotRevision: revision, project: materializeProject(), saveAs: saveAs === true });
               saving.then((result) => { stop(); resolve({ result }); }, (error) => { stop(); resolve({ error }); });
             });
+            await readBoundSession().catch(() => undefined);
             if (outcome.update?.source === 'saved' || outcome.result?.saved) { savedSource((outcome.update || outcome.result).location, (outcome.update || outcome.result).canonicalProject); attachExport(saving); }
             else if (outcome.update) failed(outcome.update.sourceFact || 'Couldn’t write the project', sourceChangeOf(outcome.update));
             else if (outcome.result?.canceled) cancelled();
@@ -2824,6 +2829,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       stayedCurrent: (source) => projectPersistenceStayedCurrent(source, { project: projectRef.current, editRevision: editStore.getRevision(), draftGeneration: draftInputGeneration.current }),
       applySavedSource: (update, source) => {
         applySavedSource(update.location, source, update.canonicalProject);
+        refreshSessionRecord();
         setSaveState(savedState());
       },
       // A departure whose own source write failed leaves this document unsaved, so the chip says so with the sheet's
@@ -2845,13 +2851,13 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         if (startupDetachFailed.current) setProjectsDialog({ mode: 'list', returnFocus: null, notice: { blocked: 'no-target', message: 'Open or create a project before leaving' } });
         return false;
       },
+      nothingToSave: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot(),
       attachExport, restored: () => Boolean(recoveredFromRef.current), isUntitled: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current,
     };
     const departure = useProjectDeparture(departureDeps);
     // Closing a stalled install hands editing back for the exact main-authored attempt the panel showed and this
     // document's context; main revokes that attempt's approval before it answers accepted. The answer is returned, so
     // the panel stays until then. A build without the durability bridge keeps its old close; this one never skips it.
-      nothingToSave: () => !projectLocationRef.current?.folderPath && !recoveredFromRef.current && !dirtyRef.current && !hasProjectInputDraft() && !editStore.getSnapshot(),
     const appUpdateStateRef = useRef(appUpdates.state); appUpdateStateRef.current = appUpdates.state;
     const appUpdatesKnownRef = useRef(appUpdates.known); appUpdatesKnownRef.current = appUpdates.known;
     const resumeEditingAfterInstall = useCallback(async (attemptId) => {
