@@ -111,7 +111,7 @@ it('binds the load result before scheduling a refresh, which cannot rebind the l
   const effects = Object.fromEntries(['retireDeletion', 'setSessionRecordId', 'setBdxPending', 'setRecoveryState', 'setRecoveredFrom', 'setReloadKept', 'setShowFailure', 'setActionNotice', 'invalidateScheduledAutosave', 'cancelEdit', 'setComparison', 'setProjectKey', 'setLibraryPreferenceKey', 'setProject', 'setActiveIdx', 'setSel', 'setRoutineSel', 'setExportError', 'setBdxNotice', 'setApplyError', 'updateDirty', 'setRobotProjectState'].map(name => [name, vi.fn()]));
   const load = await callback(app, 'loadProject', { ...effects, window: { bordeauxAPI: { restoreProjectRobotCode: vi.fn() } }, restoreRobotCode,
     setSessionRecordId: record, documentEpoch: epoch, sessionContext: bound,
-    bdxSaveFailure: {}, exportJobs: { current: new Set() }, exportShown: {}, optimizer: { reset() {} }, projectFolderName: () => '', normalizeProject: p => p,
+    bdxSaveFailure: {}, fixedCounts: {}, exportJobs: { current: new Set() }, exportShown: {}, optimizer: { reset() {} }, projectFolderName: () => '', normalizeProject: p => p,
     robotRestoreGeneration: { current: 0 }, skipDirty: {}, projectRef: {}, playbackStore: { reset() {} }, routinePlaybackStore: { reset() {} }, history: { clear() {} },
     refreshSessionRecord: () => { expect(bound.current).toEqual(context); refreshSessionRecord(); } });
   load({ name: 'A', paths: [{ id: 'path' }] }, null, { session: { context, recoveryRecordId: 'A-record' } });

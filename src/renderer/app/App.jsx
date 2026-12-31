@@ -2185,7 +2185,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     };
     const acq = useMemo(() => ({
       outcomes: routineOutcomes,
-      passes: routinePasses, fixedCounts: fixedCounts.current,
+      passes: routinePasses, fixedCounts: routine ? (fixedCounts.current[routine.id] ??= {}) : {},
       // Generated-fallback descendants are read-only: no edit reaches them from any surface.
       set: (id, patch) => { if (!AUTO.locate(routine, id)?.readOnly) setRoutine((r) => AUTO.update(r, id, patch)); },
       branch: branchIntent({ routine, catalog: robotProjectState.catalog, epoch: deletionEpoch, generation: branchGeneration.current }),
@@ -2363,6 +2363,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // A restored recovery loads detached: no target, dirty, with its origin kept only as display metadata.
     const loadProject = useCallback((incoming, location, { recoveredFrom: origin = null, session } = {}) => {
       bdxSaveFailure.current = null;
+      fixedCounts.current = {};
       retireDeletion(true);
       documentEpoch.current += 1;
       exportJobs.current.clear(); exportShown.current = 0;
