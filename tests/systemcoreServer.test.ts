@@ -125,6 +125,30 @@ describe.skipIf(!python)("SystemCore server", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it.each([["reached the robot", true], ["never arrived", false]])("saves again once the robot is back, when a lost save %s", async (_name, arrived) => {
+    const realFetch = fetch;
+    let down = false;
+    vi.stubGlobal("fetch", async (route: string, init?: RequestInit) => {
+      const headers = new Headers(init?.headers); headers.set("Origin", base);
+      if (down && !(arrived && route === "/api/commit")) throw new TypeError("Connection lost");
+      const response = await realFetch(base + route, { ...init, headers });
+      if (down) { await response.arrayBuffer(); throw new TypeError("Connection lost"); }
+      return response;
+    });
+    try {
+      const browser = createSystemcoreHost(), name = arrived ? "Lost and stored" : "Lost and gone";
+      const { project } = await browser.createNamedProject({ name, parentDirectory: path.join(home, "robot", "projects") });
+      project.paths[0].waypoints[0].x += 0.1;
+      down = true;
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: false, error: "Connection lost" });
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: false, error: "Connection lost" });
+      down = false;
+      project.paths[0].waypoints[0].x += 0.1;
+      await expect(browser.autosaveProject(project)).resolves.toMatchObject({ saved: true });
+      expect((await browser.openRecentProjectById(name)).project.paths[0]).toEqual(project.paths[0]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("still reports and preserves a conflicting BDX after losing the save reply", async () => {
     const realFetch = fetch;
     let drop = false;

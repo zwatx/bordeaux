@@ -557,6 +557,20 @@ it.each(["wp", "seg", "em"])("Undo and Redo a waypoint reorder without moving a 
   expect(sel).toEqual(kind === "em" ? { kind, idx: 0 } : { kind: null, idx: -1 });
 });
 
+it("clears a waypoint selection when Undo turns a reversed path back", async () => {
+  const project = createDemoProject(), path = project.paths[0], history = createUndoHistory();
+  const writeDoc = next => { project.paths[0] = next; docRef.current = next; };
+  const docRef = { current: path }, sel = { kind: "wp", idx: 0 };
+  const deps = { docRef, projectRef: { current: project }, editablePath, withLibraryFields, sel, setSel: value => Object.assign(sel, value),
+    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, recordUndo: history.record,
+    reverseDistance: 1, reversePathDraft: draft => { draft.waypoints.reverse(); }, PM: { reversePathAnchors: draft => draft } };
+  deps.beginHistory = await callback(app, "beginHistory", deps);
+  deps.commit = await callback(app, "commit", deps);
+  (await callback(app, "reversePath", deps))();
+  expect(history.undo([pathScope(path.id)], await callback(app, "applyUndoEntry", deps))).toBe(true);
+  expect(sel).toEqual({ kind: null, idx: -1 });
+});
+
 it.each([["tangent", 0], ["next", -180]])("stores the expected saved heading for backward %s facing", async (mode, expected) => {
   const path = createDemoProject().paths[0];
   path.driveBackward = true;

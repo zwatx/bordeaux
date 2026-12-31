@@ -68,5 +68,5 @@ it.each(["activateProjectFolder", "openProjectFile", "restoreLast"].flatMap(door
   const reading = activate(directory, () => {});
   if (kind === "empty") await expect(reading).resolves.toMatchObject({ projectPath: null });
   else if (door === "restoreLast") await expect(reading).resolves.toBeNull();
-  else await expect(reading).rejects.toThrow(kind === "authored" ? "project source is no longer available" : "Routines must be a regular directory");
+  else await expect(reading).rejects.toThrow(kind === "authored" ? "no .bordeaux-workspace.json" : "Routines must be a regular directory");
 });

@@ -1875,7 +1875,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       ] });
     }, [faceWaypoint, select]);
     const duplicateWp = useCallback((i) => commit((d) => duplicateWaypoint(d, i)), [commit]);
-    const reversePath = useCallback(() => reverseDistance == null || docRef.current.waypoints.length < 2 ? undefined : commit((path) => { reversePathDraft(path); return PM.reversePathAnchors(path, reverseDistance); }), [commit, reverseDistance]);
+    const reversePath = useCallback(() => reverseDistance == null || docRef.current.waypoints.length < 2 ? undefined : commit((path) => { reversePathDraft(path); return PM.reversePathAnchors(path, reverseDistance); }, true), [commit, reverseDistance]);
     const reorderWp = useCallback((from, to) => commit((d) => reorderWaypoint(d, from, to), true), [commit]);
     const insertWp = useCallback((i) => {
       const pts = derived.sample.pts;

@@ -122,6 +122,8 @@ export function createSystemcoreHost() {
   let info: Promise<ServerInfo> | null = null;
   let confirmedDirectory: string | undefined;
   let current: Opened | null = null;
+  // A save whose reply was lost, and whether it reached the robot is still unknown.
+  let unconfirmed: Opened | null = null;
   // Save and autosave run one at a time, in call order, so each commit sees the previous one's workspace.
   let tail: Promise<unknown> = Promise.resolve();
   const serially = <T>(work: () => Promise<T>): Promise<T> => {
@@ -182,12 +184,23 @@ export function createSystemcoreHost() {
     return { project: { ...state.project, name }, location: where };
   }
 
+  /** Continues from a save that did reach the robot, instead of mistaking it for another browser's. */
+  async function settleUnconfirmed() {
+    if (!unconfirmed) return;
+    if (unconfirmed.name === current?.name) {
+      const stored = await request<{ sha256: string }>(workspaceRoute(unconfirmed.name));
+      if (stored.sha256 === unconfirmed.workspaceSha256) current = unconfirmed;
+    }
+    unconfirmed = null;
+  }
+
   /**
    * Lays out the whole folder in the browser and commits it. Save also builds BDX files; a BDX failure keeps the
    * saved source and reports `exportError`, as the desktop does.
    */
   async function write(project: unknown, options: { bdx: boolean; copy?: boolean; name?: string }) {
     const prepared = prepareProjectFile(project);
+    await settleUnconfirmed();
     const create = !current || options.copy === true || options.name !== undefined;
     const projects = create && options.name === undefined ? await request<Array<{ name: string }>>("/api/projects") : [];
     const name = options.name ?? (create ? freeName(options.copy ? `${prepared.name} copy` : prepared.name, projects.map((item) => item.name)) : current!.name);
@@ -219,8 +232,12 @@ export function createSystemcoreHost() {
     }
     const state: FolderState = { format: "bordeaux-folder/1", projectPath: where.projectPath, project: canonical, files,
       documentFiles: Object.fromEntries(documents.map((document) => [document.key, document.file])), ...(generatedFiles ? { generatedFiles } : {}) };
+    const workspace = workspaceContents(state);
     const committed = await commit({
-      name, create, expectedWorkspaceSha256: create ? null : current!.workspaceSha256, writes, removes, workspace: workspaceContents(state) });
+      name, create, expectedWorkspaceSha256: create ? null : current!.workspaceSha256, writes, removes, workspace }).catch((error) => {
+      if (!(error instanceof RobotResponseError)) unconfirmed = { name, state, workspaceSha256: sha256Hex(workspace) };
+      throw error;
+    });
     current = { name, state, workspaceSha256: committed.workspaceSha256 };
     // The server leaves a BDX alone when the robot's copy isn't the one Bordeaux wrote; the sources are saved regardless.
     const kept = committed.keptBinaries ?? [];

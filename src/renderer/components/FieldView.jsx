@@ -608,7 +608,7 @@ import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
           else {
             const cands = [];
             const wi = derived.wpIdx ? derived.wpIdx[d.idx] : 0; const tp = pts[wi];
-            if (tp) cands.push({ deg: tp.heading * 180 / Math.PI, label: 'Tangent' });
+            if (tp) cands.push({ deg: tp.heading * 180 / Math.PI + facingOffsetDeg(doc, d.idx), label: 'Tangent' });
             const nx = doc.waypoints[d.idx + 1]; if (nx) cands.push({ deg: Math.atan2(nx.y - w.y, nx.x - w.x) * 180 / Math.PI, label: 'Face next' });
             const pv = doc.waypoints[d.idx - 1]; if (pv) cands.push({ deg: Math.atan2(pv.y - w.y, pv.x - w.x) * 180 / Math.PI, label: 'Face prev' });
             let best = null, bestD = 8;

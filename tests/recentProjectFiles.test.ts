@@ -143,7 +143,7 @@ it("reports a project whose workspace was moved away instead of offering a new o
   await fs.rename(projectWorkspacePath(authored), path.join(empty, "..", path.basename(authored) + "-workspace.json"));
   directories.push(path.join(empty, "..", path.basename(authored) + "-workspace.json"));
   expect((await listRecentProjects([authored, empty])).map(entry => [entry.status, entry.code])).toEqual([["missing", "not-found"], ["available", undefined]]);
-  await expect(loadProjectSelection(authored, { requireSource: "if-authored" })).rejects.toThrow("no longer available");
+  await expect(loadProjectSelection(authored, { requireSource: "if-authored" })).rejects.toThrow("no .bordeaux-workspace.json");
   expect((await loadProjectSelection(empty, { requireSource: "if-authored" })).project.paths).toHaveLength(1);
 });
 
