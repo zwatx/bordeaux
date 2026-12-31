@@ -150,30 +150,34 @@ async function assertReadIdentity(identity: ProjectFolderIdentity, assertCurrent
   if (after.objectKey !== identity.objectKey) throw new Error("Project folder changed while reading. Open it again.");
   assertCurrent?.();
 }
-async function readFolderSnapshot(folder: string, assertCurrent?: () => void): Promise<{ raw: Record<string, unknown>; state: FolderState; head: WorkspaceHead } | null> {
+async function readWorkspaceContents(folder: string, assertCurrent?: () => void) {
   const target = path.join(folder, PROJECT_WORKSPACE_FILE);
   try {
     assertCurrent?.();
     const stat = await fs.lstat(target); assertCurrent?.();
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_WORKSPACE_FILE_BYTES) throw new Error("Folder recovery file is not a valid regular file");
-    const contents = await fs.readFile(target, "utf8"); assertCurrent?.();
-    const { raw, state } = decodeWorkspace(contents);
-    const head = workspaceHead(raw);
-    return { raw, state, head };
+    const contents = await fs.readFile(target); assertCurrent?.();
+    return { contents, mtimeMs: stat.mtimeMs };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
 }
+async function readWorkspaceDigest(folder: string, assertCurrent?: () => void): Promise<string | null> {
+  const workspace = await readWorkspaceContents(folder, assertCurrent);
+  return workspace === null ? null : digest(workspace.contents);
+}
+async function readFolderSnapshot(folder: string, assertCurrent?: () => void) {
+  const workspace = await readWorkspaceContents(folder, assertCurrent);
+  if (workspace === null) return null;
+  const { contents, mtimeMs } = workspace;
+  const { raw, state } = decodeWorkspace(contents.toString("utf8"));
+  return { raw, state, head: workspaceHead(raw), contentsDigest: digest(contents), mtimeMs };
+}
 async function readFolderState(folder: string, assertCurrent?: () => void): Promise<FolderState | null> {
   return (await readFolderSnapshot(folder, assertCurrent))?.state ?? null;
 }
-/** Read-only comparison; never grants authority to the bytes just observed. */
-export async function assertProjectSource(owner: ProjectSourceOwner, assertCurrent?: () => void): Promise<void> {
-  assertCurrent?.();
-  const snapshot = await readFolderSnapshot(owner.identity.folderPath, assertCurrent);
-  const actual = snapshot?.head ?? { kind: "absent" };
-  if (stableJson(actual) !== stableJson(owner.head.workspace)) throw new ProjectSourceChangedError("workspace");
+async function assertLegacyProjectSource(owner: ProjectSourceOwner, assertCurrent?: () => void): Promise<void> {
   const legacy = owner.head.legacy;
   if (legacy) {
     try {
@@ -191,16 +195,24 @@ export async function assertProjectSource(owner: ProjectSourceOwner, assertCurre
   }
   assertCurrent?.();
 }
+/** Read-only comparison; never grants authority to the bytes just observed. */
+export async function assertProjectSource(owner: ProjectSourceOwner, assertCurrent?: () => void): Promise<void> {
+  assertCurrent?.();
+  await assertLegacyProjectSource(owner, assertCurrent);
+  const snapshot = await readFolderSnapshot(owner.identity.folderPath, assertCurrent);
+  if (stableJson(snapshot?.head ?? { kind: "absent" }) !== stableJson(owner.head.workspace)) throw new ProjectSourceChangedError("workspace");
+  assertCurrent?.();
+}
 /** The legacy project file a workspace continues, when that file was written after the workspace. */
-async function newerLegacyFile(folder: string, recorded: string | null | undefined, assertCurrent?: () => void): Promise<string | null> {
+async function newerLegacyFile(folder: string, recorded: string | null | undefined, assertCurrent?: () => void, workspaceMtimeMs?: number): Promise<string | null> {
   if (!recorded) return null;
   const parent = await projectFolderIdentity(path.dirname(path.resolve(recorded)), { assertCurrent }).catch(() => { assertCurrent?.(); return null; });
   if (!parent || !sameProjectFolder(await projectFolderIdentity(folder, { assertCurrent }), parent)) return null;
   const file = path.join(folder, path.basename(recorded)), workspace = projectWorkspacePath(folder);
   if (file === workspace) return null;
   try {
-    const [fileStat, workspaceStat] = await Promise.all([fs.lstat(file), fs.lstat(workspace)]);
-    return fileStat.mtimeMs > workspaceStat.mtimeMs ? file : null;
+    const [fileStat, baseline] = await Promise.all([fs.lstat(file), workspaceMtimeMs ?? fs.lstat(workspace).then(stat => stat.mtimeMs)]);
+    return fileStat.mtimeMs > baseline ? file : null;
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return null; }
 }
 export async function openProjectFolder(folder: string, options: ProjectReadOptions = {}): Promise<{ project: BordeauxProject | null; projectPath: string | null; legacyFile?: string }> {
@@ -422,7 +434,7 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
       if (options.expectedSourceDigest && digest(encodeProjectFile({ ...state.project, name: path.basename(target) }).contents) !== options.expectedSourceDigest) throw new ProjectBdxChangedError("The saved source changed before BDX writing; save again");
       // Rewriting the workspace would make it look newer than a legacy file whose later edits it doesn't hold yet.
       const assertNoNewerLegacy = async () => {
-        const legacy = await newerLegacyFile(target, state.projectPath, guard); guard();
+        const legacy = await newerLegacyFile(target, state.projectPath, guard, snapshot!.mtimeMs); guard();
         if (legacy) throw new Error(`${path.basename(legacy)} has newer changes than this folder's workspace. Save the project before generating BDX files.`);
       };
       await assertNoNewerLegacy();
@@ -461,14 +473,15 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
         guard(); options.onWriteStarted?.(); await fs.mkdir(directory); guard();
       }
       await checkRegularDirectory(directory, "Paths"); guard();
+      let expectedWorkspaceDigest = snapshot!.contentsDigest;
       const assertSourceUnchanged = async () => {
-        const current = await readFolderSnapshot(target, guard);
-        if (stableJson(current?.head) !== stableJson(snapshot!.head)) throw new ProjectBdxChangedError("The saved source changed while writing BDX files; save again");
         await assertNoNewerLegacy();
+        if (await readWorkspaceDigest(target, guard) !== expectedWorkspaceDigest) throw new ProjectBdxChangedError("The saved source changed while writing BDX files; save again");
       };
       const workspaceEffect = { ...effect, beforeReplace: assertSourceUnchanged };
       // Journal intended hashes first so a failed multi-file save can be retried.
       await replaceFile(workspace, journal, false, workspaceEffect);
+      expectedWorkspaceDigest = digest(journal);
       for (const document of documents) {
         const destination = path.join(target, document.file);
         if (existing.has(document.file)) {
@@ -517,8 +530,9 @@ export async function autosaveProjectFolder(folder: string, value: unknown, proj
       if (projectPath && path.dirname(path.resolve(projectPath)) !== target) throw new Error("Project file must stay in the opened folder");
       const owner = options.sourceOwner;
       if (owner && (!sameProjectFolder(owner.identity, identity) || owner.identity.objectKey !== identity.objectKey)) throw new Error("Captured source owner does not match the destination");
-      if (owner) await assertProjectSource(owner, options.assertCurrent);
-      const old = await readFolderState(target, options.assertCurrent);
+      if (owner) await assertLegacyProjectSource(owner, options.assertCurrent);
+      const snapshot = await readFolderSnapshot(target, options.assertCurrent), old = snapshot?.state ?? null;
+      if (owner && stableJson(snapshot?.head ?? { kind: "absent" }) !== stableJson(owner.head.workspace)) throw new ProjectSourceChangedError("workspace");
       if (old && options.legacyFile && !await workspaceRecordsOpenedFile(old, options.legacyFile)) {
         const name = path.basename(options.legacyFile);
         throw new Error(`This folder already has a Bordeaux workspace that may hold newer work than ${name}, so nothing was saved. Open the folder to recover its current work, or use Save As to import ${name} into a different folder.`);
@@ -560,10 +574,17 @@ export async function autosaveProjectFolder(folder: string, value: unknown, proj
         importedFrom: options.legacyFile ? (await importedLegacyFile(target, options.legacyFile)) ?? old?.importedFrom : old?.importedFrom };
       const journal = workspaceContents({ ...state, files: observedFiles, pendingFiles: { ...old?.pendingFiles, ...files } });
       const committed = workspaceContents({ ...state, legacyProjectMirror: undefined });
-      if (owner) await assertProjectSource(owner, options.assertCurrent);
       const effect = { assertCurrent: () => options.assertCurrent?.() };
+      let expectedWorkspaceDigest = snapshot?.contentsDigest ?? null;
       const replaceWorkspace = (contents: string) => replaceFile(workspace, contents, false, { ...effect,
-        onReplaced: () => { if (owner) owner.head = { ...owner.head, workspace: workspaceHead(JSON.parse(contents)) }; } });
+        beforeReplace: async () => {
+          if (owner) await assertLegacyProjectSource(owner, options.assertCurrent);
+          if (await readWorkspaceDigest(target, options.assertCurrent) !== expectedWorkspaceDigest) throw new ProjectSourceChangedError("workspace");
+        },
+        onReplaced: () => {
+          expectedWorkspaceDigest = digest(contents);
+          if (owner) owner.head = { ...owner.head, workspace: workspaceHead(JSON.parse(contents)) };
+        } });
       for (const directory of SOURCE_DIRECTORIES) {
         effect.assertCurrent(); await checkRegularDirectory(path.join(target, directory), directory, true); effect.assertCurrent();
       }
@@ -588,7 +609,6 @@ export async function autosaveProjectFolder(folder: string, value: unknown, proj
         if (!(file in files) && !replacedAliases.has(file)) await removeOwnedDocument(target, file, [old?.files[file], old?.pendingFiles?.[file]], false, effect);
       }
       await removeLegacyProjectMirror(target, state.legacyProjectMirror, owner, effect);
-      if (owner) await assertProjectSource(owner, options.assertCurrent);
       await replaceWorkspace(committed);
       return project;
     });
