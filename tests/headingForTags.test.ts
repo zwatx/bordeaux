@@ -63,6 +63,12 @@ describe("heading for tags", () => {
     expect(result!.after.anyTagS).toBeGreaterThanOrEqual(result!.before.anyTagS - 1e-9);
   });
 
+  it("does not slow the path for turns that leave it without tags for longer", () => {
+    // Stronger turns also plan here, in 0.25 s more, and lack tags for slightly longer than these.
+    expect(result!.after.totalS).toBeCloseTo(result!.before.totalS, 2);
+    expect(result!.addedTargets).toEqual([{ f: 0.0769, deg: 167 }, { f: 0.9231, deg: -106 }]);
+  });
+
   it("hands back the planner's plan of the returned path, for preview", () => {
     const plan = planPath(input(result!.path));
     expect(result!.trajectory.totalTimeS).toBe(plan.trajectory!.totalTimeS);
