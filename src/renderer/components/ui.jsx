@@ -418,6 +418,7 @@ import { filterPickerItems } from "../lib/pickerSearch";
   function Num({ label, value, onChange, unit, imperialUnit, step = 0.01, min, max, precision = 2, format = (number) => number.toFixed(precision), projectDraft = true, ceiling, ceilingName = 'value', follow, appDefault }) {
     const following = Boolean(follow?.on) && Number.isFinite(ceiling);
     const atCeiling = following || (Number.isFinite(ceiling) && typeof value === 'number' && value === appDefault && value > ceiling);
+    const dynamicValue = atCeiling || Boolean(follow?.defaulted);
     const id = useId();
     const [edit, setEdit] = useState(null);
     const [scrub, setScrub] = useState(null);
@@ -432,10 +433,13 @@ import { filterPickerItems } from "../lib/pickerSearch";
     const ref = useRef(null);
     const pointerDrag = PointerDrag.useController();
     const unitSystem = UnitPrefs.current();
+    const followOn = Boolean(follow?.on);
+    const followReset = follow?.reset;
     useEffect(() => {
+      typed.current = false;
       setEdit(null);
       setError('');
-    }, [unitSystem]);
+    }, [unitSystem, followOn, followReset]);
     /** Commits a text draft; returns the stored value, or null when it is invalid. */
     const resolveEdit = (raw) => {
       // A field showing the robot's ceiling reads the draft against that, never the stored number.
@@ -443,7 +447,7 @@ import { filterPickerItems } from "../lib/pickerSearch";
       if (next == null) { setError('Enter a finite number.'); return null; }
       setError('');
       // There, a typed value fixes the limit at what was typed; leaving the field untouched keeps what is stored.
-      if (atCeiling ? typed.current : !Object.is(next, value)) onChange(next);
+      if (dynamicValue ? typed.current : !Object.is(next, value)) onChange(next);
       return next;
     };
     const commitEdit = (raw) => resolveEdit(raw) != null;
@@ -497,8 +501,8 @@ import { filterPickerItems } from "../lib/pickerSearch";
           id, ref, className: 'numinput', value: disp, inputMode: 'decimal', 'aria-describedby': [unit && id + '-unit', capped && id + '-cap', error && id + '-error'].filter(Boolean).join(' ') || undefined,
           'data-project-draft': projectDraft ? true : undefined, 'aria-invalid': !!error,
           onChange: type,
-          // React sends no change for text identical to what is shown, such as 3 typed over a shown ceiling of 3.
-          onInput: atCeiling ? type : undefined,
+          // React sends no change for text identical to what is shown, such as 3 typed over a shown ceiling or default of 3.
+          onInput: dynamicValue ? type : undefined,
           onFocus: (e) => { cancelEdit.current = false; if (edit == null) typed.current = false; if (edit == null) setEdit(typeof displayValue === 'number' ? String(displayValue) : displayValue); requestAnimationFrame(() => { if (document.activeElement === e.target) e.target.select(); }); },
           // Tab during a scrub leaves the value to the scrub's release or cancellation.
           onBlur: (e) => { if (scrubbing.current) return; const committed = cancelEdit.current || edit == null || commitEdit(e.target.value); cancelEdit.current = false; if (committed) setEdit(null); },

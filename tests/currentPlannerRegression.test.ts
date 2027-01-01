@@ -53,7 +53,20 @@ function liveTranslationPriorityProject() {
   const path = project.paths[0];
   path.name = "New path";
   path.headingMode = "targets";
-  path.constraints = { ...defaultPathConstraints(project.robot), followRobotMax: [] };
+  // This live-project regression fixture exercises coupled heading and translation timing at the robot's full envelope.
+  const hardLimits = robotHardLimits(project.robot)!;
+  path.constraints = {
+    ...defaultPathConstraints(project.robot),
+    followRobotMax: [],
+    followRobotDefault: [],
+    maxVel: hardLimits.maxSpeedMps,
+    maxAccel: hardLimits.maxAccelMps2,
+    maxDecel: hardLimits.maxDecelMps2,
+    maxCentripetalAccel: hardLimits.maxCornerAccelMps2,
+    maxAngVel: hardLimits.maxAngularSpeedDegps,
+    maxAngAccel: hardLimits.maxAngularAccelDegps2,
+    maxAngDecel: hardLimits.maxAngularAccelDegps2,
+  };
   path.waypoints = [{
     linked: true, thetaOn: true, theta: 0, stop: false,
     x: 5.025734627553844, y: 7.596827504102406,

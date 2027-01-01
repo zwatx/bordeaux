@@ -93,6 +93,8 @@
 .pt-limits .numbox{width:104px;border-color:var(--line-2);background:var(--bg-2)}
 .pt-limits .numinput{font-size:13px;text-align:right}
 .pt-limits .numerror{display:none}
+.pt-limits .max-all{height:28px;margin:0;padding:0 9px;font-size:12px;white-space:nowrap}
+.pt[data-compact] .max-all{position:absolute;top:8px;right:10px}
 .pt-grid{stroke:var(--line);stroke-width:1;shape-rendering:crispEdges}
 .pt-grid.faint{stroke:oklch(.19 .003 286)}
 .pt-axis{stroke:var(--line-2);stroke-width:1;shape-rendering:crispEdges}

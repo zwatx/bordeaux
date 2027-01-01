@@ -124,7 +124,8 @@ export function validateOptimizedTrajectory(
   // already carry them (folding is idempotent); an authored input with a command reserve or a limit that follows the
   // robot's max gets them here. Otherwise the authored input is checked as it is.
   const resolve = pathCommandReserveA(plannedInput.robot, plannedInput.path.markers) > 0
-    || (plannedInput.path.constraints.followRobotMax?.length ?? 0) > 0;
+    || (plannedInput.path.constraints.followRobotMax?.length ?? 0) > 0
+    || (plannedInput.path.constraints.followRobotDefault?.length ?? 0) > 0;
   const input = resolve ? physicalPlannerInput(plannedInput) : plannedInput;
   const violations: TrajectoryConstraintViolation[] = [];
   const refinableIntervals = new Set<number>();

@@ -246,7 +246,7 @@ export function PathTimeline({ doc, derived, tl, robot, sel, select, edit, actio
   const at = (t) => timed ? ', ' + fmt(t) + ' s' : '';
   const { w: W, h: H } = size;
   // A narrow timeline (the full inspector open at the minimum window) stacks its header in two rows.
-  const compact = W < 600, narrow = W < 360;
+  const compact = W < 680, narrow = W < 360;
   const HEAD = narrow ? 112 : compact ? 78 : HEAD_ROW;
   const plotW = Math.max(50, W - GUTTER - RIGHT);
   const graphTop = HEAD + RULER + 4;
@@ -279,13 +279,19 @@ export function PathTimeline({ doc, derived, tl, robot, sel, select, edit, actio
   const graphBottom = wpTop - 2;
   const graphH = Math.max(24, graphBottom - graphTop);
   const c = doc.constraints || {};
-  // A speed limit that follows the robot's max shows (and drags from) that max, not its stored fixed number.
-  const shownLimit = (path) => (path.constraints?.followRobotMax || []).includes('maxVel') ? (PM.limitCeilings(robot, path).maxVel ?? robot.maxSpeed) : (path.constraints?.maxVel ?? robot.maxSpeed);
+  // A speed limit that follows the robot's max or safer default shows (and drags from) that resolved limit, not its stored number.
+  const shownLimit = (path) => {
+    const constraints = path.constraints;
+    if (!constraints) return robot.maxSpeed;
+    if ((constraints.followRobotMax || []).includes('maxVel')) return PM.limitCeilings(robot, path).maxVel ?? robot.maxSpeed;
+    if ((constraints.followRobotDefault || []).includes('maxVel')) return (PM.shownConstraints ? PM.shownConstraints(constraints, robot, path).maxVel : constraints.maxVel) ?? robot.maxSpeed;
+    return constraints.maxVel ?? robot.maxSpeed;
+  };
   const series = SERIES[metric] || null;
   const shown = (value) => series ? UnitPrefs.fromCanonical(value, series.unit) : speed(value);
   const valueOf = (point) => series ? point[series.key] || 0 : point.v;
   const peak = tl.points.reduce((value, point) => Math.max(value, Math.abs(shown(valueOf(point)))), 0);
-  const span = series ? Math.max(peak, series.full || (series.key === 'k' ? 0.1 : 0.5)) : Math.max(speed(robot.maxSpeed || 1), peak, speed(c.maxVel || 0));
+  const span = series ? Math.max(peak, series.full || (series.key === 'k' ? 0.1 : 0.5)) : Math.max(speed(robot.maxSpeed || 1), peak, speed(shownLimit(doc) || 0));
   // A signed axis spends half its height on each side of zero.
   const step = niceStep(span, Math.max(1, Math.min(10, graphH / (series?.signed ? 52 : 26))));
   const vStep = series?.key === 'tags' ? Math.max(1, step) : step; // Tags are counted whole.
@@ -421,9 +427,11 @@ export function PathTimeline({ doc, derived, tl, robot, sel, select, edit, actio
   const limitDrag = (event) => gesture(event, { cursor: 'ns-resize', pick: pathLimit,
     move: (next) => edit.mutate((path) => {
       path.constraints.maxVel = round(vFromPointer(next));
-      // Dragging fixes the limit, like typing it: it no longer follows the robot's max.
-      const kept = (path.constraints.followRobotMax || []).filter((key) => key !== 'maxVel');
-      if (kept.length) path.constraints.followRobotMax = kept; else delete path.constraints.followRobotMax;
+      // Dragging fixes the limit, like typing it: it no longer follows the robot's max or safer default.
+      const keptMax = (path.constraints.followRobotMax || []).filter((key) => key !== 'maxVel');
+      if (keptMax.length) path.constraints.followRobotMax = keptMax; else delete path.constraints.followRobotMax;
+      const keptDefault = (path.constraints.followRobotDefault || []).filter((key) => key !== 'maxVel');
+      if (keptDefault.length) path.constraints.followRobotDefault = keptDefault; else delete path.constraints.followRobotDefault;
       return path;
     }) });
   const zoneCapDrag = (index) => (event) => gesture(event, { cursor: 'ns-resize', before: () => select('cr', index), pick: (path) => path.ranges[index]?.maxVel,

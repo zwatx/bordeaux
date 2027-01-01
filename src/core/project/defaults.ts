@@ -62,12 +62,13 @@ export function buildWaypoints(raw: RawWaypoint[]): Waypoint[] {
 }
 
 /**
- * Limits for a new path. Limits taken from a robot follow it until someone types a number, so choosing another motor
- * never leaves them above what the robot can do. Without a robot they are the app's defaults; see `appDefaultLimit`.
+ * Limits for a new path. Limits taken from a robot follow its safer defaults (80% linear headroom and conservative
+ * angular caps) until someone types a number or toggles Max, so choosing another motor never leaves untouched limits
+ * above what the robot can do. Without a robot they are the app's defaults; see `appDefaultLimit`.
  */
 export function defaultPathConstraints(robot?: RobotConfig): PathConstraints {
   const constraints = { ...DEFAULT_CONSTRAINTS };
-  return robot ? { ...robotDefaultConstraints(constraints, robot), followRobotMax: [...FOLLOWABLE_LIMITS] } : constraints;
+  return robot ? { ...robotDefaultConstraints(constraints, robot), followRobotDefault: [...FOLLOWABLE_LIMITS] } : constraints;
 }
 
 /**
@@ -127,5 +128,11 @@ export function createDemoProject(): BordeauxProject {
 
 /** The project the app starts a user with: the demo project with a robot whose physical limits apply. `createDemoProject` stays the bare fixture. */
 export function createStarterProject(): BordeauxProject {
-  return { ...createDemoProject(), robot: newRobot() };
+  const robot = newRobot();
+  const project = createDemoProject();
+  return {
+    ...project,
+    robot,
+    paths: project.paths.map((path) => ({ ...path, constraints: defaultPathConstraints(robot) })),
+  };
 }

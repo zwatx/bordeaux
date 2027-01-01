@@ -627,6 +627,12 @@ export interface PathConstraints {
    * maxDecel. See followRobotLimits in robotLimits.ts.
    */
   followRobotMax?: FollowableLimit[];
+  /**
+   * Untouched limits on a new path that follow the robot's safer defaults (80% linear headroom and conservative
+   * angular caps) until the user types a number or toggles an individual limit off Max. `followRobotMax` takes
+   * precedence when a key is in both, so turning Max all off restores the current robot's safer defaults.
+   */
+  followRobotDefault?: FollowableLimit[];
 }
 
 /** Path limits that can follow the robot's max. */

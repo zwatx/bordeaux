@@ -1,6 +1,6 @@
 import { jigglePositions } from "../../core/planners/jiggle";
 import { indexIntervalPolicies } from "../../core/planners/intervalPolicies";
-import { followRobotLimits, robotHardLimits as sharedRobotHardLimits, robotLimitCeilings } from "../../core/robotLimits";
+import { followRobotDefaultLimits, resolveRobotFollowedConstraints, robotHardLimits as sharedRobotHardLimits, robotLimitCeilings } from "../../core/robotLimits";
 import { planningRobotForPath } from "../../core/commandLoads";
 import { lerp, angWrap, angLerp, D2R, R2D, sample as sampleGeometry, pointAtFraction, nearestFraction, autoHandles, SEGTYPES } from "../../core/math/geometry";
 import { headingAt, buildAnchors } from "../../core/math/headingAnchors";
@@ -91,11 +91,18 @@ import { deriveHeadingGeometry } from "../../core/math/pm";
   const limitCeilings = (robot, path) => robot ? robotLimitCeilings(path ? planningRobotForPath(robot, path) : robot) : {};
   // Typing bounds for path limits: far above any robot, to catch a slipped digit.
   const MAX_SPEED_LIMIT = 30, MAX_ACCEL_LIMIT = 200;
+  // Limits displayed before Max is applied: resolves untouched robot safer defaults for this path's planning robot.
+  function shownConstraints(constraints, robot, path) {
+    if (!robot || !constraints?.followRobotDefault?.length) return constraints;
+    return followRobotDefaultLimits(constraints, path ? planningRobotForPath(robot, path) : robot);
+  }
   // With `path`, its command loads' mechanism reserve lowers the limits as it does in planning. Limits that follow the
-  // robot's max take its ceilings first (followRobotLimits), as effectivePathConstraints does for final planning.
+  // robot's safer defaults or max resolve first, as effectivePathConstraints does for final planning.
   function effectiveConstraints(constraints, robot, path) {
     const planning = robot && path ? planningRobotForPath(robot, path) : robot;
-    if (planning && constraints.followRobotMax?.length) constraints = followRobotLimits(constraints, robotLimitCeilings(planning));
+    if (planning && (constraints.followRobotDefault?.length || constraints.followRobotMax?.length)) {
+      constraints = resolveRobotFollowedConstraints(constraints, planning);
+    }
     const limits = robotHardLimits(planning);
     return limits ? {
       ...constraints,
@@ -610,7 +617,7 @@ import { deriveHeadingGeometry } from "../../core/math/pm";
     if (hardLimits) {
       robot = { ...robot, maxSpeed: hardLimits.maxSpeed };
       doc = { ...doc, constraints: effectiveConstraints(doc.constraints, robot) };
-    } else if (robot && doc.constraints.followRobotMax?.length) {
+    } else if (robot && (doc.constraints.followRobotMax?.length || doc.constraints.followRobotDefault?.length)) {
       doc = { ...doc, constraints: effectiveConstraints(doc.constraints, robot) };
     }
     const { sample: smp, wpIdx, wpFrac, head, mode, headingMode, headingTransitions } = deriveHeadingGeometry(doc, robot, perSeg);
@@ -678,4 +685,4 @@ import { deriveHeadingGeometry } from "../../core/math/pm";
 
   function pathLength(waypoints, perSegment = 56) { return sample(waypoints, perSegment).length; }
 
-export const PM = { limitCeilings, MAX_SPEED_LIMIT, MAX_ACCEL_LIMIT, splitBezier, nearestPointOnSegment, poseAtTime, headingAt, metricColor, metricGradient, METRICS, SEGTYPES, pointAtFraction, nearestFraction, nearestVisits, autoHandles, angWrap, derivePath, jigglePositions, featureFraction, reversePathAnchors, pathLength, remapWaypointRange, waypointFracs, robotHardLimits, effectiveConstraints, indexIntervalPolicies };
+export const PM = { limitCeilings, MAX_SPEED_LIMIT, MAX_ACCEL_LIMIT, splitBezier, nearestPointOnSegment, poseAtTime, headingAt, metricColor, metricGradient, METRICS, SEGTYPES, pointAtFraction, nearestFraction, nearestVisits, autoHandles, angWrap, derivePath, jigglePositions, featureFraction, reversePathAnchors, pathLength, remapWaypointRange, waypointFracs, robotHardLimits, shownConstraints, effectiveConstraints, indexIntervalPolicies };
