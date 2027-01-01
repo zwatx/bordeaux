@@ -7,7 +7,7 @@ import { UnitPrefs, formatAngularLimit } from '../lib/unitPreferences';
 import { commandArguments } from './ContextInspector';
 import { commandLabel } from './PathTimeline';
 import { fAtT, featureFraction, featurePositionPatch, tAtF, zoneFractions } from './pathTimelineModel';
-import { plainProblem } from './planProblems';
+import { plainProblem, slowAdvice } from './planProblems';
 import { UI } from './ui';
 import { onTurnOf, wrapDegrees } from '../../core/math/angles';
 import { ProblemsMenu } from './ProblemsMenu';
@@ -36,7 +36,7 @@ function Note({ children }) {
   return h('div', { className: 'pp-note' }, children);
 }
 
-export function PathPanel({ doc, sel, derived, tl, robot, drive, project, actions, robotProject, issue, issueStale, onFixIssue, onClearIssue, onMore, moreOpen, playbackStore, problems, commandPickFor, documentKey, stale = false }) {
+export function PathPanel({ doc, sel, derived, tl, robot, drive, project, actions, robotProject, issue, issueStale, slowHere, onFixIssue, onClearIssue, onMore, moreOpen, playbackStore, problems, commandPickFor, documentKey, stale = false }) {
   const heading = React.useRef(null);
   const bodyRef = React.useRef(null), live = React.useRef(null), pendingFocus = React.useRef(null);
   React.useEffect(() => () => pendingFocus.current?.(), []);
@@ -121,7 +121,9 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
       plain.values && h('p', { className: 'pp-problem-line num' }, plain.values),
       plain.by && h('p', { className: 'pp-problem-line' }, 'Limit: ' + plain.by),
       plain.advice && h('p', { className: 'pp-problem-line' }, plain.advice),
-      plain.fixable && onFixIssue && h('button', { type: 'button', className: 'qbtn pp-action', onClick: () => onFixIssue(issue) }, 'Slow here'),
+      slowHere?.checking && h('p', { className: 'pp-problem-line muted', role: 'status' }, 'Checking if slowing down helps…'),
+      slowHere && 'cause' in slowHere && h('p', { className: 'pp-problem-line', role: 'status' }, slowAdvice(slowHere.cause)),
+      slowHere?.zone && onFixIssue && h('button', { type: 'button', className: 'qbtn pp-action', onClick: onFixIssue }, 'Slow here'),
       plain.engine && h('details', { className: 'pp-details' }, h('summary', null, 'Details'), h('p', null, plain.engine)));
   } else if (sel.kind === 'wp' && wps[sel.idx]) {
     const i = sel.idx, w = wps[i], isStart = i === 0, isEnd = i === n - 1;

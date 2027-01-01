@@ -13,6 +13,8 @@ import { PathPreview } from "../assets/path-preview";
 import { editingGeometry, liveEditingPreview, projectEditingTiming } from "../assets/editing-planning";
 import { headingForTagsBlocker } from "../../core/planners/headingForTagsBlocker";
 import { findHeadingsForTags, headingSearchKey } from "../lib/headingSearch";
+import { checkSlowHere } from "../lib/slowHere";
+import { plainProblem } from "../components/planProblems";
 import { FIELD_TAGS } from "../lib/tagCoverage";
 import { PathOptimization } from "../assets/path-optimization";
 import { OptimizationPanel } from "../components/OptimizationPanel";
@@ -294,17 +296,26 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (current.timed && !current.tl.empty) playbackStore.seek(tAtF(current.tl, shownIssues[index].f0));
       return true;
     };
-    // "Slow here" adds an ordinary zone the person can edit or undo; nothing is repaired silently.
-    const fixIssue = (target) => {
-      const pad = target.f1 - target.f0 < 0.04 ? 0.03 : 0;
-      const f0 = Math.max(0, target.f0 - pad), f1 = Math.min(1, target.f1 + pad);
-      const peak = tl.points.reduce((best, point) => point.f >= f0 && point.f <= f1 ? Math.max(best, point.v) : best, 0) || source.constraints.maxVel;
+    // "Slow here" is offered only after the planner confirms a zone that clears the selected problem. Any change to the
+    // path's plan brings a new list, which ends the selection and its check.
+    const [slowCheck, setSlowCheck] = useState(null);
+    const checkable = issue && !timingPending && !draft && !stale && plainProblem(issue).fixable ? issue : null;
+    useEffect(() => {
+      if (!checkable) return undefined;
+      const job = checkSlowHere({ path: doc, robot, field, issue: checkable });
+      job.then((result) => setSlowCheck({ issue: checkable, result }), () => setSlowCheck({ issue: checkable, result: null }));
+      return () => job.cancel();
+    }, [checkable]);
+    const slowHere = !checkable ? null : slowCheck?.issue === checkable ? slowCheck.result : { checking: true };
+    // It adds an ordinary zone the person can edit or undo; nothing is repaired silently.
+    const fixIssue = () => {
+      if (!slowHere?.zone || !inspectIssues() || !problemContext.current.timed) return;
       setIssueSelection(null);
-      actions.addSlowZone(f0, f1, Math.max(0.3, Math.round(peak * 0.7 * 20) / 20));
+      actions.addSlowZone(slowHere.zone.f0, slowHere.zone.f1, slowHere.zone.maxVel);
     };
     const problems = { issues: shownIssues, stale: issuesStale, selected: issueIndex, issue,
       onInspect: () => { if (!inspectIssues()) return false; hoverStore.clear(); return true; },
-      onSelect: selectIssue, onClear: () => setIssueSelection(null), onFix: fixIssue, live: Boolean(draft) };
+      onSelect: selectIssue, onClear: () => setIssueSelection(null), onFix: fixIssue, slowHere, live: Boolean(draft) };
     return h('div', { ref: rootRef, className: 'workcol', onPointerDownCapture: event => {
       hoverPresses.current.add(event.pointerId); hoverStore.clear();
     } }, children({ doc: source, fieldDoc: displayed.path, derived: value, tl, interactionReady, problems,
@@ -320,7 +331,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         onChange: (v) => actions.setConstraint({ maxAccel: v, maxDecel: v }) }));
     return h('section', { className: 'path-band', 'aria-label': 'Path details' },
       h(PathPanel, { ...props, stale: props.stale || timingHeld, doc, derived, tl, robot, actions, problems, issue: problems.issue, issueStale: problems.stale,
-        onFixIssue: problems.onFix, onClearIssue: problems.onClear }),
+        slowHere: problems.slowHere, onFixIssue: problems.onFix, onClearIssue: problems.onClear }),
       h(PathTimeline, { doc, derived, tl, robot, sel: props.sel, select: actions.select, edit, actions, playbackStore: props.playbackStore,
         catalog: props.robotProject?.catalog, metric: props.metric, stale: props.stale || timingHeld, header: limits,
         hoverStore: props.hoverStore, hoverContext: props.hoverContext, issues: problems.issues, issuesStale: problems.stale, selectedIssue: problems.selected,

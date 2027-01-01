@@ -91,7 +91,9 @@ import path from "node:path";
 // 1,063,650 B with those fixes (2026-12-31); 1041 KiB keeps about 2.3 KiB of headroom.
 // Dragging field handles with a finger on a touchscreen Mac (a scroll after the cursor jumps to the finger) measures
 // 1,066,322 B (2026-12-31); 1043 KiB keeps about 1.6 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1043 * 1024;
+// Keeping the robot code link after a wrong choice, with its notice, and checking "Slow here" before offering it measure
+// 1,068,114 B (2026-12-31); 1045 KiB keeps about 1.9 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1045 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.

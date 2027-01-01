@@ -1,5 +1,6 @@
 import { REBUILT_2026_FIELD } from "../../core/field/rebuilt2026";
 import { optimizeHeadingForTags } from "../../core/planners/headingForTags";
+import { findSlowZone } from "../../core/planners/slowHere";
 import { fieldTags } from "../../core/tagVisibility";
 import { planPath } from "../../core/planners/planPath";
 import { editingGeometry, projectEditingTiming } from "./editing-planning";
@@ -564,6 +565,11 @@ if (typeof self !== 'undefined') {
     // The Optimize panel's Heading search: rotation targets that let the robot's cameras read more tags, or null.
     if (job?.mode === 'headingForTags') {
       try { return post({ id: job.id, value: optimizeHeadingForTags({ path: job.path, robot: job.robot, field: job.field }, fieldTags(REBUILT_2026_FIELD)) }); }
+      catch (error) { return post({ id: job.id, error: { message: error?.message || String(error) } }); }
+    }
+    // "Slow here": the zone that clears one problem, or the authored speed that causes it.
+    if (job?.mode === 'slowHere') {
+      try { return post({ id: job.id, value: findSlowZone({ path: job.path, robot: job.robot, field: job.field }, job.issue) }); }
       catch (error) { return post({ id: job.id, error: { message: error?.message || String(error) } }); }
     }
     // This worker as the persistent optimizer: it keeps its pool between jobs.
