@@ -38,7 +38,7 @@ async function copyText(text) {
 
 // The project is a quiet name with an asterisk for changes. Its menu holds the save fixes, this project's file commands,
 // its linked robot code (a separate thing from the robot destination; Push stays in the toolbar) and, last, other projects.
-export function ProjectChip({ name, folderPath, status, writing, saveError, attempt, sourceChange, reloadError, showFailure, reloadKept, notice, recovery, recoveredFrom, bdxPending, bdxError, bdxDetails, robotCode, actions }) {
+export function ProjectChip({ name, folderPath, status, writing, saveError, attempt, sourceChange, reloadError, showFailure, reloadKept, notice, recovery, recoveredFrom, bdxPending, bdxError, bdxDetails, leftOut, robotCode, actions }) {
   useKeyRules();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState('');
@@ -90,7 +90,8 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
   // A repeated failure changes the text (with its try number), so even an instant failed Retry is announced again.
   const cause = changedSourceFact(sourceChange) || shortFact(saveError);
   const announcement = status === 'recovered' ? name + ' is recovered and not in a folder yet' : again ? name + ' still isn’t saved (try ' + attempt + '): ' + cause
-    : status === 'failed' ? name + ' isn’t saved: ' + cause : bdxError ? name + ' saved; BDX files failed' + (bdxCause ? ': ' + bdxCause : '') : '';
+    : status === 'failed' ? name + ' isn’t saved: ' + cause : bdxError ? name + ' saved; BDX files failed' + (bdxCause ? ': ' + bdxCause : '') : leftOut ? name + ' saved; ' + leftOut.label : '';
+  const partial = leftOut && !bdxError && !bdxPending ? leftOut.leftOut + (leftOut.leftOut === 1 ? ' path' : ' paths') + ' left out' : '';
   const failure = status === 'failed' && saveFixes({ saveError, attempt, sourceChange, reloadError, showFailure: showFailure?.fact, canReload: Boolean(actions.reloadSource), canShow: Boolean(actions.showSource) });
   const FIX = { 'reload-source': () => item('Reload from disk', actions.reloadSource, null, { 'data-fix': true, 'data-action': 'reload-source' }),
     'show-source': () => item('Show file', actions.showSource, null, { 'data-fix': true, 'data-action': 'show-source' }),
@@ -100,7 +101,7 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
   } },
     h('button', { ref: trigger, type: 'button', className: 'project-chip', 'data-status': status, 'aria-haspopup': 'menu', 'aria-expanded': open,
-      'aria-label': [name, unsaved && 'Unsaved changes', statusWord, bdxError && !bdxPending && 'BDX failed', bdxPending && 'Updating BDX'].filter(Boolean).join(', '),
+      'aria-label': [name, unsaved && 'Unsaved changes', statusWord, bdxError && !bdxPending && 'BDX failed', partial, bdxPending && 'Updating BDX'].filter(Boolean).join(', '),
       'aria-controls': open ? 'project-menu' : undefined, 'aria-busy': status === 'saving' || (status === 'failed' && writing) || undefined, title: folderPath || name,
       onClick: () => setOpen(!open), onKeyDown: (event) => {
         if ([' ', 'Enter', 'ArrowDown', 'ArrowUp'].includes(event.key)) event.stopPropagation();
@@ -109,10 +110,11 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
       h('span', { className: 'project-chip-title' }, h('span', { className: 'project-chip-name' }, name),
         unsaved && h('span', { className: 'project-chip-unsaved', 'aria-hidden': true }, '*')),
       h('span', { className: 'project-chip-chevron', 'aria-hidden': true }, h(Icon, { name: 'chevron', size: 12 })),
-      (statusWord || bdxError || bdxPending) && h('span', { className: 'project-chip-meta' },
+      (statusWord || bdxError || partial || bdxPending) && h('span', { className: 'project-chip-meta' },
         // Keyed by try, action and cause, so every new failure replays its acknowledgment.
         statusWord && h('span', { key: status === 'failed' ? (attempt || 1) + ':' + (notice?.key || 0) + ':' + saveError : status, className: 'project-chip-status' }, statusWord),
         bdxError && !bdxPending && h('span', { className: 'project-chip-bdx' }, 'BDX failed'),
+        partial && h('span', { className: 'project-chip-bdx' }, partial),
         // The source is saved; the generated BDX files are still being rewritten (not yet current for Git or Push).
         bdxPending && h('span', { className: 'project-chip-bdx-pending' }, 'Updating BDX'))),
     h('span', { className: 'sr-only', role: 'status' }, announcement),
@@ -157,6 +159,9 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
       bdxError && !bdxPending && h('div', { className: 'project-menu-fact', role: 'alert' }, h('span', { title: bdxError }, 'Project saved · BDX files failed'),
         bdxCause && h('span', { className: 'project-menu-cause' }, bdxCause)),
       bdxError && !bdxPending && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Retry BDX', actions.retrySave, null, { 'data-fix': true }), copyDetails(bdxError)),
+      partial && h('div', { className: 'project-menu-fact', role: 'alert' }, h('span', null, 'Project saved · ' + leftOut.label),
+        h('span', { className: 'project-menu-cause' }, leftOut.detail)),
+      partial && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Show path', () => actions.showPath(leftOut.pathId), null, { 'data-fix': true })),
       status === 'recovered' && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Save copy…', actions.saveCopy, null, { 'data-fix': true })),
       // The menu reads from this project outward: its file, then its robot code, then other projects. Everything directly
       // under the name acts on it, so Save is the first item and switching projects is never mistaken for an action on this one.

@@ -872,7 +872,7 @@ export function RoutinePanel(props) {
     // A saved runtime-generation definition: no desktop generation, no supported delivery.
     if (node.type === 'generatedTrajectory') return { meta: 'Unsupported saved definition · Bordeaux cannot generate or preview it', problem: 'warn' };
     const jump = jumpByNode.get(node.id);
-    const warning = jump ? { meta: continuityText(jump), problem: 'warn', jump: jump.size } : issue ? { meta: issue.message, problem: 'warn' } : null;
+    const warning = jump ? { meta: [continuityText(jump), issue?.message].filter(Boolean).join(' · '), problem: 'warn', jump: jump.size } : issue ? { meta: issue.message, problem: 'warn' } : null;
     if (node.type === 'path') {
       if (!paths.some((path) => path.id === node.ref)) return { meta: node.ref ? 'The referenced path is unavailable.' : 'Choose a path', problem: 'bad' };
       if (seg) return warning ? { ...warning, dur: fmt(seg.t1 - seg.t0) } : { meta: UnitPrefs.format(seg.deriv.sample.length, 'm', 2), dur: fmt(seg.t1 - seg.t0) };

@@ -29,7 +29,7 @@ function create({ getProject, planner = FinalPlanning.create() }) {
     const key = pathPlanningKey(path, project.robot, project.field);
     const job = { id, key, request: null, stale: false };
     active = job;
-    put(id, { key, status: 'searching', startedAt: Date.now(), value: null, error: '' });
+    put(id, { key, deadline, status: 'searching', startedAt: Date.now(), value: null, error: '' });
     if (operation !== owner || active !== job || disposed) return;
     // Final planning keeps the latest incumbent for timeout/cancel results;
     // nothing renders intermediate progress, so it never enters this store.

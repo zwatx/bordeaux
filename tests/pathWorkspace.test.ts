@@ -67,9 +67,16 @@ describe("plain problem wording", () => {
   });
 
   it("says how to clear a field collision, which no zone fixes", () => {
-    const issue = { code: "field-collision", severity: "warning", f0: 0.3, f1: 0.5, message: "Robot hits the field" };
-    expect(plainProblem(issue, 3)).toMatchObject({ text: "Robot hits the field", engine: null, fixable: false,
-      advice: "Optimize again or edit the path so the robot clears it." });
+    const issue = { code: "field-collision", severity: "warning", f0: 0.3, f1: 0.5, obstacle: "blue HUB", message: "Robot hits the blue HUB" };
+    expect(plainProblem(issue, 3)).toMatchObject({ text: "Robot hits the blue HUB", engine: null, fixable: false, reroutable: true,
+      advice: "Go around it, or move the path yourself." });
+  });
+
+  it("names the waypoint to move when no route can clear a collision, and offers no search", () => {
+    const issue = { code: "field-collision", severity: "warning", f0: 0.8, f1: 1, obstacle: "blue HUB", blockedWaypoint: 2, message: "Robot hits the blue HUB" };
+    expect(plainProblem(issue, 3).advice).toBe("End is too close to the blue HUB. Move it away first.");
+    expect(plainProblem(issue, 3).reroutable).toBeUndefined();
+    expect(plainProblem(issue, 4).advice).toMatch(/^Waypoint 2 is too close/);
   });
 
   it("keeps the engine message for unknown codes and offers no fix for the whole path", () => {

@@ -22,14 +22,24 @@ const BY_CODE = {
   planner: 'Couldn’t time this path',
   'planner-error': 'Couldn’t time this path',
   'planner-fallback': 'Couldn’t time this path',
-  'field-collision': 'Robot hits the field',
 };
 
 // The way forward for a problem no zone or limit can fix.
 const ADVICE = {
   'optimization-review': 'Open Optimize and apply a new result or choose Use drawn path before exporting.',
-  'field-collision': 'Optimize again or edit the path so the robot clears it.',
 };
+
+const waypointName = (index, count) => index === 0 ? 'Start' : index === count - 1 ? 'End' : 'Waypoint ' + index;
+
+/** Another route clears a collision unless a placed waypoint is itself in the way; `blocked` names that waypoint. */
+export function blockedWaypoint(issue, waypointCount) {
+  return Number.isInteger(issue.blockedWaypoint) ? waypointName(issue.blockedWaypoint, waypointCount) : null;
+}
+function collisionAdvice(issue, waypointCount) {
+  const blocked = blockedWaypoint(issue, waypointCount), obstacle = issue.obstacle || 'field element';
+  if (blocked) return blocked + ' is too close to the ' + obstacle + '. Move it away first.';
+  return issue.tooTall ? 'Go around it, or check the robot’s height.' : 'Go around it, or move the path yourself.';
+}
 
 function limitedBy(constraint = '') {
   if (constraint === 'linear-acceleration') return 'Acceleration';
@@ -72,16 +82,17 @@ export function plainProblem(issue, waypointCount = 0, units = UnitPrefs) {
       : shown(issue.measured) + ' needed · limit ' + shown(issue.limit);
   } else if (issue.code === 'speed-step' && Number.isFinite(issue.measured)) values = 'Jumps ' + shown(issue.measured);
 
-  const whole = isWholeIssue(issue);
+  const whole = isWholeIssue(issue), collision = issue.code === 'field-collision';
   let where = whole ? 'Whole path' : null;
   if (!whole && Number.isInteger(issue.waypoint) && issue.f1 - issue.f0 < 1e-6) {
-    where = issue.waypoint === 0 ? 'Start' : issue.waypoint === waypointCount - 1 ? 'End' : 'Waypoint ' + issue.waypoint;
+    where = waypointName(issue.waypoint, waypointCount);
   }
   else if (!whole && Number.isInteger(issue.segment) && issue.segment + 1 < waypointCount) where = 'Segment ' + (issue.segment + 1);
 
   return {
-    text, where, values, by: limitedBy(issue.constraint), advice: ADVICE[issue.code] || null,
+    text, where, values, by: limitedBy(issue.constraint), advice: collision ? collisionAdvice(issue, waypointCount) : ADVICE[issue.code] || null,
     engine: issue.message && issue.message !== text ? issue.message : null,
     fixable: !whole && SPEED_FIXABLE.has(issue.code),
+    ...(collision && !blockedWaypoint(issue, waypointCount) ? { reroutable: true } : {}),
   };
 }

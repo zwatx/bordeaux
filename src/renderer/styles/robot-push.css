@@ -133,6 +133,7 @@ dialog.robot-manager,dialog.robot-diagnostics{margin:auto;padding:0}
 .rfp-file-name{min-width:0;color:var(--txt);font-weight:500;overflow-wrap:anywhere}
 .rfp-file-meta{max-width:min(240px,40vw);color:var(--txt-3);font:11px/1.5 var(--mono);font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
 .rfp-note{color:var(--txt-3);font-size:12px}
+.rfp-warning{color:var(--warn-txt)}
 /* The robot's details: a choice in the review, so its name is a label for the checkbox and its note sits below it. */
 .rfp-robot-file .rfp-file-name{display:flex;align-items:baseline;gap:9px;cursor:pointer}
 .rfp-robot-file input{flex:none;width:16px;height:16px;margin:0;translate:0 3px;accent-color:var(--accent)}
