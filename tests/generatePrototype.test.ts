@@ -3,8 +3,12 @@ import { wrapRadians } from "../src/core/math/angles";
 import { blankPath, buildWaypoints, defaultPathConstraints, newRobot } from "../src/core/project/defaults";
 import { sample as sampleLegacy } from "../src/core/math/geometry";
 import {
+  buildDrawnPolylines,
+  certifyPartRulesContinuous,
   certifyQuadraticIntervalToPolyline,
   computeBoundedAutoHandles,
+  evalDiscreteJerkTermForTest,
+  evaluateContinuousCurveDeviation,
   sampleBoundedG2,
   solveGeneratePrototype,
 } from "../src/core/planners/generatePrototype";
@@ -131,15 +135,19 @@ describe("Generate prototype solver", () => {
       expect(r.ok, r.reason).toBe(true);
       expect(r.bordeauxValidation.valid).toBe(true);
       expect(r.electricalValid).toBe(true);
+      expect(r.exportedForcesValid).toBe(true);
       expect(r.subdivisionValid).toBe(true);
       expect(r.routeSafetyValid).toBe(true);
-      expect(r.minWheelLoadFrac).toBeGreaterThanOrEqual(0.02);
+      expect(r.minWheelLoadFrac).toBeGreaterThanOrEqual(0.03);
     }
 
     expect(r0.curveDeviation.maxFwdM).toBeLessThanOrEqual(0.003);
     expect(r5.curveDeviation.maxFwdM).toBeLessThanOrEqual(0.05);
     expect(r10.curveDeviation.maxFwdM).toBeLessThanOrEqual(0.10);
     expect(r25.curveDeviation.maxFwdM).toBeLessThanOrEqual(0.25);
+    expect(r5.curveDeviation.maxFrechetM).toBeLessThanOrEqual(0.05);
+    expect(r10.curveDeviation.maxFrechetM).toBeLessThanOrEqual(0.10);
+    expect(r25.curveDeviation.maxFrechetM).toBeLessThanOrEqual(0.25);
 
     expect(r10.totalTimeS).toBeLessThanOrEqual(normal.trajectory!.totalTimeS + 0.005);
     expect(rFree.totalTimeS).toBeLessThanOrEqual(r10.totalTimeS + 0.01);
@@ -183,7 +191,7 @@ describe("Generate prototype solver", () => {
     const res = solveGeneratePrototype({ path, robot, options: { shape: { maxDeviationM: 0.10 } } });
     expect(res.ok, res.reason).toBe(true);
     expect(res.aimRuleMaxErrDeg.length).toBe(1);
-    expect(res.aimRuleMaxErrDeg[0]).toBeLessThanOrEqual(2.5);
+    expect(res.aimRuleMaxErrDeg[0]).toBeLessThanOrEqual(2.0);
 
     // Directed CW turn (0 -> 90 deg CW = -270 deg)
     const cwPath = makePath([
@@ -215,14 +223,15 @@ describe("Generate prototype solver", () => {
     expect(lowRes.routeSafetyValid).toBe(true);
     expect(lowRes.curveDeviation.maxFwdM).toBeLessThanOrEqual(0.10);
 
-    // Tall robot cannot pass through trench with 10 cm tube -> clear conflict failure
+    // Tall robot cannot pass through trench with 10 cm tube -> rigorous geometric infeasibility proof
     const tallTight = solveGeneratePrototype({
       path: trenchPath,
       robot: tallRobot,
       options: { shape: { maxDeviationM: 0.10 } },
     });
     expect(tallTight.ok).toBe(false);
-    expect(["infeasible-shape-obstacle", "infeasible-waypoint"]).toContain(tallTight.failureKind);
+    expect(tallTight.failureKind).toBe("infeasible-shape-obstacle");
+    expect(tallTight.conflictObstacle?.toLowerCase()).toContain("trench");
 
     // Tall robot with Free shape detours around trench/bump cleanly and passes routeSafetyIssue!
     const tallFree = solveGeneratePrototype({
@@ -297,12 +306,12 @@ describe("Generate prototype solver", () => {
 
     expect(JSON.stringify(path.waypoints)).toBe(savedBefore);
     expect(res.ok, res.reason).toBe(true);
-    expect(res.partRuleMaxDistM[0]).toBeLessThanOrEqual(0.002);
+    expect(res.partRuleMaxDistM[0]).toBeLessThanOrEqual(5e-4);
     const n = res.samples.length;
     const last = res.samples[n - 1];
     const prev = res.samples[Math.max(0, n - 4)];
     const travelAng = Math.atan2(last.y - prev.y, last.x - prev.x);
-    expect(Math.abs(wrapRadians(last.h - travelAng))).toBeLessThan(8 * DEG);
+    expect(Math.abs(wrapRadians(last.h - travelAng))).toBeLessThan(2.0 * DEG);
   });
 
   it("handles linked-path handoff with a part rule: Path A solves handoff pose, Path B starts seamlessly at exact pose", () => {
@@ -371,6 +380,20 @@ describe("Generate prototype solver", () => {
     const revRes = solveGeneratePrototype({ path: { ...path, driveBackward: true }, robot });
     expect(revRes.ok).toBe(false);
     expect(revRes.failureKind).toBe("unsupported");
+
+    const maxJerkRes = solveGeneratePrototype({
+      path: { ...path, constraints: { ...path.constraints, maxJerk: 0.01 } },
+      robot,
+    });
+    expect(maxJerkRes.ok).toBe(false);
+    expect(maxJerkRes.failureKind).toBe("unsupported");
+
+    const maxAngJerkRes = solveGeneratePrototype({
+      path: { ...path, constraints: { ...path.constraints, maxAngJerk: 10 } },
+      robot,
+    });
+    expect(maxAngJerkRes.ok).toBe(false);
+    expect(maxAngJerkRes.failureKind).toBe("unsupported");
 
     // Waypoint placed inside Blue HUB (x in [3.05, 4.24], y in [-0.60, 0.60])
     const hubPath = makePath([
@@ -442,6 +465,139 @@ describe("Generate prototype solver", () => {
     const stoppedRes = solveGeneratePrototype({ path: stoppedStart, robot });
     expect(stoppedRes.ok, stoppedRes.reason).toBe(true);
     expect(Math.hypot(stoppedRes.samples[0].vx, stoppedRes.samples[0].vy)).toBeCloseTo(0, 3);
+  });
+
+  it("Round-1 Blocker 1: exact Bernstein epsCurveM catches quadratic counterexample and Fréchet rejects skipped loops", () => {
+    const robot = makeVortexRobot();
+    // 1a) Quadratic C(t) = (4*(t - 1/512)^2, 0) represented exactly as a cubic Bezier
+    const a = 1 / 512;
+    const q0 = 4 * a * a;
+    const q1 = 4 * a * a - 4 * a;
+    const q2 = 4 * (1 - a) * (1 - a);
+    const quadPath = makePath([
+      { x: q0, y: 0, theta: 0 },
+      { x: q2, y: 0, theta: 0 },
+    ], robot, "80%");
+    quadPath.waypoints[0].nextC = { x: (q0 + 2 * q1) / 3, y: 0 };
+    quadPath.waypoints[1].prevC = { x: (2 * q1 + q2) / 3, y: 0 };
+    const polys = buildDrawnPolylines(quadPath, 128, "legacy");
+    // True excursion outside polyline is 15.259 um; exact Peano/Bernstein bound is (1/128)^2 * 8 / 8 = 61.035 um
+    expect(polys[0].epsCurveM).toBeGreaterThanOrEqual(60e-6);
+    expect(polys[0].epsCurveM).toBeGreaterThan(15.259e-6);
+
+    // 1b) Single-cubic double-back loop: (-1,0) -> (1,0) with c0=(4,0.05), c1=(-4,0.05), d_max = 0.10 m
+    const loopCubic = makePath([
+      { x: -1, y: 0, theta: 0 },
+      { x: 1, y: 0, theta: 0 },
+    ], robot, "80%");
+    loopCubic.waypoints[0].nextC = { x: 4, y: 0.05 };
+    loopCubic.waypoints[1].prevC = { x: -4, y: 0.05 };
+    const loopPolys = buildDrawnPolylines(loopCubic, 128, "legacy");
+
+    // Verify a straight shortcut from (-1,0) to (1,0) is flagged by continuous Fréchet (~0.722 m >> 0.10 m)
+    const shortcutSamples = [
+      { t: 0, x: -1, y: 0, h: 0, vx: 2, vy: 0, omega: 0 },
+      { t: 1, x: 1, y: 0, h: 0, vx: 2, vy: 0, omega: 0 },
+    ];
+    const shortcutDev = evaluateContinuousCurveDeviation(shortcutSamples, [0, 1], loopPolys, [0.10]);
+    expect(shortcutDev.perSegmentFrechetM[0]).toBeGreaterThan(0.70);
+
+    // Solver MUST either genuinely traverse the ~4.88 m loop within 0.10 m Fréchet OR reject (never accept 2 m shortcut!)
+    const solved = solveGeneratePrototype({
+      path: loopCubic,
+      robot,
+      options: { shape: { maxDeviationM: 0.10 }, obstacles: { enabled: false } },
+    });
+    if (solved.ok) {
+      let pathLen = 0;
+      for (let i = 1; i < solved.samples.length; i += 1) {
+        pathLen += Math.hypot(solved.samples[i].x - solved.samples[i - 1].x, solved.samples[i].y - solved.samples[i - 1].y);
+      }
+      expect(pathLen).toBeGreaterThan(4.0);
+      expect(solved.curveDeviation.perSegmentFrechetM[0]).toBeLessThanOrEqual(0.10);
+    } else {
+      expect(solved.ok).toBe(false);
+    }
+  });
+
+  it("Round-1 Blocker 2: sound branch-and-bound part certifier catches 50.020 mm midpoint violation", () => {
+    const colloc = [
+      { t: 0.0, x: 0.04999, y: 0, h: 0, vx: 0.006, vy: 0, omega: 0 },
+      { t: 0.02, x: 0.04999, y: 0, h: 0, vx: -0.006, vy: 0, omega: 0 },
+    ];
+    const exported = [
+      { i: 0, f: 0, s: 0, t: 0.0, x: 0.04999, y: 0, headingRad: 0, curvatureInvM: 0, velocityMps: 0.006, accelerationMps2: -0.6, angularVelocityRadps: 0 },
+      { i: 1, f: 1, s: 0, t: 0.02, x: 0.04999, y: 0, headingRad: 0, curvatureInvM: 0, velocityMps: 0.006, accelerationMps2: -0.6, angularVelocityRadps: 0 },
+    ];
+    const rule = {
+      kind: "keepPartNearPoint" as const,
+      partOffsetM: { x: 0, y: 0 },
+      targetM: { x: 0, y: 0 },
+      maxRadiusM: 0.05,
+      startWaypoint: 0,
+      endWaypoint: 1,
+    };
+    const [bound] = certifyPartRulesContinuous(colloc, [0, 1], exported, [0, 1], [rule]);
+    // True midpoint is 0.04999 + 0.006*0.01 - 0.5*0.6*0.01^2 = 0.050020 m
+    expect(bound).toBeGreaterThanOrEqual(0.05002);
+    expect(bound).toBeGreaterThan(rule.maxRadiusM);
+  });
+
+  it("Round-1 Blocker 5: discrete-jerk analytical gradient matches finite differences (exact -3J/T scaling)", () => {
+    const eps = 1e-6;
+    for (const sameSeg of [true, false]) {
+      const v0 = 1.2, v1 = 2.7, v2 = 1.9;
+      const T0 = 0.85, M0 = 12, T1 = sameSeg ? T0 : 1.15, M1 = sameSeg ? M0 : 16;
+      const w = 0.0195 / (9.41 * 9.41);
+      const base = evalDiscreteJerkTermForTest(v0, v1, v2, T0, M0, T1, M1, w, sameSeg);
+      const fd = (fn: (d: number) => number) => (fn(eps) - fn(-eps)) / (2 * eps);
+      const fdV0 = fd((d) => evalDiscreteJerkTermForTest(v0 + d, v1, v2, T0, M0, T1, M1, w, sameSeg).obj);
+      const fdV1 = fd((d) => evalDiscreteJerkTermForTest(v0, v1 + d, v2, T0, M0, T1, M1, w, sameSeg).obj);
+      const fdV2 = fd((d) => evalDiscreteJerkTermForTest(v0, v1, v2 + d, T0, M0, T1, M1, w, sameSeg).obj);
+      const fdT0 = fd((d) => evalDiscreteJerkTermForTest(v0, v1, v2, T0 + d, M0, T1, M1, w, sameSeg).obj);
+      expect(Math.abs(base.dv0 - fdV0)).toBeLessThan(1e-7 * Math.max(1, Math.abs(fdV0)));
+      expect(Math.abs(base.dv1 - fdV1)).toBeLessThan(1e-7 * Math.max(1, Math.abs(fdV1)));
+      expect(Math.abs(base.dv2 - fdV2)).toBeLessThan(1e-7 * Math.max(1, Math.abs(fdV2)));
+      expect(Math.abs(base.dT0 - fdT0)).toBeLessThan(1e-7 * Math.max(1, Math.abs(fdT0)));
+      if (sameSeg) {
+        // Exact -3*J/T scaling for fixed knot velocities within one segment
+        expect(base.dT0).toBeCloseTo((-3 * base.obj) / T0, 10);
+      } else {
+        const fdT1 = fd((d) => evalDiscreteJerkTermForTest(v0, v1, v2, T0, M0, T1 + d, M1, w, false).obj);
+        expect(Math.abs(base.dT1 - fdT1)).toBeLessThan(1e-7 * Math.max(1, Math.abs(fdT1)));
+      }
+    }
+  });
+
+  it("Round-1 Blocker 7: enforces arbitrary-named extraBoxes strictly at full clearanceMarginM", () => {
+    const robot = makeVortexRobot(0.45);
+    const p = makePath([
+      { x: -2.0, y: 0.0, theta: 0 },
+      { x: 2.0, y: 0.0, theta: 0 },
+    ], robot, "80%");
+    const customBox = { xMin: -0.3, xMax: 0.3, yMin: -0.3, yMax: 0.3, name: "CustomCenterPillar" };
+    const tight = solveGeneratePrototype({
+      path: p,
+      robot,
+      options: {
+        shape: { maxDeviationM: 0.10 },
+        obstacles: { enabled: true, clearanceMarginM: 0.05, extraBoxes: [customBox] },
+      },
+    });
+    expect(tight.ok).toBe(false);
+    expect(tight.failureKind).toBe("infeasible-shape-obstacle");
+    expect(tight.conflictObstacle).toBe("CustomCenterPillar");
+
+    const free = solveGeneratePrototype({
+      path: p,
+      robot,
+      options: {
+        shape: { maxDeviationM: null },
+        obstacles: { enabled: true, clearanceMarginM: 0.05, extraBoxes: [customBox] },
+      },
+    });
+    expect(free.ok, free.reason).toBe(true);
+    expect(free.routeSafetyValid).toBe(true);
   });
 });
 
@@ -699,44 +855,78 @@ describe("bounded-g2 curve smoothing and the 6 short-leg Round-3 cases", () => {
     expect(Math.abs(undone.length - orig.length)).toBe(0);
   });
 
-  it("Round-3 case 6: coincident foldback pair uses per-waypoint flipFold only, shifting distant leg by 0.000 mm", () => {
+  it("Round-3 case 6 + Blocker 8: smoothstep near zero handle, strict 1-hop locality on coincident chains, and single-waypoint flipFold", () => {
     const robot = makeVortexRobot();
-    const base = makePath([
+
+    // 8a) Continuity of sampleBoundedG2 across sOut = 0.999999e-6 -> 1.000001e-6 (was 39.4 mm jump!)
+    const mkZeroEdge = (sOut: number) => {
+      const p = makePath([
+        { x: -1.5, y: 0.0, theta: 0 },
+        { x: 0.0, y: 0.0, theta: 0, thetaOn: false },
+        { x: 1.5, y: 0.8, theta: 0 },
+      ], robot, "80%");
+      p.waypoints[0].nextC = { x: -1.0, y: 0.6 };
+      p.waypoints[1].prevC = { x: -0.3333333333, y: 0.0 }; // sIn = 1.0
+      p.waypoints[1].nextC = { x: sOut / 3, y: 0.0 }; // exact derivative magnitude sOut
+      p.waypoints[2].prevC = { x: 1.0, y: 0.8 };
+      return p;
+    };
+    const gBelow = sampleBoundedG2(mkZeroEdge(0.999999e-6).waypoints, 60);
+    const gAbove = sampleBoundedG2(mkZeroEdge(1.000001e-6).waypoints, 60);
+    let maxJump = 0;
+    for (let i = 0; i < gBelow.pts.length; i += 1) {
+      maxJump = Math.max(maxJump, Math.hypot(gBelow.pts[i].x - gAbove.pts[i].x, gBelow.pts[i].y - gAbove.pts[i].y));
+    }
+    expect(maxJump).toBeLessThan(1e-9);
+
+    // 8b) Strict 1-hop locality on 5-waypoint coincident chain (0,0),(1,0),(1,0),(1,0),(2,0) -> moving WP4 to (2,1)
+    const chainBase = makePath([
+      { x: 0, y: 0, theta: 0 },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 2, y: 0, theta: 0 },
+    ], robot, "80%");
+    const chainMoved = makePath([
+      { x: 0, y: 0, theta: 0 },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 1, y: 0, theta: 0, thetaOn: false },
+      { x: 2, y: 1, theta: 0 },
+    ], robot, "80%");
+    const autoBase = computeBoundedAutoHandles(chainBase.waypoints.map((w) => ({
+      ...w, autoHandles: { prev: "full" as const, next: "full" as const },
+    })));
+    const autoMoved = computeBoundedAutoHandles(chainMoved.waypoints.map((w) => ({
+      ...w, autoHandles: { prev: "full" as const, next: "full" as const },
+    })));
+    // WP1 incoming & outgoing controls must move by EXACTLY 0.000000 mm!
+    expect(Math.hypot(autoMoved[1].prevC.x - autoBase[1].prevC.x, autoMoved[1].prevC.y - autoBase[1].prevC.y)).toBe(0);
+    expect(Math.hypot(autoMoved[1].nextC.x - autoBase[1].nextC.x, autoMoved[1].nextC.y - autoBase[1].nextC.y)).toBe(0);
+
+    // 8c) Single-waypoint 180-deg foldback uses per-waypoint flipFold only, shifting distant leg by 0.000 mm
+    const foldPath = makePath([
       { x: 0.0, y: 0.0, theta: 0 },
       { x: 1.5, y: 0.0, theta: 0, thetaOn: false },
-      { x: 1.5, y: 0.0, theta: 0, thetaOn: false }, // coincident with WP1 (180-deg foldback pair)
       { x: 0.0, y: 0.0, theta: 0, thetaOn: false },
-      { x: 0.0, y: 1.8, theta: 0, thetaOn: false }, // 1-hop leg WP3 -> WP4
-      { x: 1.8, y: 1.8, theta: 0 }, // distant leg WP4 -> WP5
+      { x: 0.0, y: 1.8, theta: 0, thetaOn: false },
+      { x: 1.8, y: 1.8, theta: 0 },
     ], robot, "80%");
-
-    const withSym = computeBoundedAutoHandles(base.waypoints.map((w, i) => ({
+    const foldA = computeBoundedAutoHandles(foldPath.waypoints.map((w, i) => ({
       ...w,
       autoHandles: { prev: "full" as const, next: "full" as const, ...(i === 1 ? { flipFold: true as const } : {}) },
     })));
-    const withAsym = computeBoundedAutoHandles(base.waypoints.map((w, i) => ({
+    const foldB = computeBoundedAutoHandles(foldPath.waypoints.map((w) => ({
       ...w,
-      autoHandles: { prev: "full" as const, next: "full" as const, ...(i === 2 ? { flipFold: true as const } : {}) },
+      autoHandles: { prev: "full" as const, next: "full" as const },
     })));
-
-    // WP1 and WP2 resolve their foldback tangents independently from their own flipFold flag
-    const t1a = withSym[1].nextC.y - withSym[1].y;
-    const t2a = withSym[2].nextC.y - withSym[2].y;
-    expect(Math.sign(t1a)).toBe(-Math.sign(t2a));
-
-    // Handles past the foldback pair are identical; 1-hop leg shifts < 0.01 mm (vs 138.7 mm) and distant leg shifts 0.000 mm!
-    expect(withSym[3].nextC).toEqual(withAsym[3].nextC);
-    expect(withSym[4].prevC).toEqual(withAsym[4].prevC);
-    expect(withSym[4].nextC).toEqual(withAsym[4].nextC);
-    const sampA = sampleBoundedG2(withSym, 60);
-    const sampB = sampleBoundedG2(withAsym, 60);
-    const adjA = sampA.pts.filter((pt) => pt.seg === 3);
-    const adjB = sampB.pts.filter((pt) => pt.seg === 3);
-    for (let i = 0; i < adjA.length; i += 1) {
-      expect(Math.hypot(adjA[i].x - adjB[i].x, adjA[i].y - adjB[i].y)).toBeLessThan(1e-3);
-    }
-    const distA = sampA.pts.filter((pt) => pt.seg === 4);
-    const distB = sampB.pts.filter((pt) => pt.seg === 4);
+    expect(Math.sign(foldA[1].nextC.y - foldA[1].y)).toBe(-Math.sign(foldB[1].nextC.y - foldB[1].y));
+    expect(foldA[3].prevC).toEqual(foldB[3].prevC);
+    expect(foldA[3].nextC).toEqual(foldB[3].nextC);
+    const sampA = sampleBoundedG2(foldA, 60);
+    const sampB = sampleBoundedG2(foldB, 60);
+    const distA = sampA.pts.filter((pt) => pt.seg === 3);
+    const distB = sampB.pts.filter((pt) => pt.seg === 3);
     expect(distA.length).toBe(distB.length);
     for (let i = 0; i < distA.length; i += 1) {
       expect(Math.hypot(distA[i].x - distB[i].x, distA[i].y - distB[i].y)).toBe(0);

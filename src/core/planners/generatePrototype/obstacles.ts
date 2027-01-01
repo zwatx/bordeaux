@@ -8,6 +8,7 @@ export interface ObstacleModel {
   obstacles: RouteObstacle[];
   vertices: ControlPoint[];
   radius: number;
+  hasExtraBoxes: boolean;
   baseFieldModel: RouteFieldModel;
 }
 
@@ -33,6 +34,7 @@ export function buildObstacleModel(robot: RobotConfig, extraBoxes: readonly Gene
     obstacles,
     vertices: base.vertices,
     radius: base.radius,
+    hasExtraBoxes: extraBoxes.length > 0,
     baseFieldModel: { obstacles, radius: base.radius, vertices: base.vertices },
   };
 }
@@ -208,23 +210,85 @@ export function rotatedFootprintBoxClearance(
   };
 }
 
+/** Minimum inscribed disk radius of a convex robot footprint centered at the origin. */
+export function footprintInscribedRadius(vertices: readonly ControlPoint[]): number {
+  let minR = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < vertices.length; i += 1) {
+    const a = vertices[i];
+    const b = vertices[(i + 1) % vertices.length];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len <= 1e-9) continue;
+    minR = Math.min(minR, Math.abs(a.x * b.y - a.y * b.x) / len);
+  }
+  return Number.isFinite(minR) ? minR : 0;
+}
+
+/**
+ * Signed Euclidean distance from point (px, py) to axis-aligned box [xMin, xMax] x [yMin, yMax]:
+ * positive outside, negative inside (depth to nearest box face). 1-Lipschitz everywhere in R^2.
+ */
+function signedDistPointToBox(
+  px: number,
+  py: number,
+  box: { xMin: number; xMax: number; yMin: number; yMax: number },
+): number {
+  const dx = Math.max(0, box.xMin - px, px - box.xMax);
+  const dy = Math.max(0, box.yMin - py, py - box.yMax);
+  if (dx > 0 || dy > 0) return Math.hypot(dx, dy);
+  return -Math.min(px - box.xMin, box.xMax - px, py - box.yMin, box.yMax - py);
+}
+
+/**
+ * Rigorous geometric infeasibility witness for finite-leeway shape limits against obstacles:
+ * because the inscribed disk B(0, rInscribed) fits inside the robot footprint at EVERY heading,
+ * and every point q = P_j is an exact point on the reference curve C_s that must lie within d_max
+ * of the generated curve under Fréchet/reverse distance, if signedDist(q, O) + d_max < rInscribed + clearance,
+ * then NO trajectory of ANY heading can stay within d_max of C_s while clearing O.
+ *
+ * Never triggers for Free stretches (segShapeLimit[s] === null).
+ */
+export function findProvenBlockedShapeSegment(
+  polylines: readonly { points: readonly { x: number; y: number }[] }[],
+  segShapeLimit: readonly (number | null)[],
+  model: ObstacleModel,
+  clearanceMarginM: number,
+): { segment: number; obstacle: string; tooTall?: boolean } | null {
+  const rInscribed = footprintInscribedRadius(model.vertices);
+  const reqClear = rInscribed + Math.max(0, clearanceMarginM) - 1e-6;
+  for (let s = 0; s < polylines.length; s += 1) {
+    const lim = segShapeLimit[s];
+    if (lim === null || !Number.isFinite(lim)) continue;
+    const effLim = lim === 0 ? 0.003 : lim;
+    const pts = polylines[s].points;
+    for (let i = 0; i < pts.length; i += 1) {
+      const p = pts[i];
+      const wallSigned = Math.min(
+        p.x - FIELD_X_MIN,
+        FIELD_X_MAX - p.x,
+        p.y - FIELD_Y_MIN,
+        FIELD_Y_MAX - p.y,
+      );
+      if (wallSigned + effLim < reqClear) {
+        return { segment: s, obstacle: "field wall" };
+      }
+      for (const obs of model.obstacles) {
+        if (signedDistPointToBox(p.x, p.y, obs) + effLim < reqClear) {
+          return { segment: s, obstacle: obs.name, tooTall: obs.tooTall };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /** Quick check whether a waypoint's fixed position can possibly clear all obstacles & walls at any heading. */
 export function findBlockedWaypoint(
   pathDoc: PathDoc,
   model: ObstacleModel,
   freePositions: ReadonlySet<number>,
 ): { waypoint: number; obstacle: string; tooTall?: boolean } | null {
-  // Minimum inscribed radius of footprint
-  let minR = Number.POSITIVE_INFINITY;
   const verts = model.vertices;
-  for (let i = 0; i < verts.length; i += 1) {
-    const a = verts[i];
-    const b = verts[(i + 1) % verts.length];
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
-    if (len <= 1e-9) continue;
-    minR = Math.min(minR, Math.abs(a.x * b.y - a.y * b.x) / len);
-  }
-  const rInscribed = Number.isFinite(minR) ? minR : 0;
+  const rInscribed = footprintInscribedRadius(verts);
 
   for (let w = 0; w < pathDoc.waypoints.length; w += 1) {
     if (freePositions.has(w)) continue;

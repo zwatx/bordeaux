@@ -11,6 +11,7 @@ import {
   buildHomotopySeeds,
   buildObstacleModel,
   findBlockedWaypoint,
+  findProvenBlockedShapeSegment,
   rotatedFootprintBoxClearance,
   type ObstacleModel,
 } from "./obstacles";
@@ -144,12 +145,21 @@ interface PreparedProblem {
   respectRanges: boolean;
 }
 
+interface FrechetPin {
+  k: number;
+  u: number;
+  qx: number;
+  qy: number;
+  effR: number;
+}
+
 /** Run the unified direct-collocation Augmented Lagrangian Newton solver for one warm start & physics config. */
 function runCoreSolve(
   prob: PreparedProblem,
   phys: ResolvedPhysics,
   seedInit: { X: Float64Array; T: Float64Array; Z?: Float64Array },
   maxOuter = 13,
+  frechetPins: readonly FrechetPin[] = [],
 ): CoreSolveResult {
   const {
     pathDoc, segCount, intervals, wpNode, N, nNodes, segOf,
@@ -518,6 +528,7 @@ function runCoreSolve(
     const rx = ar.partOffsetM?.x ?? 0;
     const ry = ar.partOffsetM?.y ?? 0;
     const tol = Math.max(0.5 * DEG, ar.toleranceRad ?? LOOK_AT_DEFAULT_TOL_RAD);
+    const tolEff = Math.max(0.35 * DEG, 0.78 * tol);
     const seedPartPts: ControlPoint[] = [];
     for (let k = 0; k < nNodes; k += 1) {
       const b = 6 * k;
@@ -535,8 +546,8 @@ function runCoreSolve(
       yawOff: ar.yawOffsetRad ?? 0,
       tx: ar.targetM.x,
       ty: ar.targetM.y,
-      sinTol: Math.sin(tol),
-      cosTol: Math.cos(tol),
+      sinTol: Math.sin(tolEff),
+      cosTol: Math.cos(tolEff),
     };
     for (let k = k0; k <= k1; k += 1) {
       if (inOver(k)) continue;
@@ -581,7 +592,8 @@ function runCoreSolve(
   const offAlphaLim = offWLim + N;
   const offShapeNode = offAlphaLim + N;
   const offShapeMid = offShapeNode + (hasAnyShape ? nNodes : 0);
-  const offPtNode = offShapeMid + (hasAnyShape ? 3 * N : 0);
+  const offFrechetPin = offShapeMid + (hasAnyShape ? 3 * N : 0);
+  const offPtNode = offFrechetPin + frechetPins.length;
   const offPtMid = offPtNode + nodePointCons.length;
   const offAim = offPtMid + midPointCons.length;
   const offAimMid = offAim + 3 * nodeAimCons.length;
@@ -825,6 +837,7 @@ function runCoreSolve(
       }
 
       // Followability Lever B: Scale-invariant jerk smoothness (bw = 17)
+      // J_k = 0.5 * effJerkW * (||Delta a||^2 / dtAvg), exact gradient includes d(1/dtAvg)/dT (-3*J/T when s === sN)
       if (hasJerk && k < N - 1) {
         const sN = segOf[k + 1];
         const dtN = curT[sN] / intervals[sN];
@@ -845,9 +858,12 @@ function runCoreSolve(
           const c0 = invDt * invDtAvg;
           const c1 = -(invDt + invDtN) * invDtAvg;
           const c2 = invDtN * invDtAvg;
-          const tA = ax * invTs * invDtAvg, tB = -axN * invTsN * invDtAvg;
-          const tAy = ay * invTs * invDtAvg, tBy = -ayN * invTsN * invDtAvg;
-          const tAa = alpha * invTs * invDtAvg, tBa = -alN * invTsN * invDtAvg;
+          const tA = (ax - 0.25 * jx * dt) * invTs * invDtAvg;
+          const tB = (-axN - 0.25 * jx * dtN) * invTsN * invDtAvg;
+          const tAy = (ay - 0.25 * jy * dt) * invTs * invDtAvg;
+          const tBy = (-ayN - 0.25 * jy * dtN) * invTsN * invDtAvg;
+          const tAa = (alpha - 0.25 * ja * dt) * invTs * invDtAvg;
+          const tBa = (-alN - 0.25 * ja * dtN) * invTsN * invDtAvg;
           if (s === sN) {
             addGradHess([b0 + 3, b1 + 3, b2 + 3], [c0, c1, c2], s, tA + tB, wJ * jx, wJ);
             addGradHess([b0 + 4, b1 + 4, b2 + 4], [c0, c1, c2], s, tAy + tBy, wJ * jy, wJ);
@@ -1021,11 +1037,11 @@ function runCoreSolve(
           obj += tmpVal;
 
           const liftBase = offLift + 12 * k + 3 * m;
-          const gLM = cxM[m] * FxR + cyM[m] * FyR - 0.97; if (gLM > maxIneq) maxIneq = gLM;
+          const gLM = cxM[m] * FxR + cyM[m] * FyR - 0.96; if (gLM > maxIneq) maxIneq = gLM;
           if (evalIneq(gLM, muIneq[liftBase])) { anyActive = true; if (assemble) accLift(m, tmpD1, tmpD2, Jw); } obj += tmpVal;
-          const gL0 = cxM[m] * FxR0 + cyM[m] * FyR0 - 0.97; if (gL0 > maxIneq) maxIneq = gL0;
+          const gL0 = cxM[m] * FxR0 + cyM[m] * FyR0 - 0.96; if (gL0 > maxIneq) maxIneq = gL0;
           if (evalIneq(gL0, muIneq[liftBase + 1])) { anyActive = true; if (assemble) accLift(m, tmpD1, tmpD2, Jw0); } obj += tmpVal;
-          const gL1 = cxM[m] * FxR1 + cyM[m] * FyR1 - 0.97; if (gL1 > maxIneq) maxIneq = gL1;
+          const gL1 = cxM[m] * FxR1 + cyM[m] * FyR1 - 0.96; if (gL1 > maxIneq) maxIneq = gL1;
           if (evalIneq(gL1, muIneq[liftBase + 2])) { anyActive = true; if (assemble) accLift(m, tmpD1, tmpD2, Jw1); } obj += tmpVal;
 
 
@@ -1474,6 +1490,24 @@ function runCoreSolve(
       }
     }
 
+    // Post-solve Fréchet corner-apex pins (empty on pass 1; added only when a sharp bend or loop exceeded Fréchet)
+    for (let fi = 0; fi < frechetPins.length; fi += 1) {
+      const pin = frechetPins[fi];
+      const b0 = 6 * pin.k, b1 = 6 * (pin.k + 1);
+      const w0p = 1 - pin.u, w1p = pin.u;
+      const mx = w0p * curX[b0] + w1p * curX[b1];
+      const my = w0p * curX[b0 + 1] + w1p * curX[b1 + 1];
+      const ex = mx - pin.qx, ey = my - pin.qy;
+      const invR2 = 1 / (pin.effR * pin.effR);
+      const gF = (ex * ex + ey * ey) * invR2 - 1.0;
+      if (gF > maxIneq) maxIneq = gF;
+      if (evalIneq(gF, muIneq[offFrechetPin + fi]) && assemble) {
+        const fx2 = 2 * ex * invR2, fy2 = 2 * ey * invR2;
+        addGradHess([b0, b0 + 1, b1, b1 + 1], [w0p * fx2, w0p * fy2, w1p * fx2, w1p * fy2], -1, 0, tmpD1, tmpD2);
+      }
+      obj += tmpVal;
+    }
+
     // Midpoint KeepPartNearPoint constraints (continuous 1-Lipschitz guarantee between nodes)
     for (let pi = 0; pi < midPointCons.length; pi += 1) {
       const pc = midPointCons[pi];
@@ -1877,9 +1911,9 @@ function runCoreSolve(
           const q1 = Math.max(0, 1.0 - cxM[m] * FxR1 - cyM[m] * FyR1);
           muIneq[offForce1 + 4 * k + m] = updMu(muIneq[offForce1 + 4 * k + m], (fx1 * fx1 + fy1 * fy1) * invFTrac02 - q1 * q1, muFloor);
           const lB = offLift + 12 * k + 3 * m;
-          muIneq[lB] = updMu(muIneq[lB], cxM[m] * FxR + cyM[m] * FyR - 0.97, muFloor);
-          muIneq[lB + 1] = updMu(muIneq[lB + 1], cxM[m] * FxR0 + cyM[m] * FyR0 - 0.97, muFloor);
-          muIneq[lB + 2] = updMu(muIneq[lB + 2], cxM[m] * FxR1 + cyM[m] * FyR1 - 0.97, muFloor);
+          muIneq[lB] = updMu(muIneq[lB], cxM[m] * FxR + cyM[m] * FyR - 0.96, muFloor);
+          muIneq[lB + 1] = updMu(muIneq[lB + 1], cxM[m] * FxR0 + cyM[m] * FyR0 - 0.96, muFloor);
+          muIneq[lB + 2] = updMu(muIneq[lB + 2], cxM[m] * FxR1 + cyM[m] * FyR1 - 0.96, muFloor);
 
         } else {
           muIneq[offForce + 4 * k + m] = updMu(muIneq[offForce + 4 * k + m], (fxM * fxM + fyM * fyM) * invFTrac02 - 1.0, muFloor);
@@ -2031,6 +2065,15 @@ function runCoreSolve(
           }
         }
       }
+    }
+
+    for (let fi = 0; fi < frechetPins.length; fi += 1) {
+      const pin = frechetPins[fi];
+      const b0 = 6 * pin.k, b1 = 6 * (pin.k + 1);
+      const w0p = 1 - pin.u, w1p = pin.u;
+      const ex = w0p * curX[b0] + w1p * curX[b1] - pin.qx;
+      const ey = w0p * curX[b0 + 1] + w1p * curX[b1 + 1] - pin.qy;
+      muIneq[offFrechetPin + fi] = updMu(muIneq[offFrechetPin + fi], (ex * ex + ey * ey) / (pin.effR * pin.effR) - 1.0, muFloor);
     }
 
     for (let pi = 0; pi < midPointCons.length; pi += 1) {
@@ -2462,9 +2505,11 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
       maxFwdM: Number.NaN,
       maxRevM: Number.NaN,
       maxBidirM: Number.NaN,
+      maxFrechetM: Number.NaN,
       perSegmentFwdM: [],
       perSegmentFwdLowerM: [],
       perSegmentRevM: [],
+      perSegmentFrechetM: [],
       perSegmentEpsCurveM: [],
       perSegmentInconclusive: [],
     },
@@ -2500,6 +2545,9 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
   }
   if (pathDoc.waypoints.slice(0, -1).some((w) => w.segType === "arc" || w.segType === "clothoid")) {
     return emptyFailure("unsupported", "Generate prototype currently covers bezier and line segments (not arc/clothoid).");
+  }
+  if ((pathDoc.constraints.maxJerk ?? 0) > 0 || (pathDoc.constraints.maxAngJerk ?? 0) > 0) {
+    return emptyFailure("unsupported", "Generate prototype does not yet enforce authored hard maxJerk / maxAngJerk constraints.");
   }
 
   let phys: ResolvedPhysics;
@@ -2569,9 +2617,11 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
     const polyPts = polylines[s].points;
     const sLen = polyPts[polyPts.length - 1].s - polyPts[0].s;
     const hasPointRule = pointRules.some((pr) => pr.startWaypoint <= s && (pr.endWaypoint ?? pr.startWaypoint) >= s + 1);
+    const hasAimRule = aimRules.some((ar) => ar.startWaypoint <= s && ar.endWaypoint >= s + 1);
     let m = baseInts;
     if (segShapeLimit[s] === 0) m = Math.max(m, 28);
     if (sLen > 6.0) m = Math.max(m, Math.min(36, Math.ceil(sLen * 4)));
+    if (hasAimRule) m = Math.max(m, 28);
     if (hasPointRule) {
       m = Math.max(m, 24);
     } else if (physicsMode === "bordeaux" && sLen < 0.45) {
@@ -2611,6 +2661,16 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
           ? `Waypoint ${blocked.waypoint + 1} lies inside ${blocked.obstacle}, which the robot is too tall to pass under.`
           : `Waypoint ${blocked.waypoint + 1} overlaps ${blocked.obstacle} and cannot be cleared.`,
         { conflictObstacle: blocked.obstacle },
+      );
+    }
+    const provenShapeBlock = findProvenBlockedShapeSegment(polylines, segShapeLimit, obstacleModel, clearanceMarginM);
+    if (provenShapeBlock) {
+      return emptyFailure(
+        "infeasible-shape-obstacle",
+        provenShapeBlock.tooTall
+          ? `Segment ${provenShapeBlock.segment + 1} cannot clear ${provenShapeBlock.obstacle} (robot is too tall) within the allowed shape limit at any heading.`
+          : `Segment ${provenShapeBlock.segment + 1} cannot clear ${provenShapeBlock.obstacle} within the allowed shape limit at any heading.`,
+        { conflictObstacle: provenShapeBlock.obstacle, conflictSegment: provenShapeBlock.segment },
       );
     }
   }
@@ -2682,20 +2742,21 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
     cert: ReturnType<typeof certifyGeneratedTrajectory>,
   ): { ok: boolean; failureKind?: GeneratePrototypeResult["failureKind"]; reason?: string; conflictSegment?: number } => {
     if (!core.converged) {
+      // Never misclassify numerical nonconvergence as a geometric proof of infeasibility
       return {
         ok: false,
-        failureKind: useObstacles ? "infeasible-shape-obstacle" : "non-convergent",
+        failureKind: "non-convergent",
         reason: `Solver did not converge within tolerance (eq=${core.maxEq.toExponential(2)}, ineq=${core.maxIneq.toExponential(2)}).`,
       };
     }
     if (useObstacles && !cert.routeSafetyValid) {
       return {
         ok: false,
-        failureKind: "infeasible-shape-obstacle",
-        reason: cert.routeSafetyMessage ?? "Trajectory could not clear all field obstacles within the allowed shape limit.",
+        failureKind: cert.routeSafetyInconclusive ? "inconclusive" : "validation-failed",
+        reason: cert.routeSafetyMessage ?? "Trajectory failed obstacle clearance certification.",
       };
     }
-    // Verify continuous curve deviation on every finite-leeway segment (NO unconditional +2 mm escape!)
+    // Verify continuous curve deviation AND monotone ordered correspondence (Fréchet) on every finite-leeway segment
     for (let s = 0; s < segCount; s += 1) {
       const lim = segShapeLimit[s];
       if (lim !== null && Number.isFinite(lim)) {
@@ -2713,17 +2774,25 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
         if (cert.curveDeviation.perSegmentFwdM[s] > allowed) {
           return {
             ok: false,
-            failureKind: useObstacles ? "infeasible-shape-obstacle" : "infeasible-rules",
+            failureKind: "infeasible-rules",
             conflictSegment: s,
             reason: `Waypoint ${s + 1} -> Waypoint ${s + 2} strayed ${(cert.curveDeviation.perSegmentFwdM[s] * 100).toFixed(2)} cm from the drawn curve (limit ${(lim * 100).toFixed(1)} cm).`,
           };
         }
+        if (cert.curveDeviation.perSegmentFrechetM[s] > allowed) {
+          return {
+            ok: false,
+            failureKind: "infeasible-rules",
+            conflictSegment: s,
+            reason: `Waypoint ${s + 1} -> Waypoint ${s + 2} violated ordered correspondence (continuous Fréchet ${(cert.curveDeviation.perSegmentFrechetM[s] * 100).toFixed(2)} cm > ${(lim * 100).toFixed(1)} cm).`,
+          };
+        }
       }
     }
-    // Verify continuous KeepPartNearPoint rules (exact adaptive upper bound including rotation)
+    // Verify continuous KeepPartNearPoint rules (strict <= req for finite radius; explicit 0.5 mm equality tolerance for 0 m)
     for (let pi = 0; pi < pointRules.length; pi += 1) {
       const req = pointRules[pi].maxRadiusM;
-      const lim = req <= 1e-4 ? 0.002 : req;
+      const lim = req <= 1e-4 ? 5e-4 : req;
       if (cert.partRuleMaxDistM[pi] > lim) {
         return {
           ok: false,
@@ -2732,14 +2801,14 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
         };
       }
     }
-    // Verify AimPartAtPoint / LookAt rules
+    // Verify AimPartAtPoint / LookAt rules strictly against the requested tolerance (no +0.5 deg escape)
     for (let ai = 0; ai < aimRules.length; ai += 1) {
-      const limDeg = ((aimRules[ai].toleranceRad ?? LOOK_AT_DEFAULT_TOL_RAD) / DEG) + 0.5;
+      const limDeg = (aimRules[ai].toleranceRad ?? LOOK_AT_DEFAULT_TOL_RAD) / DEG;
       if (cert.aimRuleMaxErrDeg[ai] > limDeg) {
         return {
           ok: false,
           failureKind: "infeasible-rules",
-          reason: `Aim rule "${aimRules[ai].label ?? `#${ai + 1}`}" exceeded aim tolerance (${cert.aimRuleMaxErrDeg[ai].toFixed(1)} deg).`,
+          reason: `Aim rule "${aimRules[ai].label ?? `#${ai + 1}`}" exceeded aim tolerance (${cert.aimRuleMaxErrDeg[ai].toFixed(2)} deg > ${limDeg.toFixed(2)} deg).`,
         };
       }
     }
@@ -2754,14 +2823,21 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
       return {
         ok: false,
         failureKind: "validation-failed",
-        reason: "Shared-bus electrical check (predictBus) failed.",
+        reason: "Shared-bus electrical check (predictBus) failed on solver allocation.",
       };
     }
-    if (physicsMode === "bordeaux" && phys.hasLoadTransfer && cert.minWheelLoadFrac < 0.02) {
+    if (physicsMode === "bordeaux" && !cert.exportedForcesValid) {
       return {
         ok: false,
         failureKind: "validation-failed",
-        reason: `Full-contact wheel load check failed (minimum wheel load fraction ${(cert.minWheelLoadFrac * 100).toFixed(1)}%).`,
+        reason: "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus).",
+      };
+    }
+    if (physicsMode === "bordeaux" && phys.hasLoadTransfer && cert.minWheelLoadFrac < 0.03) {
+      return {
+        ok: false,
+        failureKind: "validation-failed",
+        reason: `Full-contact wheel load check failed (minimum wheel load fraction ${(cert.minWheelLoadFrac * 100).toFixed(2)}% < 3.0%).`,
       };
     }
     if (!cert.subdivisionValid) {
@@ -2774,29 +2850,209 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
     return { ok: true };
   };
 
+  /** Find up to 3 well-separated apex / Fréchet bottleneck pins on segments violating continuous Fréchet. */
+  const collectFrechetPins = (
+    core: CoreSolveResult,
+    cert: ReturnType<typeof certifyGeneratedTrajectory>,
+    existing: readonly FrechetPin[],
+  ): FrechetPin[] => {
+    const out: FrechetPin[] = [...existing];
+    for (let s = 0; s < segCount; s += 1) {
+      const lim = segShapeLimit[s];
+      if (lim === null || !Number.isFinite(lim) || lim <= 0) continue;
+      if (cert.curveDeviation.perSegmentFrechetM[s] <= lim) continue;
+      const poly = polylines[s].points;
+      const epsC = polylines[s].epsCurveM;
+      const pinEffR = Math.max(0.0005, lim - Math.min(0.009, 0.16 * lim) - epsC);
+      const k0 = wpNode[s];
+      const k1 = wpNode[s + 1];
+      if (k1 <= k0) continue;
+
+      const cands: Array<{ d: number; k: number; u: number; qx: number; qy: number }> = [];
+      for (let j = 1; j < poly.length - 1; j += 1) {
+        const qp = poly[j];
+        let bestD2 = Number.POSITIVE_INFINITY;
+        let bestK = k0;
+        let bestU = 0.5;
+        for (let k = k0; k < k1; k += 1) {
+          const x0 = core.X[6 * k], y0 = core.X[6 * k + 1];
+          const x1 = core.X[6 * (k + 1)], y1 = core.X[6 * (k + 1) + 1];
+          const dx = x1 - x0, dy = y1 - y0;
+          const l2 = dx * dx + dy * dy;
+          let u = l2 > 1e-12 ? ((qp.x - x0) * dx + (qp.y - y0) * dy) / l2 : 0.5;
+          if (u < 0) u = 0;
+          else if (u > 1) u = 1;
+          // On intervals touching a fixed waypoint, pin the movable interior knot directly
+          // (full 100% lever arm) so a hook near the waypoint doesn't force an impossible overshoot.
+          if (k === k0 && !freePositions.has(s) && u < 1) u = 1;
+          if (k === k1 - 1 && !freePositions.has(s + 1) && u > 0) u = 0;
+          const ex = x0 + u * dx - qp.x;
+          const ey = y0 + u * dy - qp.y;
+          const d2 = ex * ex + ey * ey;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestK = k;
+            bestU = u;
+          }
+        }
+        const d = Math.sqrt(bestD2);
+        if (d > 0.94 * pinEffR) {
+          cands.push({ d, k: bestK, u: bestU, qx: qp.x, qy: qp.y });
+        }
+      }
+
+      let added = 0;
+      const minSep = Math.max(0.06, 0.75 * pinEffR);
+      if (cands.length > 0) {
+        cands.sort((a, b) => b.d - a.d);
+        for (const c of cands) {
+          if (added >= 3) break;
+          const tooClose = out.some((p) => Math.hypot(p.qx - c.qx, p.qy - c.qy) < minSep);
+          if (tooClose) continue;
+          out.push({ k: c.k, u: c.u, qx: c.qx, qy: c.qy, effR: pinEffR });
+          added += 1;
+        }
+      }
+
+      // Monotone-order fallback: if every reference vertex was within 0.94*pinEffR globally
+      // yet continuous Fréchet failed (backtracking/order fold), locate the discrete Fréchet DP bottleneck.
+      if (added === 0 && k1 - k0 >= 2) {
+        const mPoly = poly.length;
+        const mGen = k1 - k0 + 1;
+        const dp = new Float64Array(mPoly * mGen);
+        const bt = new Uint8Array(mPoly * mGen);
+        for (let i = 0; i < mPoly; i += 1) {
+          const qx = poly[i].x, qy = poly[i].y;
+          for (let j = 0; j < mGen; j += 1) {
+            const k = k0 + j;
+            const d = Math.hypot(qx - core.X[6 * k], qy - core.X[6 * k + 1]);
+            if (i === 0 && j === 0) {
+              dp[0] = d;
+              bt[0] = 0;
+            } else {
+              let prev = Number.POSITIVE_INFINITY;
+              let dir = 0;
+              if (i > 0 && dp[(i - 1) * mGen + j] < prev) { prev = dp[(i - 1) * mGen + j]; dir = 1; }
+              if (j > 0 && dp[i * mGen + (j - 1)] < prev) { prev = dp[i * mGen + (j - 1)]; dir = 2; }
+              if (i > 0 && j > 0 && dp[(i - 1) * mGen + (j - 1)] < prev) { prev = dp[(i - 1) * mGen + (j - 1)]; dir = 3; }
+              dp[i * mGen + j] = Math.max(d, prev);
+              bt[i * mGen + j] = dir;
+            }
+          }
+        }
+        let ci = mPoly - 1;
+        let cj = mGen - 1;
+        let worstD = -1;
+        let worstI = 0;
+        let worstJ = 1;
+        while (ci > 0 || cj > 0) {
+          if (cj > 0 && cj < mGen - 1) {
+            const k = k0 + cj;
+            const d = Math.hypot(poly[ci].x - core.X[6 * k], poly[ci].y - core.X[6 * k + 1]);
+            if (d > worstD) { worstD = d; worstI = ci; worstJ = cj; }
+          }
+          const dir = bt[ci * mGen + cj];
+          if (dir === 1) ci -= 1;
+          else if (dir === 2) cj -= 1;
+          else if (dir === 3) { ci -= 1; cj -= 1; }
+          else break;
+        }
+        if (worstD > 0.94 * pinEffR) {
+          const kPin = k0 + worstJ;
+          const qx = poly[worstI].x, qy = poly[worstI].y;
+          if (!out.some((p) => Math.hypot(p.qx - qx, p.qy - qy) < minSep)) {
+            out.push({ k: kPin - 1, u: 1.0, qx, qy, effR: pinEffR });
+          }
+        }
+      }
+    }
+    return out;
+  };
+
   let bestCore: CoreSolveResult | null = null;
   let bestCert: ReturnType<typeof certifyGeneratedTrajectory> | null = null;
   let bestCheck: ReturnType<typeof checkAcceptable> | null = null;
+  let bestPins: FrechetPin[] = [];
   let totalIters = 0;
 
   for (const seed of seedsToTry) {
-    const core = runCoreSolve(prob, phys, seed, 10);
+    let core = runCoreSolve(prob, phys, seed, 10);
     totalIters += core.newtonIters;
-    const cert = certifyGeneratedTrajectory(
+    let cert = certifyGeneratedTrajectory(
       core.X, core.T, core.Z, segOf, intervals, wpNode, pathDoc, robot, phys,
       polylines, segShapeLimit, pointRules, aimRules, useObstacles, obstacleModel, clearanceMarginM,
     );
-    const chk = checkAcceptable(core, cert);
+    let chk = checkAcceptable(core, cert);
+    let pins: FrechetPin[] = [];
+
+    // Warm-started Fréchet polish (up to 2 rounds): only runs if pass 1 converged cleanly
+    // yet a sharp bend apex or fold exceeded the continuous Fréchet bound.
+    for (let fRound = 0; fRound < 2 && !chk.ok && core.converged && chk.failureKind === "infeasible-rules"; fRound += 1) {
+      const nextPins = collectFrechetPins(core, cert, pins);
+      if (nextPins.length === pins.length) break;
+      pins = nextPins;
+      const polished = runCoreSolve(prob, phys, { X: core.X, T: core.T, Z: core.Z }, 10, pins);
+      totalIters += polished.newtonIters;
+      const polCert = certifyGeneratedTrajectory(
+        polished.X, polished.T, polished.Z, segOf, intervals, wpNode, pathDoc, robot, phys,
+        polylines, segShapeLimit, pointRules, aimRules, useObstacles, obstacleModel, clearanceMarginM,
+      );
+      const polChk = checkAcceptable(polished, polCert);
+      if (polChk.ok || (polished.converged && polCert.curveDeviation.maxFrechetM < cert.curveDeviation.maxFrechetM)) {
+        core = polished;
+        cert = polCert;
+        chk = polChk;
+      } else {
+        break;
+      }
+    }
+
+    // One-shot warm-started physical tightening if collocation converged yet 5 ms midpoint validation
+    // saw a small cusp discretization overshoot (drivetrain-acceleration, electrical-power, or wheel-load).
+    if (
+      !chk.ok && core.converged && chk.failureKind === "validation-failed"
+      && physicsMode === "bordeaux" && (!useObstacles || cert.routeSafetyValid)
+    ) {
+      const sc = 0.93;
+      const tighterPhys: ResolvedPhysics = {
+        ...phys,
+        fTrac0: phys.fTrac0 * sc,
+        invFTrac02: phys.invFTrac02 / (sc * sc),
+        fMotorCap: phys.fMotorCap * sc,
+        invFMotor2: phys.invFMotor2 / (sc * sc),
+        fStallLine: phys.fStallLine * sc,
+        fMotorCapElec: phys.fMotorCapElec * sc,
+        invFMotorCapElec2: phys.invFMotorCapElec2 / (sc * sc),
+        fBrakeCapElec: phys.fBrakeCapElec * sc,
+        aMotorChassis: phys.aMotorChassis * sc,
+        aLim: phys.aLim * sc,
+      };
+      const tightCore = runCoreSolve(prob, tighterPhys, { X: core.X, T: core.T, Z: core.Z }, 10, pins);
+      totalIters += tightCore.newtonIters;
+      const tightCert = certifyGeneratedTrajectory(
+        tightCore.X, tightCore.T, tightCore.Z, segOf, intervals, wpNode, pathDoc, robot, phys,
+        polylines, segShapeLimit, pointRules, aimRules, useObstacles, obstacleModel, clearanceMarginM,
+      );
+      const tightChk = checkAcceptable(tightCore, tightCert);
+      if (tightChk.ok) {
+        core = tightCore;
+        cert = tightCert;
+        chk = tightChk;
+      }
+    }
+
     if (chk.ok) {
       if (!bestCert || !bestCheck?.ok || cert.totalTimeS < bestCert.totalTimeS) {
         bestCore = core;
         bestCert = cert;
         bestCheck = chk;
+        bestPins = pins;
       }
     } else if (!bestCert) {
       bestCore = core;
       bestCert = cert;
       bestCheck = chk;
+      bestPins = pins;
     }
   }
 
@@ -2817,7 +3073,7 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
         latEdgeWeight: phys.latEdgeWeight * scale,
         jerkWeight: phys.jerkWeight * scale,
       };
-      const retryCore = runCoreSolve(prob, lighterPhys, { X: bestCore.X, T: bestCore.T, Z: bestCore.Z }, 8);
+      const retryCore = runCoreSolve(prob, lighterPhys, { X: bestCore.X, T: bestCore.T, Z: bestCore.Z }, 8, bestPins);
       totalIters += retryCore.newtonIters;
       const retryCert = certifyGeneratedTrajectory(
         retryCore.X, retryCore.T, retryCore.Z, segOf, intervals, wpNode, pathDoc, robot, lighterPhys,
@@ -2868,5 +3124,48 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
     waypointSampleIndices: bestCert.waypointSampleIndices,
     solvedRollingForces: bestCert.solvedRollingForces,
     exportedModuleForces: bestCert.exportedModuleForces,
+  };
+}
+
+/**
+ * Pure helper mirroring runCoreSolve's discrete-jerk objective and exact analytical partial derivatives,
+ * exported for finite-difference gradient verification in unit tests.
+ */
+export function evalDiscreteJerkTermForTest(
+  v0: number,
+  v1: number,
+  v2: number,
+  T0: number,
+  M0: number,
+  T1: number,
+  M1: number,
+  effJerkW: number,
+  sameSegment: boolean,
+): { obj: number; dv0: number; dv1: number; dv2: number; dT0: number; dT1: number } {
+  const dt = T0 / M0;
+  const dtN = (sameSegment ? T0 : T1) / M1;
+  const invDt = 1 / dt;
+  const invDtN = 1 / dtN;
+  const invTs = 1 / T0;
+  const invTsN = 1 / (sameSegment ? T0 : T1);
+  const ax = (v1 - v0) * invDt;
+  const axN = (v2 - v1) * invDtN;
+  const dtAvg = 0.5 * (dt + dtN);
+  const invDtAvg = 1 / dtAvg;
+  const jx = (axN - ax) * invDtAvg;
+  const wJ = effJerkW * dtAvg;
+  const obj = 0.5 * wJ * jx * jx;
+  const c0 = invDt * invDtAvg;
+  const c1 = -(invDt + invDtN) * invDtAvg;
+  const c2 = invDtN * invDtAvg;
+  const tA = (ax - 0.25 * jx * dt) * invTs * invDtAvg;
+  const tB = (-axN - 0.25 * jx * dtN) * invTsN * invDtAvg;
+  return {
+    obj,
+    dv0: wJ * jx * c0,
+    dv1: wJ * jx * c1,
+    dv2: wJ * jx * c2,
+    dT0: sameSegment ? wJ * jx * (tA + tB) : wJ * jx * tA,
+    dT1: sameSegment ? 0 : wJ * jx * tB,
   };
 }

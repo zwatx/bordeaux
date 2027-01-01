@@ -41,6 +41,7 @@ export interface CertifiedTrajectoryOutput {
   electricalEvaluated: boolean;
   exportedForcesValid: boolean;
   routeSafetyValid: boolean;
+  routeSafetyInconclusive: boolean;
   routeSafetyMessage?: string;
   subdivisionValid: boolean;
   subdivisionError?: string;
@@ -172,6 +173,41 @@ function buildDenseTrajectory(
     const ay = (vy1 - vy0) * invDt;
     const alpha = (w1 - w0) * invDt;
     const tau = moi * alpha;
+
+    // Exact analytical continuous infimum of wheel normal load fraction over the entire
+    // interval heading rotation h(u) = h0 + w0*u + 0.5*alpha*u^2 for u in [0, dt].
+    if (hasLoadTransfer) {
+      const h1 = h0 + w0 * dt + 0.5 * alpha * dt * dt;
+      let hMin = Math.min(h0, h1);
+      let hMax = Math.max(h0, h1);
+      if (Math.abs(alpha) > 1e-12) {
+        const uStar = -w0 / alpha;
+        if (uStar > 0 && uStar < dt) {
+          const hStar = h0 + w0 * uStar + 0.5 * alpha * uStar * uStar;
+          if (hStar < hMin) hMin = hStar;
+          if (hStar > hMax) hMax = hStar;
+        }
+      }
+      const cMin = Math.cos(hMin), sMin = Math.sin(hMin);
+      const cMax = Math.cos(hMax), sMax = Math.sin(hMax);
+      for (let m = 0; m < 4; m += 1) {
+        const Am = mass * (cxM[m] * ax + cyM[m] * ay);
+        const Bm = mass * (cxM[m] * ay - cyM[m] * ax);
+        const lMin = 1.0 - (Am * cMin + Bm * sMin);
+        const lMax = 1.0 - (Am * cMax + Bm * sMax);
+        let loadInf = lMin < lMax ? lMin : lMax;
+        const Rm = Math.hypot(Am, Bm);
+        if (Rm > 1e-12) {
+          const phi = Math.atan2(Bm, Am);
+          const kInt = Math.ceil((hMin - phi) / (2 * Math.PI));
+          if (phi + 2 * Math.PI * kInt <= hMax) {
+            const lPeak = 1.0 - Rm;
+            if (lPeak < loadInf) loadInf = lPeak;
+          }
+        }
+        if (loadInf < minWheelLoadFrac) minWheelLoadFrac = loadInf;
+      }
+    }
     const zOff = 5 * k;
     const invScale2 = invScale * invScale;
     const z0 = Z[zOff] * invScale2, z1 = Z[zOff + 1] * invScale2, z2 = Z[zOff + 2] * invScale2;
@@ -346,7 +382,8 @@ export function certifyPartRulesContinuous(
       return Math.hypot(x + co * rx - sn * ry - tx, y + sn * rx + co * ry - ty);
     };
 
-    let maxUpper = 0;
+    let bestLower = 0;
+    let bestUpper = 0;
     const k0 = wpNode[rule.startWaypoint] ?? 0;
     const k1 = wpNode[rule.endWaypoint ?? rule.startWaypoint] ?? (collocSamples.length - 1);
 
@@ -356,15 +393,19 @@ export function certifyPartRulesContinuous(
       return partDist(s.x, s.y, s.h);
     }
 
-    // 1) Adaptive subdivision on C1 quadratic collocation intervals
+    const PREC_M = 2e-5; // 0.02 mm branch-and-bound precision
+
+    // 1) Sound branch-and-bound adaptive subdivision on C1 quadratic collocation intervals:
+    //    prune ONLY if ub <= max(bestLower, bestUpper); always retain ub whenever stopping early.
     for (let k = k0; k < k1; k += 1) {
       const a = collocSamples[k];
       const b = collocSamples[k + 1];
       const dt = b.t - a.t;
-      if (dt <= 1e-12) {
-        maxUpper = Math.max(maxUpper, partDist(a.x, a.y, a.h));
-        continue;
-      }
+      const dA = partDist(a.x, a.y, a.h);
+      const dB = partDist(b.x, b.y, b.h);
+      if (dA > bestLower) bestLower = dA;
+      if (dB > bestLower) bestLower = dB;
+      if (dt <= 1e-12) continue;
       const ax = (b.vx - a.vx) / dt;
       const ay = (b.vy - a.vy) / dt;
       const al = (b.omega - a.omega) / dt;
@@ -376,31 +417,36 @@ export function certifyPartRulesContinuous(
         const py = a.y + a.vy * tm + 0.5 * ay * tm * tm;
         const ph = a.h + a.omega * tm + 0.5 * al * tm * tm;
         const dm = partDist(px, py, ph);
+        if (dm > bestLower) bestLower = dm;
         const va = Math.hypot(a.vx + ax * ta, a.vy + ay * ta);
         const vb = Math.hypot(a.vx + ax * tb, a.vy + ay * tb);
         const wa = Math.abs(a.omega + al * ta);
         const wb = Math.abs(a.omega + al * tb);
-        const partSpeedMax = Math.max(va, vb) + rPart * Math.max(wa, wb);
-        const ub = dm + partSpeedMax * (0.5 * h);
-        if (ub <= maxUpper + 1e-4) return;
-        if (depth >= 12 || partSpeedMax * (0.5 * h) <= 1e-4) {
-          if (ub > maxUpper) maxUpper = ub;
+        const halfDisp = (Math.max(va, vb) + rPart * Math.max(wa, wb)) * (0.5 * h);
+        const ub = dm + halfDisp;
+        if (ub <= bestLower || ub <= bestUpper) return;
+        if (depth >= 14 || halfDisp <= PREC_M) {
+          if (ub > bestUpper) bestUpper = ub;
           return;
         }
         evalSub(ta, tm, depth + 1);
         evalSub(tm, tb, depth + 1);
       };
-      maxUpper = Math.max(maxUpper, partDist(a.x, a.y, a.h), partDist(b.x, b.y, b.h));
       evalSub(0, dt, 0);
     }
 
-    // 2) Exported piecewise-linear pose interpolation (what the robot executes)
+    // 2) Sound branch-and-bound on exported piecewise-linear pose interpolation (what the robot executes)
     const e0 = exportedWpIdx[rule.startWaypoint] ?? 0;
     const e1 = exportedWpIdx[rule.endWaypoint ?? rule.startWaypoint] ?? (exportedSamples.length - 1);
     for (let i = e0; i < e1; i += 1) {
       const a = exportedSamples[i];
       const b = exportedSamples[i + 1];
+      const dA = partDist(a.x, a.y, a.headingRad);
+      const dB = partDist(b.x, b.y, b.headingRad);
+      if (dA > bestLower) bestLower = dA;
+      if (dB > bestLower) bestLower = dB;
       const dh = wrapRadians(b.headingRad - a.headingRad);
+      const chordLen = Math.hypot(b.x - a.x, b.y - a.y);
       const evalLin = (u0: number, u1: number, depth: number) => {
         const um = 0.5 * (u0 + u1);
         const du = u1 - u0;
@@ -408,39 +454,44 @@ export function certifyPartRulesContinuous(
         const my = a.y + (b.y - a.y) * um;
         const mh = a.headingRad + dh * um;
         const dm = partDist(mx, my, mh);
-        const stepDisp = 0.5 * Math.hypot(b.x - a.x, b.y - a.y) * du
+        if (dm > bestLower) bestLower = dm;
+        const stepDisp = 0.5 * chordLen * du
           + 2 * rPart * Math.sin(Math.min(Math.PI, Math.abs(dh) * du) * 0.25);
         const ub = dm + stepDisp;
-        if (ub <= maxUpper + 1e-4) return;
-        if (depth >= 8 || stepDisp <= 1e-4) {
-          if (ub > maxUpper) maxUpper = ub;
+        if (ub <= bestLower || ub <= bestUpper) return;
+        if (depth >= 10 || stepDisp <= PREC_M) {
+          if (ub > bestUpper) bestUpper = ub;
           return;
         }
         evalLin(u0, um, depth + 1);
         evalLin(um, u1, depth + 1);
       };
-      maxUpper = Math.max(maxUpper, partDist(a.x, a.y, a.headingRad), partDist(b.x, b.y, b.headingRad));
       evalLin(0, 1, 0);
     }
-    return maxUpper;
+    return Math.max(bestLower, bestUpper);
   });
 }
 
 /**
- * Measure continuous aim error (degrees) for every aimPartAtPoint / lookAt rule.
+ * Rigorous continuous upper bound on aim error (degrees) for every aimPartAtPoint / lookAt rule.
  * Uses Bordeaux's exact `spansOverLookAtPoint` semantics (0.05 m trigger -> 0.20 m turn-past relaxation)
- * and evaluates both dense samples and midpoints between samples.
+ * and sound branch-and-bound over BOTH the exact C1 quadratic dense trajectory (`samples`) AND the
+ * exported piecewise-linear trajectory (`exportedSamples`), using the exact geometric bearing-cone
+ * bound `|psi(t) - psi(tm)| <= asin(delta / rMid)` plus heading displacement bound.
  */
-function measureAimRules(
+export function certifyAimRulesContinuous(
   samples: readonly GenerateSample[],
+  exportedSamples: readonly TrajectorySample[],
   wpSampleIdx: readonly number[],
   aimRules: readonly GenerateAimRule[],
 ): number[] {
+  const PREC_RAD = 0.02 / RAD_TO_DEG; // 0.02 deg precision
   return aimRules.map((rule) => {
     const i0 = wpSampleIdx[rule.startWaypoint] ?? 0;
     const i1 = wpSampleIdx[rule.endWaypoint] ?? (samples.length - 1);
     const rx = rule.partOffsetM?.x ?? 0;
     const ry = rule.partOffsetM?.y ?? 0;
+    const rPart = Math.hypot(rx, ry);
     const yawOff = rule.yawOffsetRad ?? 0;
 
     // Build part positions for over-point span detection (exact Bordeaux 0.05m/0.20m rule)
@@ -451,36 +502,97 @@ function measureAimRules(
     const overSpans = spansOverLookAtPoint(partPts, i0, i1, rule.targetM);
     const inOverSpan = (idx: number) => overSpans.some((sp) => idx > sp.before && idx < sp.after);
 
-    const aimErrAt = (x: number, y: number, h: number) => {
+    const aimEval = (x: number, y: number, h: number): { errRad: number; rM: number } => {
       const px = x + Math.cos(h) * rx - Math.sin(h) * ry;
       const py = y + Math.sin(h) * rx + Math.cos(h) * ry;
       const dx = rule.targetM.x - px;
       const dy = rule.targetM.y - py;
-      if (Math.hypot(dx, dy) < 1e-6) return 0;
+      const rM = Math.hypot(dx, dy);
+      if (rM < 1e-6) return { errRad: 0, rM: 0 };
       const desired = Math.atan2(dy, dx);
-      return Math.abs(wrapRadians(h + yawOff - desired)) * RAD_TO_DEG;
+      return { errRad: Math.abs(wrapRadians(h + yawOff - desired)), rM };
     };
 
-    let maxErrDeg = 0;
+    let bestLower = 0;
+    let bestUpper = 0;
+
     for (let i = i0; i <= i1; i += 1) {
       if (!inOverSpan(i)) {
         const s = samples[i];
-        maxErrDeg = Math.max(maxErrDeg, aimErrAt(s.x, s.y, s.h));
+        const e = aimEval(s.x, s.y, s.h).errRad;
+        if (e > bestLower) bestLower = e;
       }
       if (i < i1 && !inOverSpan(i) && !inOverSpan(i + 1)) {
+        // 1) Exact C1 quadratic dense interval [samples[i], samples[i+1]]
         const a = samples[i];
         const b = samples[i + 1];
         const dt = b.t - a.t;
-        if (dt > 1e-9) {
-          const half = 0.5 * dt;
-          const mx = a.x + a.vx * half + 0.5 * ((b.vx - a.vx) / dt) * half * half;
-          const my = a.y + a.vy * half + 0.5 * ((b.vy - a.vy) / dt) * half * half;
-          const mh = a.h + a.omega * half + 0.5 * ((b.omega - a.omega) / dt) * half * half;
-          maxErrDeg = Math.max(maxErrDeg, aimErrAt(mx, my, mh));
+        if (dt > 1e-12) {
+          const ax = (b.vx - a.vx) / dt;
+          const ay = (b.vy - a.vy) / dt;
+          const al = (b.omega - a.omega) / dt;
+          const evalQuad = (ta: number, tb: number, depth: number) => {
+            const tm = 0.5 * (ta + tb);
+            const h = tb - ta;
+            const px = a.x + a.vx * tm + 0.5 * ax * tm * tm;
+            const py = a.y + a.vy * tm + 0.5 * ay * tm * tm;
+            const ph = a.h + a.omega * tm + 0.5 * al * tm * tm;
+            const ev = aimEval(px, py, ph);
+            if (ev.errRad > bestLower) bestLower = ev.errRad;
+            const va = Math.hypot(a.vx + ax * ta, a.vy + ay * ta);
+            const vb = Math.hypot(a.vx + ax * tb, a.vy + ay * tb);
+            const wa = Math.abs(a.omega + al * ta);
+            const wb = Math.abs(a.omega + al * tb);
+            const wMax = Math.max(wa, wb);
+            const delta = (Math.max(va, vb) + rPart * wMax) * (0.5 * h);
+            const dhBound = wMax * (0.5 * h);
+            const bearBound = delta < ev.rM ? Math.asin(delta / ev.rM) : Math.PI;
+            const errSlack = dhBound + bearBound;
+            const ub = Math.min(Math.PI, ev.errRad + errSlack);
+            if (ub <= bestLower || ub <= bestUpper) return;
+            if (depth >= 12 || errSlack <= PREC_RAD) {
+              if (ub > bestUpper) bestUpper = ub;
+              return;
+            }
+            evalQuad(ta, tm, depth + 1);
+            evalQuad(tm, tb, depth + 1);
+          };
+          evalQuad(0, dt, 0);
+        }
+
+        // 2) Exported piecewise-linear interval [exportedSamples[i], exportedSamples[i+1]]
+        if (i + 1 < exportedSamples.length) {
+          const ea = exportedSamples[i];
+          const eb = exportedSamples[i + 1];
+          const dh = wrapRadians(eb.headingRad - ea.headingRad);
+          const chordLen = Math.hypot(eb.x - ea.x, eb.y - ea.y);
+          const evalLin = (u0: number, u1: number, depth: number) => {
+            const um = 0.5 * (u0 + u1);
+            const du = u1 - u0;
+            const mx = ea.x + (eb.x - ea.x) * um;
+            const my = ea.y + (eb.y - ea.y) * um;
+            const mh = ea.headingRad + dh * um;
+            const ev = aimEval(mx, my, mh);
+            if (ev.errRad > bestLower) bestLower = ev.errRad;
+            const delta = 0.5 * chordLen * du
+              + 2 * rPart * Math.sin(Math.min(Math.PI, Math.abs(dh) * du) * 0.25);
+            const dhBound = 0.5 * Math.abs(dh) * du;
+            const bearBound = delta < ev.rM ? Math.asin(delta / ev.rM) : Math.PI;
+            const errSlack = dhBound + bearBound;
+            const ub = Math.min(Math.PI, ev.errRad + errSlack);
+            if (ub <= bestLower || ub <= bestUpper) return;
+            if (depth >= 10 || errSlack <= PREC_RAD) {
+              if (ub > bestUpper) bestUpper = ub;
+              return;
+            }
+            evalLin(u0, um, depth + 1);
+            evalLin(um, u1, depth + 1);
+          };
+          evalLin(0, 1, 0);
         }
       }
     }
-    return maxErrDeg;
+    return Math.max(bestLower, bestUpper) * RAD_TO_DEG;
   });
 }
 
@@ -603,27 +715,35 @@ export function certifyGeneratedTrajectory(
   };
 
   let { built, val } = runCert(1.0);
-  if (phys.physicsMode === "bordeaux" && val.violations.length > 0) {
+  const needsBoundaryPolish = (b: typeof built, v: typeof val) =>
+    phys.physicsMode === "bordeaux" && (
+      v.violations.length > 0
+      || (phys.hasLoadTransfer && b.minWheelLoadFrac < 0.03)
+    );
+  if (needsBoundaryPolish(built, val)) {
     // Only tiny continuous-vs-discrete boundary polish (<= 3% time scale), never masking real infeasibility
     for (const gamma of [1.005, 1.012, 1.02, 1.03]) {
       const retry = runCert(gamma);
-      if (retry.val.violations.length === 0) {
+      if (!needsBoundaryPolish(retry.built, retry.val)) {
         built = retry.built;
         val = retry.val;
         break;
       }
-      if (retry.val.violations.length < val.violations.length) {
+      if (
+        retry.val.violations.length < val.violations.length
+        || (retry.val.violations.length === val.violations.length && retry.built.minWheelLoadFrac > built.minWheelLoadFrac)
+      ) {
         built = retry.built;
         val = retry.val;
       }
     }
   }
 
-  // Export subdivision consistency + actual exported buildModuleForces check
+  // Export subdivision consistency + actual exported buildModuleForces check (always validated on dense.samples!)
   let subdivisionValid = built.bordeauxSamples.length <= MAX_BDX_SAMPLES;
   let subdivisionError: string | undefined = subdivisionValid ? undefined : `Sample count ${built.bordeauxSamples.length} exceeds BDX limit ${MAX_BDX_SAMPLES}.`;
   let exportedModuleForces: ModuleForcesN[] = [];
-  let exportedForcesValid = true;
+  let exportedForcesValid = false;
   const plannedRobot = planningRobotForPath(robot, pathDoc);
 
   try {
@@ -639,10 +759,25 @@ export function certifyGeneratedTrajectory(
       subdivisionError = `Densified sample count ${dense.samples.length} exceeds BDX limit ${MAX_BDX_SAMPLES}.`;
     }
     exportedModuleForces = buildModuleForces(plannedRobot, dense.samples, dense.travelHeadings, dense.curvatures);
-    // Check exported forces on Bordeaux mode (electrical bus if configured, and finiteness always)
-    if (phys.physicsMode === "bordeaux" && dense.samples.length === built.samples.length) {
-      const expElec = checkElectricalBus(plannedRobot, built.samples, exportedModuleForces, phys.modRobot);
-      exportedForcesValid = expElec.valid;
+    const allFinite = exportedModuleForces.length === dense.samples.length
+      && exportedModuleForces.every((row) => row.every(Number.isFinite));
+    if (allFinite) {
+      if (phys.physicsMode === "bordeaux") {
+        // Reconstruct (vx, vy, omega) on the actual densified samples so validation never skips on densification
+        const denseGenSamples: GenerateSample[] = dense.samples.map((s, idx) => ({
+          t: s.t,
+          x: s.x,
+          y: s.y,
+          h: s.headingRad,
+          vx: s.velocityMps * Math.cos(dense.travelHeadings[idx]),
+          vy: s.velocityMps * Math.sin(dense.travelHeadings[idx]),
+          omega: s.angularVelocityRadps,
+        }));
+        const expElec = checkElectricalBus(plannedRobot, denseGenSamples, exportedModuleForces, phys.modRobot);
+        exportedForcesValid = expElec.valid;
+      } else {
+        exportedForcesValid = true;
+      }
     }
   } catch (err) {
     subdivisionValid = false;
@@ -657,6 +792,7 @@ export function certifyGeneratedTrajectory(
 
   // Swept 1-Lipschitz route safety check (REBUILT 2026 walls, HUBs, height-gated trenches + expanded extra boxes)
   let routeSafetyValid = true;
+  let routeSafetyInconclusive = false;
   let routeSafetyMessage: string | undefined;
   if (checkRouteSafety) {
     const plannerRes: PlannerResult = {
@@ -672,14 +808,15 @@ export function certifyGeneratedTrajectory(
     if (safety) {
       routeSafetyValid = false;
       routeSafetyMessage = safety.message;
-    } else if (obstacleModel && obstacleModel.obstacles.length > 0 && (clearanceMarginM > 1e-6 || obstacleModel.obstacles.some((o) => o.name.startsWith("Extra") || o.name.startsWith("KeepOut")))) {
-      // Exact Euclidean 1-Lipschitz continuous clearance certification (including extraBoxes & clearanceMarginM)
-      const reqClr = Math.max(0, clearanceMarginM - 0.002);
+    } else if (obstacleModel && obstacleModel.obstacles.length > 0 && (clearanceMarginM > 1e-6 || obstacleModel.hasExtraBoxes)) {
+      // Strict Euclidean 1-Lipschitz continuous clearance certification (full clearanceMarginM, all extraBoxes)
+      const reqClr = Math.max(0, clearanceMarginM);
       const budget = { remaining: 65_536 };
       for (let i = 1; i < built.bordeauxSamples.length; i += 1) {
         const st = certifyEuclideanClearanceSweep(built.bordeauxSamples[i - 1], built.bordeauxSamples[i], obstacleModel, reqClr, budget);
         if (st !== "clear") {
           routeSafetyValid = false;
+          routeSafetyInconclusive = st === "inconclusive";
           routeSafetyMessage = st === "collision"
             ? "Expanded obstacle clearance check failed."
             : "Expanded obstacle clearance check was inconclusive.";
@@ -704,7 +841,12 @@ export function certifyGeneratedTrajectory(
     built.waypointSampleIndices,
     pointRules,
   );
-  const aimRuleMaxErrDeg = measureAimRules(built.samples, built.waypointSampleIndices, aimRules);
+  const aimRuleMaxErrDeg = certifyAimRulesContinuous(
+    built.samples,
+    built.bordeauxSamples,
+    built.waypointSampleIndices,
+    aimRules,
+  );
   const kinds = [...new Set(val.violations.map((v) => v.kind))];
 
   return {
@@ -727,6 +869,7 @@ export function certifyGeneratedTrajectory(
     electricalEvaluated: elecRes.evaluated,
     exportedForcesValid,
     routeSafetyValid,
+    routeSafetyInconclusive,
     routeSafetyMessage,
     subdivisionValid,
     subdivisionError,

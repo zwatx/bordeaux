@@ -19,22 +19,25 @@
  * - `driveBackward` tangent reversal
  * - Stationary `turnInPlace` and terminal `jiggle` actions
  * - Non-Bézier `arc` / `clothoid` segment types
+ * - Authored hard `maxJerk` / `maxAngJerk` constraints (rejected as `unsupported`)
  * - Exact scalar-progress `s(t)` transcription for `0 cm` stretches (prototype uses normal + tangent collocation bounded to <= 3 mm)
  * - Dynamic outer arc-length remapping for `dist`/`param` ranges and targets after large shape deviations
  * - Time-varying `loadBursts` / dynamic command power bursts (static `otherLoadA` and per-path command reserves ARE included)
  * - UI, storage schema, Undo/field-flip wiring, and `.bdx` export integration
  */
 
-export { solveGeneratePrototype } from "./solver";
+export { solveGeneratePrototype, evalDiscreteJerkTermForTest } from "./solver";
 export {
   buildDrawnPolylines,
+  certifyContinuousFrechetUpperBound,
   certifyQuadraticIntervalToPolyline,
   computeBoundedAutoHandles,
   evaluateContinuousCurveDeviation,
+  frechetPolylinesWithin,
   sampleBoundedG2,
 } from "./shapeTube";
-export { certifyPartRulesContinuous } from "./certify";
-export { buildObstacleModel, rotatedFootprintBoxClearance } from "./obstacles";
+export { certifyAimRulesContinuous, certifyPartRulesContinuous } from "./certify";
+export { buildObstacleModel, findProvenBlockedShapeSegment, rotatedFootprintBoxClearance } from "./obstacles";
 export type {
   GenerateAimRule,
   GenerateCurveDeviation,

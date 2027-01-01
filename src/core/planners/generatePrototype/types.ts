@@ -134,13 +134,17 @@ export interface GenerateCurveDeviation {
   maxRevM: number;
   /** Bidirectional Hausdorff upper bound between generated trajectory and drawn curve, meters. */
   maxBidirM: number;
+  /** Certified continuous Fréchet distance upper bound (monotone ordered correspondence), meters. */
+  maxFrechetM: number;
   /** Per-segment certified continuous upper bound (forward), meters. */
   perSegmentFwdM: number[];
   /** Per-segment observed continuous lower bound (forward), meters. */
   perSegmentFwdLowerM: number[];
   /** Per-segment certified continuous upper bound (reverse: drawn curve -> generated), meters. */
   perSegmentRevM: number[];
-  /** Per-segment conservative spline-to-polyline approximation error bound, meters. */
+  /** Per-segment certified continuous Fréchet distance upper bound (monotone ordered correspondence), meters. */
+  perSegmentFrechetM: number[];
+  /** Per-segment rigorous Peano/Bernstein spline-to-polyline approximation error bound, meters. */
   perSegmentEpsCurveM: number[];
   /** Per-segment flag: true if adaptive subdivision hit budget without resolving the bound. */
   perSegmentInconclusive: boolean[];
@@ -171,7 +175,7 @@ export interface GeneratePrototypeResult {
   curveDeviation: GenerateCurveDeviation;
   /** Certified continuous 1-Lipschitz upper bound on error (meters) for each keepPartNearPoint rule. */
   partRuleMaxDistM: number[];
-  /** Continuous aim error (degrees) outside true over-point spans for each aim/lookAt rule. */
+  /** Certified continuous aim error upper bound (degrees) outside true over-point spans for each aim/lookAt rule. */
   aimRuleMaxErrDeg: number[];
   bordeauxValidation: {
     valid: boolean;
