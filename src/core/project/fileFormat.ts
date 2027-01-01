@@ -1,4 +1,4 @@
-import type { BordeauxProject } from "../types";
+import type { BordeauxProject, PathDoc } from "../types";
 import { ACTIVE_FIELD_REFERENCE, BLUE_ORIGIN_FIELD_SCHEMA_ID, WELDED_FIELD_REVISION } from "../field/rebuilt2026";
 import { validateProjectSource } from "../validation";
 import { promoteRoutineProjectSchema } from "./routineSchema";
@@ -6,8 +6,20 @@ import { normalizeProject } from "./normalize";
 import { migrateLegacyOptimizations } from "./legacyOptimization";
 import { LEGACY_FIELD_SCHEMA, migrateFieldProject } from "./fieldMigration";
 import { storedRobotDetails } from "./robots";
+import { usesPlacement } from "./partPlacement";
 
 const CURRENT_PROJECT_SCHEMA_VERSION = "1.0" as const;
+/**
+ * A waypoint that puts a robot part on a point. Older builds would keep the saved robot position but drop the reason
+ * for it, so the next edit there would leave the part off its point. They refuse this version instead.
+ */
+const PLACEMENT_SCHEMA_VERSION = "1.5" as const;
+
+/** The same for a `.path` file opened on its own. */
+const PLACEMENT_PATH_VERSION = "2.2" as const;
+
+/** The version a `.path` file says it is: a newer one only when the path needs it. */
+export const pathFileVersion = (path: PathDoc): string => usesPlacement(path) ? PLACEMENT_PATH_VERSION : "2.0";
 
 export interface DecodedProjectFile {
   project: BordeauxProject;
@@ -75,11 +87,14 @@ function needsV1Migration(value: Record<string, unknown>): boolean {
 function validatedProject(value: unknown, migrated: boolean): DecodedProjectFile {
   const prepared = migrateFieldProject(value);
   const needsFieldMigration = prepared !== value;
-  const routinePromoted = isRecord(prepared) ? promoteRoutineProjectSchema(prepared) : prepared;
+  const placed = isRecord(prepared) && Array.isArray(prepared.paths) && prepared.paths.some((path) => usesPlacement(path));
+  // Without the placement that needed it, a project goes back to the version the rest of it needs.
+  const base = isRecord(prepared) && prepared.schemaVersion === PLACEMENT_SCHEMA_VERSION && !placed ? { ...prepared, schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION } : prepared;
+  const routinePromoted = isRecord(base) ? promoteRoutineProjectSchema(base) : base;
   // A robot list needs 1.3, so builds without robot lists refuse the file instead of saving it without them.
-  const hasRobotList = isRecord(routinePromoted) && routinePromoted.robots !== undefined;
-  const promoted = hasRobotList && isRecord(routinePromoted) && routinePromoted.schemaVersion !== "1.3" && routinePromoted.schemaVersion !== "1.4"
-    ? { ...routinePromoted, schemaVersion: "1.3" } : routinePromoted;
+  const needs = placed ? PLACEMENT_SCHEMA_VERSION
+    : isRecord(routinePromoted) && routinePromoted.robots !== undefined && routinePromoted.schemaVersion !== "1.4" ? "1.3" : undefined;
+  const promoted = needs && isRecord(routinePromoted) && routinePromoted.schemaVersion !== needs ? { ...routinePromoted, schemaVersion: needs } : routinePromoted;
   const project = normalizeProject(promoted);
   const validation = validateProjectSource(project);
   if (!validation.ok) {
@@ -95,10 +110,10 @@ export function decodeProjectValue(value: unknown): DecodedProjectFile {
   assertSupportedFieldReference(value.field);
 
   if (value.schemaVersion !== undefined) {
-    if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === value.schemaVersion)) {
+    if (!["1.0", "1.1", "1.2", "1.3", "1.4", PLACEMENT_SCHEMA_VERSION].some(version => version === value.schemaVersion)) {
       throw new Error(
         `Unsupported Bordeaux project schema version ${JSON.stringify(value.schemaVersion)}. ` +
-        `This version of Bordeaux supports 1.0, 1.1, 1.2, 1.3 and 1.4.`,
+        `This version of Bordeaux supports 1.0, 1.1, 1.2, 1.3, 1.4 and 1.5.`,
       );
     }
     return validatedProject(value, needsV1Migration(value));
@@ -112,9 +127,9 @@ export function decodeProjectValue(value: unknown): DecodedProjectFile {
   }
 
   if (Array.isArray(value.waypoints) && value.version !== undefined) {
-    if (value.version !== "2.0" && value.version !== "2.1") {
+    if (value.version !== "2.0" && value.version !== "2.1" && value.version !== PLACEMENT_PATH_VERSION) {
       throw new Error(
-        `Unsupported Bordeaux path version ${JSON.stringify(value.version)}. This version of Bordeaux supports path versions 2.0 and 2.1.`,
+        `Unsupported Bordeaux path version ${JSON.stringify(value.version)}. This version of Bordeaux supports path versions 2.0, 2.1 and 2.2.`,
       );
     }
     const { version: _version, robot, field, fieldMigration, ...path } = value;
