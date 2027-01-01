@@ -5,6 +5,7 @@ import { densifyRobotSamples } from "../../export/robotSamples";
 import { ACTIVE_FIELD_REFERENCE } from "../../field/rebuilt2026";
 import { movingTurnDelta, wrapRadians } from "../../math/angles";
 import type { ControlPoint, FieldReference, PathDoc, PlannerResult, RobotConfig } from "../../types";
+import { fixedGeometryFirstPassTime } from "../index";
 import { buildCanonicalPathState } from "../pathState";
 import { planPath } from "../planPath";
 import { routeSafetyIssue } from "../routeSafety";
@@ -38,6 +39,7 @@ import {
   type PreparedSolveProblem,
 } from "./nlpAssemble";
 import {
+  anyObstacleBetweenDrawnAndChord,
   buildHomotopySeeds,
   buildObstacleModel,
   certifyEuclideanClearanceSweepLinear,
@@ -153,31 +155,52 @@ export function normalizeSoftGuide(
   return { enabled: enabled && weight > 0, weight, huberDelta, scaleMode: softGuideOpt?.scaleMode === "leg" ? "leg" : "blend", skipPointRule: softGuideOpt?.skipPointRule ?? true };
 }
 
-/** Conservative strict lower bound on Normal (`planPath`) duration to skip unnecessary `planPath` calls. */
-function computeStrictNormalLowerBoundS(
-  pathDoc: PathDoc, robot: RobotConfig, polylines: readonly DrawnSegmentPolyline[], headingPlan: CompiledHeadingPlan,
-): number {
-  const c = pathDoc.constraints;
-  const vLim = Math.min(c.maxVel, robot.maxSpeed) * 1.02;
-  const aMax = Math.max(c.maxAccel, c.maxDecel ?? c.maxAccel) * 1.02;
-  const wLim = c.maxAngVel * DEG * 1.02;
-  const alLim = Math.max(c.maxAngAccel, c.maxAngDecel ?? c.maxAngAccel) * DEG * 1.02;
-  let totalT = 0;
-  for (let s = 0; s < polylines.length; s += 1) {
-    const pts = polylines[s].points;
-    const len = pts.length >= 2 ? pts[pts.length - 1].s - pts[0].s : 0;
-    const s0 = headingPlan.waypoints[s].isStopped, s1 = headingPlan.waypoints[s + 1].isStopped;
-    const tLin = s0 && s1
-      ? (len >= (vLim * vLim) / aMax ? len / vLim + vLim / aMax : 2 * Math.sqrt(len / aMax))
-      : (s0 || s1 ? (len >= (0.5 * vLim * vLim) / aMax ? len / vLim + 0.5 * vLim / aMax : Math.sqrt((2 * len) / aMax)) : len / Math.max(1e-3, vLim));
-    const wA = headingPlan.waypoints[s], wB = headingPlan.waypoints[s + 1];
-    const h0 = wA.hasStationaryHeadingBreak ? wA.depHeadingRad : wA.arrHeadingRad;
-    const dh = wB.arrFixHeading ? Math.abs(movingTurnDelta(h0, wB.arrHeadingRad, wB.arrRotDir)) : 0;
-    const tAng = dh > 1e-4 ? (dh >= (wLim * wLim) / alLim ? dh / wLim + wLim / alLim : 2 * Math.sqrt(dh / alLim)) : 0;
-    totalT += Math.max(tLin, tAng);
+/** Fast curvature- and acceleration-aware forward/backward speed profile along per-segment polylines. */
+function computePolylineSpeedProfile(
+  chains: readonly (readonly ControlPoint[])[],
+  headingPlan: CompiledHeadingPlan,
+  pathDoc: PathDoc,
+  vCap: number, aLatCap: number, aPos: number, aNeg: number,
+) {
+  const segCount = chains.length;
+  const flatV: number[] = [], flatDs: number[] = [], flatStop: boolean[] = [], segOff: number[] = [];
+  const segGeom = chains.map((pts, s) => {
+    const m = pts.length;
+    const tx = new Float64Array(m), ty = new Float64Array(m), ds = new Float64Array(Math.max(1, m - 1));
+    for (let i = 0; i < m - 1; i += 1) {
+      const dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y, d = Math.hypot(dx, dy);
+      ds[i] = d;
+      tx[i] = d > 1e-9 ? dx / d : (i > 0 ? tx[i - 1] : 1);
+      ty[i] = d > 1e-9 ? dy / d : (i > 0 ? ty[i - 1] : 0);
+    }
+    tx[m - 1] = m >= 2 ? tx[m - 2] : 1;
+    ty[m - 1] = m >= 2 ? ty[m - 2] : 0;
+    segOff.push(flatV.length);
+    for (let i = 0; i < m; i += 1) {
+      let vc = vCap;
+      if (i > 0 && i < m - 1) {
+        const ang = Math.acos(Math.max(-1, Math.min(1, tx[i - 1] * tx[i] + ty[i - 1] * ty[i])));
+        if (ang > 1e-5) vc = Math.min(vc, Math.sqrt(aLatCap / (ang / Math.max(1e-4, 0.5 * (ds[i - 1] + ds[i])))));
+      }
+      const isStop = (i === 0 && headingPlan.waypoints[s].isStopped) || (i === m - 1 && headingPlan.waypoints[s + 1].isStopped);
+      if (i === 0 && s === 0) vc = headingPlan.waypoints[0].isStopped ? 0 : Math.min(vc, pathDoc.startVel);
+      if (i === m - 1 && s === segCount - 1) vc = headingPlan.waypoints[segCount].isStopped ? 0 : Math.min(vc, pathDoc.goalVel);
+      if (isStop) vc = 0;
+      flatV.push(vc); flatDs.push(i < m - 1 ? ds[i] : 0); flatStop.push(isStop);
+    }
+    return { pts, tx, ty, t: new Float64Array(m), v: new Float64Array(m) };
+  });
+  for (let i = 0; i + 1 < flatV.length; i += 1) if (!flatStop[i + 1]) flatV[i + 1] = Math.min(flatV[i + 1], Math.sqrt(flatV[i] * flatV[i] + 2 * aPos * flatDs[i]));
+  for (let i = flatV.length - 2; i >= 0; i -= 1) if (!flatStop[i]) flatV[i] = Math.min(flatV[i], Math.sqrt(flatV[i + 1] * flatV[i + 1] + 2 * aNeg * flatDs[i]));
+  for (let s = 0; s < segCount; s += 1) {
+    const sg = segGeom[s], m = sg.pts.length, off = segOff[s];
+    sg.v[0] = flatV[off];
+    for (let i = 1; i < m; i += 1) {
+      sg.v[i] = flatV[off + i];
+      sg.t[i] = sg.t[i - 1] + flatDs[off + i - 1] / Math.max(0.08, 0.5 * (sg.v[i - 1] + sg.v[i]));
+    }
   }
-  for (const wp of pathDoc.waypoints) if (wp.stop && (wp.wait ?? 0) > 0) totalT += wp.wait!;
-  return totalT;
+  return segGeom;
 }
 
 /**
@@ -242,44 +265,9 @@ function buildWarmStart(
   const useCurvProfile = !hardJerkActive && !homotopyChains && useDrawnGuess;
 
   if (useCurvProfile) {
-    const aLatCap = 0.88 * phys.aLim, aPos = 0.88 * phys.aTanPosLim, aNeg = 0.88 * phys.aTanNegLim, vMax = 0.96 * phys.vLim;
-    const flatV: number[] = [], flatDs: number[] = [], flatStop: boolean[] = [], segOff: number[] = [];
-    const segGeom = chains.map((pts, s) => {
-      const m = pts.length;
-      const tx = new Float64Array(m), ty = new Float64Array(m), ds = new Float64Array(Math.max(1, m - 1));
-      for (let i = 0; i < m - 1; i += 1) {
-        const dx = pts[i + 1].x - pts[i].x, dy = pts[i + 1].y - pts[i].y, d = Math.hypot(dx, dy);
-        ds[i] = d;
-        tx[i] = d > 1e-9 ? dx / d : (i > 0 ? tx[i - 1] : 1);
-        ty[i] = d > 1e-9 ? dy / d : (i > 0 ? ty[i - 1] : 0);
-      }
-      tx[m - 1] = m >= 2 ? tx[m - 2] : 1;
-      ty[m - 1] = m >= 2 ? ty[m - 2] : 0;
-      segOff.push(flatV.length);
-      for (let i = 0; i < m; i += 1) {
-        let vc = vMax;
-        if (i > 0 && i < m - 1) {
-          const ang = Math.acos(Math.max(-1, Math.min(1, tx[i - 1] * tx[i] + ty[i - 1] * ty[i])));
-          if (ang > 1e-5) vc = Math.min(vc, Math.sqrt(aLatCap / (ang / Math.max(1e-4, 0.5 * (ds[i - 1] + ds[i])))));
-        }
-        const isStop = (i === 0 && headingPlan.waypoints[s].isStopped) || (i === m - 1 && headingPlan.waypoints[s + 1].isStopped);
-        if (i === 0 && s === 0) vc = headingPlan.waypoints[0].isStopped ? 0 : Math.min(vc, pathDoc.startVel);
-        if (i === m - 1 && s === segCount - 1) vc = headingPlan.waypoints[segCount].isStopped ? 0 : Math.min(vc, pathDoc.goalVel);
-        if (isStop) vc = 0;
-        flatV.push(vc); flatDs.push(i < m - 1 ? ds[i] : 0); flatStop.push(isStop);
-      }
-      return { pts, tx, ty, t: new Float64Array(m), v: new Float64Array(m) };
-    });
-    for (let i = 0; i + 1 < flatV.length; i += 1) if (!flatStop[i + 1]) flatV[i + 1] = Math.min(flatV[i + 1], Math.sqrt(flatV[i] * flatV[i] + 2 * aPos * flatDs[i]));
-    for (let i = flatV.length - 2; i >= 0; i -= 1) if (!flatStop[i]) flatV[i] = Math.min(flatV[i], Math.sqrt(flatV[i + 1] * flatV[i + 1] + 2 * aNeg * flatDs[i]));
-
+    const segGeom = computePolylineSpeedProfile(chains, headingPlan, pathDoc, 0.96 * phys.vLim, 0.88 * phys.aLim, 0.88 * phys.aTanPosLim, 0.88 * phys.aTanNegLim);
     for (let s = 0; s < segCount; s += 1) {
-      const sg = segGeom[s], m = sg.pts.length, off = segOff[s];
-      sg.v[0] = flatV[off];
-      for (let i = 1; i < m; i += 1) {
-        sg.v[i] = flatV[off + i];
-        sg.t[i] = sg.t[i - 1] + flatDs[off + i - 1] / Math.max(0.08, 0.5 * (sg.v[i - 1] + sg.v[i]));
-      }
+      const sg = segGeom[s], m = sg.pts.length;
       const tTotal = sg.t[m - 1], dh = arrHead[s + 1] - depHead[s];
       T[s] = Math.max(Math.max(0.08, segMinT[s] * 2), tTotal, Math.abs(dh) / (0.65 * phys.wLim) + (Math.abs(dh) > 0.05 ? 0.08 : 0));
       const scaleV = tTotal > 1e-6 ? tTotal / T[s] : 1;
@@ -713,13 +701,33 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
     }
   }
 
-  const homoChainsList = (useObstacles && obstacleModel && (drawnHitsObstacle || drawnNearObstacle))
-    ? buildHomotopySeeds(pathDoc.waypoints, obstacleModel) : [];
+  const straightChordHomotopic = Boolean(useObstacles && obstacleModel && !drawnHitsObstacle && !anyObstacleBetweenDrawnAndChord(polylines, obstacleModel));
+  const homoEntries = (useObstacles && obstacleModel && (drawnHitsObstacle || drawnNearObstacle))
+    ? buildHomotopySeeds(pathDoc.waypoints, obstacleModel).map((chains) => {
+      const isStraightChord = chains.every((ch) => ch.length === 2);
+      return {
+        chains,
+        isStraightChord,
+        homotopicToDrawn: isStraightChord && straightChordHomotopic,
+        seedSig: computeRouteSignature(chains.flat(), obstacleModel),
+      };
+    }) : [];
 
-  // Lazy cached Normal baseline (ONLY computed if the no-slower guard could possibly trigger)
-  let normalCache: { computed: boolean; traj: PlannerResult | null; hasCollisions: boolean; qual: ReturnType<typeof qualifyNormalIncumbent> | null } = { computed: false, traj: null, hasCollisions: false, qual: null };
-  const strictNormalLowerS = phys.noSlowerThanNormalGuard && pointRules.length === 0 && physicsMode === "bordeaux" && curveSmoothing === "legacy"
-    ? computeStrictNormalLowerBoundS(effectivePathDoc, robot, polylines, headingPlan) : 0;
+  // Lazy cached Normal baseline (first-pass duration pre-bound skips full planPath when unbeatable)
+  let normalCache: { computed: boolean; fastBoundS: number | null; traj: PlannerResult | null; hasCollisions: boolean; qual: ReturnType<typeof qualifyNormalIncumbent> | null } = { computed: false, fastBoundS: null, traj: null, hasCollisions: false, qual: null };
+  const getLazyNormalBoundS = (): number => {
+    if (normalCache.fastBoundS === null) {
+      const fp = fixedGeometryFirstPassTime({ path: effectivePathDoc, robot, field, samplesPerSegment: 32 });
+      if (fp !== null && Number.isFinite(fp)) {
+        let waitS = 0;
+        for (const wp of effectivePathDoc.waypoints) if (wp.stop && (wp.wait ?? 0) > 0) waitS += wp.wait!;
+        normalCache.fastBoundS = 0.95 * (fp + waitS);
+      } else {
+        normalCache.fastBoundS = 0;
+      }
+    }
+    return normalCache.fastBoundS;
+  };
   const getLazyNormal = () => {
     if (!normalCache.computed) {
       normalCache.computed = true;
@@ -821,11 +829,11 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
     };
 
     emitProgress({ stage: "seeding", remappingRound: remapRound + 1 });
-    const seedsToTry: { X: Float64Array; T: Float64Array }[] = [];
-    if (prevRemapSeed) seedsToTry.push(remapCollocationSeed(prevRemapSeed.X, prevRemapSeed.T, prevRemapSeed.mesh, mesh));
-    else if (!drawnHitsObstacle) seedsToTry.push(buildWarmStart(prob, phys, null, useDrawnGuess));
-    for (const chains of homoChainsList) seedsToTry.push(buildWarmStart(prob, phys, chains, useDrawnGuess));
-    if (seedsToTry.length === 0) seedsToTry.push(buildWarmStart(prob, phys, null, useDrawnGuess));
+    const seedsToTry: Array<{ seed: { X: Float64Array; T: Float64Array }; isStraightChord: boolean; homotopicToDrawn: boolean; seedSig: string | null }> = [];
+    if (prevRemapSeed) seedsToTry.push({ seed: remapCollocationSeed(prevRemapSeed.X, prevRemapSeed.T, prevRemapSeed.mesh, mesh), isStraightChord: false, homotopicToDrawn: false, seedSig: null });
+    else if (!drawnHitsObstacle) seedsToTry.push({ seed: buildWarmStart(prob, phys, null, useDrawnGuess), isStraightChord: false, homotopicToDrawn: false, seedSig: null });
+    for (const h of homoEntries) seedsToTry.push({ seed: buildWarmStart(prob, phys, h.chains, useDrawnGuess), isStraightChord: h.isStraightChord, homotopicToDrawn: h.homotopicToDrawn, seedSig: h.seedSig });
+    if (seedsToTry.length === 0) seedsToTry.push({ seed: buildWarmStart(prob, phys, null, useDrawnGuess), isStraightChord: false, homotopicToDrawn: false, seedSig: null });
 
     const certifiedCandidates: EvaluatedCandidate[] = [];
     let bestFailure: EvaluatedCandidate | null = null;
@@ -834,9 +842,12 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
 
     for (let cIdx = 0; cIdx < seedsToTry.length; cIdx += 1) {
       if (opts.abortSignal?.aborted) return emptyFailure("cancelled", "Generate was cancelled.");
+      const { seed, isStraightChord, homotopicToDrawn, seedSig } = seedsToTry[cIdx];
+      const needPrevClass = previousSig !== null && seedSig === previousSig && !certifiedCandidates.some((c) => c.cert.routeSignature === previousSig);
+      if (cIdx > 0 && certifiedCandidates.length > 0 && isStraightChord && !needPrevClass
+        && (homotopicToDrawn || (seedSig !== null && certifiedCandidates.some((c) => c.cert.routeSignature === seedSig)))) continue;
       emitProgress({ stage: "solving", candidateIndex: cIdx, candidateCount: seedsToTry.length, remappingRound: remapRound + 1 });
 
-      const seed = seedsToTry[cIdx];
       let core: CoreSolveResult;
       if (cIdx > 0 && certifiedCandidates.length > 0 && !hardJerkActive) {
         const screen = runCoreSolve(prob, phys, seed, 4, [], [], { minOuter: 2, strictMaxOuter: true });
@@ -961,10 +972,10 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
       }
     }
 
-    // Lazy fully-qualified Normal incumbent guard (skipped whenever Normal cannot possibly beat chosen.score)
+    // Lazy fully-qualified Normal incumbent guard (fast first-pass lower bound skips full planPath when unbeatable)
     usedNoSlowerGuard = false;
     let chosenFinalized = classesFinalized;
-    if (phys.noSlowerThanNormalGuard && pointRules.length === 0 && physicsMode === "bordeaux" && curveSmoothing === "legacy" && chosen.score > strictNormalLowerS + 0.002) {
+    if (phys.noSlowerThanNormalGuard && pointRules.length === 0 && physicsMode === "bordeaux" && curveSmoothing === "legacy" && chosen.score > getLazyNormalBoundS() + 0.002) {
       const nc = getLazyNormal();
       if (nc.traj && !nc.hasCollisions && chosen.score > nc.traj.totalTimeS + 0.002) {
         if (!nc.qual) {

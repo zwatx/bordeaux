@@ -10,15 +10,8 @@ import type {
 } from "./types";
 
 export interface DrawnPolylinePoint {
-  x: number;
-  y: number;
-  s: number;
-  tx: number;
-  ty: number;
-  nx: number;
-  ny: number;
+  x: number; y: number; s: number; tx: number; ty: number; nx: number; ny: number;
 }
-
 export interface DrawnSegmentPolyline {
   points: DrawnPolylinePoint[];
   /** Conservative upper bound on spline-to-polyline chord approximation error, meters. */
@@ -26,76 +19,39 @@ export interface DrawnSegmentPolyline {
   /** Flattened [minX, maxX, minY, maxY] per 16-segment chunk for exact AABB-pruned closest-point queries. */
   chunkBounds?: Float64Array;
 }
-
 export interface PolylineProjection {
-  x: number;
-  y: number;
-  d2: number;
-  idx: number;
-  tx: number;
-  ty: number;
-  nx: number;
-  ny: number;
-  isVertex: boolean;
+  x: number; y: number; d2: number; idx: number; tx: number; ty: number; nx: number; ny: number; isVertex: boolean;
 }
-
 export type BoundedAutoHandleMode = "full" | "length";
-
 export interface BoundedWaypointAutoHandles {
-  prev?: BoundedAutoHandleMode;
-  next?: BoundedAutoHandleMode;
+  prev?: BoundedAutoHandleMode; next?: BoundedAutoHandleMode;
   /** Per-waypoint deterministic 180-degree foldback orientation (never OR-combined across coincident pairs). */
   flipFold?: true;
 }
+export type BoundedAutoWaypoint = Waypoint & { autoHandles?: BoundedWaypointAutoHandles };
 
-export type BoundedAutoWaypoint = Waypoint & {
-  autoHandles?: BoundedWaypointAutoHandles;
-};
-
-const QUINTIC_ENDPOINT_PEAK = 0.01728; // max_{t in [0,1]} 0.5 * t^2 * (1-t)^3 at t = 0.4
-const BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC = 0.04; // <= 0.04*L per end => <= 0.08*L combined per span
+const QUINTIC_ENDPOINT_PEAK = 0.01728;
+const BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC = 0.04;
 const BOUNDED_G2_ZERO_EPS = 1e-12;
 const BOUNDED_G2_RAMP_FRAC = 1e-3;
 const BOUNDED_AUTO_FACTOR = 1 / 3;
 const BOUNDED_MIN_HANDLE_M = 1e-4;
 const POLY_CHUNK_SIZE = 16;
 
-function clampNum(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function smoothstep01(u: number): number {
-  const c = clampNum(u, 0, 1);
-  return c * c * (3 - 2 * c);
-}
-
-function bezDDLocal(p0: ControlPoint, c0: ControlPoint, c1: ControlPoint, p1: ControlPoint, t: number): ControlPoint {
+const clampNum = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+const smoothstep01 = (u: number) => { const c = clampNum(u, 0, 1); return c * c * (3 - 2 * c); };
+const bezDDLocal = (p0: ControlPoint, c0: ControlPoint, c1: ControlPoint, p1: ControlPoint, t: number): ControlPoint => {
   const u = 1 - t;
-  return {
-    x: 6 * u * (c1.x - 2 * c0.x + p0.x) + 6 * t * (p1.x - 2 * c1.x + c0.x),
-    y: 6 * u * (c1.y - 2 * c0.y + p0.y) + 6 * t * (p1.y - 2 * c1.y + c0.y),
-  };
-}
-
-function quinticHermiteLocal(
-  p0: ControlPoint, d0: ControlPoint, dd0: ControlPoint,
-  p1: ControlPoint, d1: ControlPoint, dd1: ControlPoint,
-): { x: number[]; y: number[] } {
+  return { x: 6 * u * (c1.x - 2 * c0.x + p0.x) + 6 * t * (p1.x - 2 * c1.x + c0.x), y: 6 * u * (c1.y - 2 * c0.y + p0.y) + 6 * t * (p1.y - 2 * c1.y + c0.y) };
+};
+const quinticHermiteLocal = (p0: ControlPoint, d0: ControlPoint, dd0: ControlPoint, p1: ControlPoint, d1: ControlPoint, dd1: ControlPoint) => {
   const coeff = (s: number, sd: number, sdd: number, e: number, ed: number, edd: number) => {
     const d = e - s;
-    return [
-      s,
-      sd,
-      sdd / 2,
-      10 * d - 6 * sd - 4 * ed - 1.5 * sdd + 0.5 * edd,
-      -15 * d + 8 * sd + 7 * ed + 1.5 * sdd - edd,
-      6 * d - 3 * sd - 3 * ed - 0.5 * sdd + 0.5 * edd,
-    ];
+    return [s, sd, sdd / 2, 10 * d - 6 * sd - 4 * ed - 1.5 * sdd + 0.5 * edd, -15 * d + 8 * sd + 7 * ed + 1.5 * sdd - edd, 6 * d - 3 * sd - 3 * ed - 0.5 * sdd + 0.5 * edd];
   };
   return { x: coeff(p0.x, d0.x, dd0.x, p1.x, d1.x, dd1.x), y: coeff(p0.y, d0.y, dd0.y, p1.y, d1.y, dd1.y) };
-}
-
-function evalQuinticLocal(c: { x: number[]; y: number[] }, t: number) {
+};
+const evalQuinticLocal = (c: { x: number[]; y: number[] }, t: number) => {
   const ev = (a: number[]) => {
     const t2 = t * t, t3 = t2 * t, t4 = t3 * t, t5 = t4 * t;
     return {
@@ -106,83 +62,55 @@ function evalQuinticLocal(c: { x: number[]; y: number[] }, t: number) {
   };
   const x = ev(c.x), y = ev(c.y);
   return { pos: { x: x.v, y: y.v }, derivative: { x: x.d, y: y.d }, secondDerivative: { x: x.dd, y: y.dd } };
-}
-
-function applyDeltaNormalAccel(d: ControlPoint, dd: ControlPoint, deltaAn: number): ControlPoint {
+};
+const applyDeltaNormalAccel = (d: ControlPoint, dd: ControlPoint, deltaAn: number): ControlPoint => {
   const s = Math.hypot(d.x, d.y);
-  if (s <= BOUNDED_G2_ZERO_EPS) return dd;
-  return { x: dd.x - (d.y / s) * deltaAn, y: dd.y + (d.x / s) * deltaAn };
-}
-
-function legacySignedCurvature(d: ControlPoint, dd: ControlPoint): number {
+  return s <= BOUNDED_G2_ZERO_EPS ? dd : { x: dd.x - (d.y / s) * deltaAn, y: dd.y + (d.x / s) * deltaAn };
+};
+const legacySignedCurvature = (d: ControlPoint, dd: ControlPoint) => {
   const speed2 = d.x * d.x + d.y * d.y;
   return speed2 > 1e-9 ? (d.x * dd.y - d.y * dd.x) / Math.pow(speed2, 1.5) : 0;
-}
-
-function legacyAccelAtCurvature(d: ControlPoint, dd: ControlPoint, curvature: number): ControlPoint {
+};
+const legacyAccelAtCurvature = (d: ControlPoint, dd: ControlPoint, curvature: number): ControlPoint => {
   const speed = Math.hypot(d.x, d.y);
   if (speed < 1e-6) return dd;
-  const tx = d.x / speed, ty = d.y / speed;
-  const tanA = dd.x * tx + dd.y * ty;
-  const normA = curvature * speed * speed;
+  const tx = d.x / speed, ty = d.y / speed, tanA = dd.x * tx + dd.y * ty, normA = curvature * speed * speed;
   return { x: tx * tanA - ty * normA, y: ty * tanA + tx * normA };
-}
-
-function jointDerivatives(waypoints: readonly Waypoint[], i: number) {
-  const segTypeAt = (k: number) => waypoints[k]?.segType || "bezier";
+};
+const jointDerivatives = (waypoints: readonly Waypoint[], i: number) => {
   const wp = waypoints[i];
   if (!wp || i <= 0 || i >= waypoints.length - 1) return null;
-  if (!wp.linked || wp.stop || wp.corner || segTypeAt(i - 1) !== "bezier" || segTypeAt(i) !== "bezier") return null;
-  const prev = waypoints[i - 1];
-  const next = waypoints[i + 1];
-  const pPrev = { x: prev.x, y: prev.y };
-  const pCur = { x: wp.x, y: wp.y };
-  const pNext = { x: next.x, y: next.y };
+  if (!wp.linked || wp.stop || wp.corner || (waypoints[i - 1]?.segType || "bezier") !== "bezier" || (wp.segType || "bezier") !== "bezier") return null;
+  const prev = waypoints[i - 1], next = waypoints[i + 1];
+  const pPrev = { x: prev.x, y: prev.y }, pCur = { x: wp.x, y: wp.y }, pNext = { x: next.x, y: next.y };
   return {
-    pPrev,
-    pCur,
-    pNext,
-    dIn: bezD(pPrev, prev.nextC, wp.prevC, pCur, 1),
-    ddIn: bezDDLocal(pPrev, prev.nextC, wp.prevC, pCur, 1),
-    dOut: bezD(pCur, wp.nextC, next.prevC, pNext, 0),
-    ddOut: bezDDLocal(pCur, wp.nextC, next.prevC, pNext, 0),
+    pPrev, pCur, pNext,
+    dIn: bezD(pPrev, prev.nextC, wp.prevC, pCur, 1), ddIn: bezDDLocal(pPrev, prev.nextC, wp.prevC, pCur, 1),
+    dOut: bezD(pCur, wp.nextC, next.prevC, pNext, 0), ddOut: bezDDLocal(pCur, wp.nextC, next.prevC, pNext, 0),
   };
-}
+};
 
-function computeBoundedG2JointLifts(waypoints: readonly Waypoint[]): {
-  startDeltaAn: Float64Array;
-  endDeltaAn: Float64Array;
-  hasJointLift: Uint8Array;
-} {
+function computeBoundedG2JointLifts(waypoints: readonly Waypoint[]) {
   const segs = waypoints.length - 1;
-  const startDeltaAn = new Float64Array(segs);
-  const endDeltaAn = new Float64Array(segs);
-  const hasJointLift = new Uint8Array(segs);
-
+  const startDeltaAn = new Float64Array(segs), endDeltaAn = new Float64Array(segs), hasJointLift = new Uint8Array(segs);
   for (let i = 1; i < segs; i += 1) {
     const jd = jointDerivatives(waypoints, i);
     if (!jd) continue;
-    const sIn = Math.hypot(jd.dIn.x, jd.dIn.y);
-    const sOut = Math.hypot(jd.dOut.x, jd.dOut.y);
+    const sIn = Math.hypot(jd.dIn.x, jd.dIn.y), sOut = Math.hypot(jd.dOut.x, jd.dOut.y);
     if (sIn <= BOUNDED_G2_ZERO_EPS || sOut <= BOUNDED_G2_ZERO_EPS) continue;
-    const lIn = Math.hypot(jd.pCur.x - jd.pPrev.x, jd.pCur.y - jd.pPrev.y);
-    const lOut = Math.hypot(jd.pNext.x - jd.pCur.x, jd.pNext.y - jd.pCur.y);
+    const lIn = Math.hypot(jd.pCur.x - jd.pPrev.x, jd.pCur.y - jd.pPrev.y), lOut = Math.hypot(jd.pNext.x - jd.pCur.x, jd.pNext.y - jd.pCur.y);
     const rampSpeed = BOUNDED_G2_RAMP_FRAC * Math.max(1e-6, Math.min(lIn, lOut));
     const wRamp = smoothstep01(sIn / rampSpeed) * smoothstep01(sOut / rampSpeed);
     if (wRamp <= 0) continue;
-
-    const sIn2 = sIn * sIn;
-    const sOut2 = sOut * sOut;
+    const sIn2 = sIn * sIn, sOut2 = sOut * sOut;
     const kIn = (jd.dIn.x * jd.ddIn.y - jd.dIn.y * jd.ddIn.x) / (sIn2 * sIn);
     const kOut = (jd.dOut.x * jd.ddOut.y - jd.dOut.y * jd.ddOut.x) / (sOut2 * sOut);
     const kJoint = (sIn2 * kIn + sOut2 * kOut) / (sIn2 + sOut2);
-
     const maxDaIn = (BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC * lIn) / QUINTIC_ENDPOINT_PEAK;
     const maxDaOut = (BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC * lOut) / QUINTIC_ENDPOINT_PEAK;
     endDeltaAn[i - 1] = wRamp * clampNum((kJoint - kIn) * sIn2, -maxDaIn, maxDaIn);
     startDeltaAn[i] = wRamp * clampNum((kJoint - kOut) * sOut2, -maxDaOut, maxDaOut);
-    hasJointLift[i - 1] = 1;
-    hasJointLift[i] = 1;
+    hasJointLift[i - 1] = 1; hasJointLift[i] = 1;
   }
   return { startDeltaAn, endDeltaAn, hasJointLift };
 }
@@ -191,43 +119,33 @@ function computeLegacySmoothCurvatures(waypoints: readonly Waypoint[]): Map<numb
   const curv = new Map<number, number>();
   for (let i = 1; i < waypoints.length - 1; i += 1) {
     const jd = jointDerivatives(waypoints, i);
-    if (!jd) continue;
-    if (Math.hypot(jd.dIn.x, jd.dIn.y) < 1e-6 || Math.hypot(jd.dOut.x, jd.dOut.y) < 1e-6) continue;
+    if (!jd || Math.hypot(jd.dIn.x, jd.dIn.y) < 1e-6 || Math.hypot(jd.dOut.x, jd.dOut.y) < 1e-6) continue;
     curv.set(i, 0.5 * (legacySignedCurvature(jd.dIn, jd.ddIn) + legacySignedCurvature(jd.dOut, jd.ddOut)));
   }
   return curv;
 }
 
 function buildSegmentQuintic(
-  waypoints: readonly Waypoint[],
-  s: number,
-  boundedLifts: ReturnType<typeof computeBoundedG2JointLifts> | null,
-  legacyCurv: ReadonlyMap<number, number> | null,
+  waypoints: readonly Waypoint[], s: number,
+  boundedLifts: ReturnType<typeof computeBoundedG2JointLifts> | null, legacyCurv: ReadonlyMap<number, number> | null,
 ): { x: number[]; y: number[] } | null {
-  const w0 = waypoints[s];
-  const w1 = waypoints[s + 1];
+  const w0 = waypoints[s], w1 = waypoints[s + 1];
   if ((w0.segType || "bezier") !== "bezier") return null;
-  const p0 = { x: w0.x, y: w0.y };
-  const p1 = { x: w1.x, y: w1.y };
+  const p0 = { x: w0.x, y: w0.y }, p1 = { x: w1.x, y: w1.y };
   if (boundedLifts) {
     if (!boundedLifts.hasJointLift[s]) return null;
-    const d0 = bezD(p0, w0.nextC, w1.prevC, p1, 0);
-    const d1 = bezD(p0, w0.nextC, w1.prevC, p1, 1);
-    const dd0Raw = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0);
-    const dd1Raw = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
-    const dd0 = boundedLifts.startDeltaAn[s] !== 0 ? applyDeltaNormalAccel(d0, dd0Raw, boundedLifts.startDeltaAn[s]) : dd0Raw;
-    const dd1 = boundedLifts.endDeltaAn[s] !== 0 ? applyDeltaNormalAccel(d1, dd1Raw, boundedLifts.endDeltaAn[s]) : dd1Raw;
-    return quinticHermiteLocal(p0, d0, dd0, p1, d1, dd1);
+    const d0 = bezD(p0, w0.nextC, w1.prevC, p1, 0), d1 = bezD(p0, w0.nextC, w1.prevC, p1, 1);
+    const dd0Raw = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0), dd1Raw = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
+    return quinticHermiteLocal(
+      p0, d0, boundedLifts.startDeltaAn[s] !== 0 ? applyDeltaNormalAccel(d0, dd0Raw, boundedLifts.startDeltaAn[s]) : dd0Raw,
+      p1, d1, boundedLifts.endDeltaAn[s] !== 0 ? applyDeltaNormalAccel(d1, dd1Raw, boundedLifts.endDeltaAn[s]) : dd1Raw,
+    );
   }
   if (!legacyCurv || (!legacyCurv.has(s) && !legacyCurv.has(s + 1))) return null;
-  const d0 = bezD(p0, w0.nextC, w1.prevC, p1, 0);
-  const d1 = bezD(p0, w0.nextC, w1.prevC, p1, 1);
-  let dd0 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0);
-  let dd1 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
-  const kStart = legacyCurv.get(s);
-  if (kStart !== undefined) dd0 = legacyAccelAtCurvature(d0, dd0, kStart);
-  const kEnd = legacyCurv.get(s + 1);
-  if (kEnd !== undefined) dd1 = legacyAccelAtCurvature(d1, dd1, kEnd);
+  const d0 = bezD(p0, w0.nextC, w1.prevC, p1, 0), d1 = bezD(p0, w0.nextC, w1.prevC, p1, 1);
+  let dd0 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0), dd1 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
+  if (legacyCurv.has(s)) dd0 = legacyAccelAtCurvature(d0, dd0, legacyCurv.get(s)!);
+  if (legacyCurv.has(s + 1)) dd1 = legacyAccelAtCurvature(d1, dd1, legacyCurv.get(s + 1)!);
   return quinticHermiteLocal(p0, d0, dd0, p1, d1, dd1);
 }
 
@@ -464,80 +382,53 @@ function exactQuinticChordBoundM(q: { x: number[]; y: number[] }, samplesPerSegm
 function buildPolylineChunkBounds(pts: readonly DrawnPolylinePoint[]): Float64Array | undefined {
   const nSegs = pts.length - 1;
   if (nSegs < POLY_CHUNK_SIZE * 2) return undefined;
-  const nChunks = Math.ceil(nSegs / POLY_CHUNK_SIZE);
-  const bounds = new Float64Array(4 * nChunks);
+  const nChunks = Math.ceil(nSegs / POLY_CHUNK_SIZE), bounds = new Float64Array(4 * nChunks);
   for (let c = 0; c < nChunks; c += 1) {
-    const s0 = c * POLY_CHUNK_SIZE;
-    const s1 = Math.min(nSegs, s0 + POLY_CHUNK_SIZE);
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
+    const s0 = c * POLY_CHUNK_SIZE, s1 = Math.min(nSegs, s0 + POLY_CHUNK_SIZE);
+    let minX = Number.POSITIVE_INFINITY, maxX = Number.NEGATIVE_INFINITY, minY = Number.POSITIVE_INFINITY, maxY = Number.NEGATIVE_INFINITY;
     for (let i = s0; i <= s1; i += 1) {
       const p = pts[i];
-      if (p.x < minX) minX = p.x;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
     }
-    bounds[4 * c] = minX;
-    bounds[4 * c + 1] = maxX;
-    bounds[4 * c + 2] = minY;
-    bounds[4 * c + 3] = maxY;
+    bounds[4 * c] = minX; bounds[4 * c + 1] = maxX; bounds[4 * c + 2] = minY; bounds[4 * c + 3] = maxY;
   }
   return bounds;
 }
 
 export function buildDrawnPolylines(
-  pathDoc: PathDoc,
-  samplesPerSegment = 128,
-  curveSmoothing: GenerateCurveSmoothing = "legacy",
+  pathDoc: PathDoc, samplesPerSegment = 128, curveSmoothing: GenerateCurveSmoothing = "legacy",
 ): DrawnSegmentPolyline[] {
-  const wps = pathDoc.waypoints;
-  const segCount = wps.length - 1;
+  const wps = pathDoc.waypoints, segCount = wps.length - 1;
   const coarse = (curveSmoothing === "bounded-g2" ? sampleBoundedG2 : sampleGeometry)(wps, samplesPerSegment, true);
   const coarseWpIdx = coarse.wpIdx ?? [];
   const boundedLifts = curveSmoothing === "bounded-g2" ? computeBoundedG2JointLifts(wps) : null;
   const legacyCurv = curveSmoothing === "bounded-g2" ? null : computeLegacySmoothCurvatures(wps);
-
   const segments: DrawnSegmentPolyline[] = [];
   for (let s = 0; s < segCount; s += 1) {
-    const i0 = coarseWpIdx[s] ?? 0;
-    const i1 = coarseWpIdx[s + 1] ?? (coarse.pts.length - 1);
+    const i0 = coarseWpIdx[s] ?? 0, i1 = coarseWpIdx[s + 1] ?? (coarse.pts.length - 1);
     const pts: DrawnPolylinePoint[] = [];
     for (let i = i0; i <= i1; i += 1) {
-      const p = coarse.pts[i];
-      const prev = coarse.pts[Math.max(i0, i - 1)];
-      const next = coarse.pts[Math.min(i1, i + 1)];
-      const dx = next.x - prev.x;
-      const dy = next.y - prev.y;
-      const len = Math.hypot(dx, dy);
-      const tx = len > 1e-12 ? dx / len : 1;
-      const ty = len > 1e-12 ? dy / len : 0;
+      const p = coarse.pts[i], prev = coarse.pts[Math.max(i0, i - 1)], next = coarse.pts[Math.min(i1, i + 1)];
+      const dx = next.x - prev.x, dy = next.y - prev.y, len = Math.hypot(dx, dy);
+      const tx = len > 1e-12 ? dx / len : 1, ty = len > 1e-12 ? dy / len : 0;
       pts.push({ x: p.x, y: p.y, s: p.s, tx, ty, nx: -ty, ny: tx });
     }
-
-    const w0 = wps[s];
-    const w1 = wps[s + 1];
-    const type = w0.segType || "bezier";
+    const w0 = wps[s], w1 = wps[s + 1], type = w0.segType || "bezier";
     let epsCurveM = 0;
     if (type !== "line" && !isSegmentExactStraight(wps, s, curveSmoothing)) {
       if (type === "bezier") {
         const q = buildSegmentQuintic(wps, s, boundedLifts, legacyCurv);
-        if (q) {
-          epsCurveM = exactQuinticChordBoundM(q, samplesPerSegment);
-        } else {
+        if (q) epsCurveM = exactQuinticChordBoundM(q, samplesPerSegment);
+        else {
           const p0 = { x: w0.x, y: w0.y }, p1 = { x: w1.x, y: w1.y };
-          const dd0 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0);
-          const dd1 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
+          const dd0 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 0), dd1 = bezDDLocal(p0, w0.nextC, w1.prevC, p1, 1);
           const h = 1 / samplesPerSegment;
           epsCurveM = 0.125 * h * h * Math.max(Math.hypot(dd0.x, dd0.y), Math.hypot(dd1.x, dd1.y)) + 1e-12;
         }
       } else {
         let maxChord = 0;
-        for (let i = 0; i + 1 < pts.length; i += 1) {
-          maxChord = Math.max(maxChord, Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y));
-        }
+        for (let i = 0; i + 1 < pts.length; i += 1) maxChord = Math.max(maxChord, Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y));
         epsCurveM = 0.5 * maxChord;
       }
     }
@@ -577,70 +468,35 @@ export function computeSoftGuideScales(
 
 /** Zero-allocation exact closest point on `poly[loIdx..hiIdx]`, with optional exact AABB chunk pruning. */
 export function closestOnPolylineInto(
-  poly: readonly DrawnPolylinePoint[],
-  px: number,
-  py: number,
-  loIdx: number,
-  hiIdx: number,
-  out: PolylineProjection,
-  chunkBounds?: Float64Array,
-  hintIdx = -1,
+  poly: readonly DrawnPolylinePoint[], px: number, py: number, loIdx: number, hiIdx: number,
+  out: PolylineProjection, chunkBounds?: Float64Array, hintIdx = -1,
 ): PolylineProjection {
   const last = poly.length - 1;
-  const lo = loIdx < 0 ? 0 : (loIdx > last ? last : loIdx);
-  const hi = hiIdx < lo ? lo : (hiIdx > last ? last : hiIdx);
+  const lo = loIdx < 0 ? 0 : (loIdx > last ? last : loIdx), hi = hiIdx < lo ? lo : (hiIdx > last ? last : hiIdx);
   if (hi === lo) {
-    const q = poly[lo];
-    const ex = px - q.x, ey = py - q.y;
+    const q = poly[lo], ex = px - q.x, ey = py - q.y;
     out.x = q.x; out.y = q.y; out.d2 = ex * ex + ey * ey; out.idx = lo;
     out.tx = q.tx; out.ty = q.ty; out.nx = q.nx; out.ny = q.ny; out.isVertex = true;
     return out;
   }
-
-  let bestD2 = Number.POSITIVE_INFINITY;
-  let bestX = poly[lo].x;
-  let bestY = poly[lo].y;
-  let bestIdx = lo;
-  let bestTx = poly[lo].tx;
-  let bestTy = poly[lo].ty;
-  let bestIsVertex = true;
-
+  let bestD2 = Number.POSITIVE_INFINITY, bestX = poly[lo].x, bestY = poly[lo].y, bestIdx = lo;
+  let bestTx = poly[lo].tx, bestTy = poly[lo].ty, bestIsVertex = true;
   const testRange = (sStart: number, sEnd: number) => {
     for (let i = sStart; i < sEnd; i += 1) {
-      const a = poly[i];
-      const b = poly[i + 1];
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const l2 = dx * dx + dy * dy;
+      const a = poly[i], b = poly[i + 1], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
       const tRaw = l2 > 1e-14 ? ((px - a.x) * dx + (py - a.y) * dy) / l2 : 0;
       const t = tRaw <= 0 ? 0 : tRaw >= 1 ? 1 : tRaw;
-      const qx = a.x + dx * t;
-      const qy = a.y + dy * t;
-      const ex = px - qx;
-      const ey = py - qy;
-      const d2 = ex * ex + ey * ey;
+      const qx = a.x + dx * t, qy = a.y + dy * t, ex = px - qx, ey = py - qy, d2 = ex * ex + ey * ey;
       if (d2 < bestD2 || (d2 === bestD2 && i < bestIdx)) {
-        bestD2 = d2;
-        bestX = qx;
-        bestY = qy;
-        bestIdx = i;
+        bestD2 = d2; bestX = qx; bestY = qy; bestIdx = i;
         bestIsVertex = t <= 1e-12 || t >= 1 - 1e-12 || l2 <= 1e-14;
-        if (l2 > 1e-14) {
-          const invL = 1 / Math.sqrt(l2);
-          bestTx = dx * invL;
-          bestTy = dy * invL;
-        } else {
-          bestTx = a.tx;
-          bestTy = a.ty;
-        }
+        if (l2 > 1e-14) { const invL = 1 / Math.sqrt(l2); bestTx = dx * invL; bestTy = dy * invL; }
+        else { bestTx = a.tx; bestTy = a.ty; }
       }
     }
   };
-
   if (chunkBounds && lo === 0 && hi === last) {
-    if (hintIdx >= 0 && hintIdx < last) {
-      testRange(Math.max(0, hintIdx - 2), Math.min(last, hintIdx + 3));
-    }
+    if (hintIdx >= 0 && hintIdx < last) testRange(Math.max(0, hintIdx - 2), Math.min(last, hintIdx + 3));
     const nChunks = chunkBounds.length >>> 2;
     for (let c = 0; c < nChunks; c += 1) {
       const o = c << 2;
@@ -648,13 +504,9 @@ export function closestOnPolylineInto(
       const dy = py < chunkBounds[o + 2] ? chunkBounds[o + 2] - py : (py > chunkBounds[o + 3] ? py - chunkBounds[o + 3] : 0);
       if (dx * dx + dy * dy > bestD2) continue;
       const s0 = c * POLY_CHUNK_SIZE;
-      const s1 = s0 + POLY_CHUNK_SIZE < last ? s0 + POLY_CHUNK_SIZE : last;
-      testRange(s0, s1);
+      testRange(s0, s0 + POLY_CHUNK_SIZE < last ? s0 + POLY_CHUNK_SIZE : last);
     }
-  } else {
-    testRange(lo, hi);
-  }
-
+  } else testRange(lo, hi);
   out.x = bestX; out.y = bestY; out.d2 = bestD2; out.idx = bestIdx;
   out.tx = bestTx; out.ty = bestTy; out.nx = -bestTy; out.ny = bestTx; out.isVertex = bestIsVertex;
   return out;
@@ -686,133 +538,71 @@ export function closestOnPolyline(
  *   `phi = w * r^2 / (psi + 1)` (`= w * delta^2 * (psi - 1)`, `= 0.5 * w * r^2` at `Infinity`).
  */
 export function evalSoftGuideScalar(d2: number, invL2: number, weight: number, invDelta2: number) {
-  const r2 = d2 * invL2;
-  const psi = invDelta2 > 0 ? Math.sqrt(1 + r2 * invDelta2) : 1;
+  const r2 = d2 * invL2, psi = invDelta2 > 0 ? Math.sqrt(1 + r2 * invDelta2) : 1;
   return { phi: (weight * r2) / (psi + 1), psi };
 }
 
-/**
- * Pure analytical evaluation of the time-weighted scale-invariant pseudo-Huber soft drawing preference
- * at a single point `(px, py)` against polyline `poly`, exported for exact FD gradient verification.
- */
+/** Analytical evaluation of the time-weighted scale-invariant pseudo-Huber soft guide (exported for FD verification). */
 export function evaluateSoftGuidePoint(
-  px: number,
-  py: number,
-  poly: readonly DrawnPolylinePoint[],
-  scaleM: number,
-  weight: number,
-  huberDelta: number,
-  dtS: number,
+  px: number, py: number, poly: readonly DrawnPolylinePoint[], scaleM: number, weight: number, huberDelta: number, dtS: number,
 ): { obj: number; gx: number; gy: number; hxx: number; hxy: number; hyy: number; isVertex: boolean; d: number } {
   const cl = closestOnPolyline(poly, px, py, 0, poly.length - 1);
-  const ex = px - cl.x;
-  const ey = py - cl.y;
-  const d2 = ex * ex + ey * ey;
-  const d = Math.sqrt(d2);
-  const invL2 = 1 / (scaleM * scaleM);
+  const ex = px - cl.x, ey = py - cl.y, d2 = ex * ex + ey * ey, d = Math.sqrt(d2), invL2 = 1 / (scaleM * scaleM);
   const invDelta2 = Number.isFinite(huberDelta) && huberDelta > 0 ? 1 / (huberDelta * huberDelta) : 0;
   const { phi, psi } = evalSoftGuideScalar(d2, invL2, weight, invDelta2);
-  const coefG = (dtS * weight * invL2) / psi;
-  const coefRad = coefG / (psi * psi);
-  const gx = coefG * ex;
-  const gy = coefG * ey;
-
+  const coefG = (dtS * weight * invL2) / psi, coefRad = coefG / (psi * psi), gx = coefG * ex, gy = coefG * ey;
   if (cl.isVertex) {
     if (d > 1e-12 && invDelta2 > 0) {
-      const ux = ex / d, uy = ey / d;
-      const tx = -uy, ty = ux;
-      return {
-        obj: dtS * phi, gx, gy,
-        hxx: coefRad * ux * ux + coefG * tx * tx,
-        hxy: coefRad * ux * uy + coefG * tx * ty,
-        hyy: coefRad * uy * uy + coefG * ty * ty,
-        isVertex: true, d,
-      };
+      const ux = ex / d, uy = ey / d, tx = -uy, ty = ux;
+      return { obj: dtS * phi, gx, gy, hxx: coefRad * ux * ux + coefG * tx * tx, hxy: coefRad * ux * uy + coefG * tx * ty, hyy: coefRad * uy * uy + coefG * ty * ty, isVertex: true, d };
     }
     return { obj: dtS * phi, gx, gy, hxx: coefG, hxy: 0, hyy: coefG, isVertex: true, d };
   }
-  return {
-    obj: dtS * phi, gx, gy,
-    hxx: coefRad * cl.nx * cl.nx,
-    hxy: coefRad * cl.nx * cl.ny,
-    hyy: coefRad * cl.ny * cl.ny,
-    isVertex: false, d,
-  };
+  return { obj: dtS * phi, gx, gy, hxx: coefRad * cl.nx * cl.nx, hxy: coefRad * cl.nx * cl.ny, hyy: coefRad * cl.ny * cl.ny, isVertex: false, d };
 }
 
-function segmentCircleInterval(
-  ax: number, ay: number, bx: number, by: number, px: number, py: number, eps2: number,
-): [number, number] | null {
-  const dx = bx - ax, dy = by - ay;
-  const fx = ax - px, fy = ay - py;
-  const a = dx * dx + dy * dy;
-  const c = fx * fx + fy * fy - eps2;
+function segmentCircleInterval(ax: number, ay: number, bx: number, by: number, px: number, py: number, eps2: number): [number, number] | null {
+  const dx = bx - ax, dy = by - ay, fx = ax - px, fy = ay - py, a = dx * dx + dy * dy, c = fx * fx + fy * fy - eps2;
   if (a <= 1e-18) return c <= 0 ? [0, 1] : null;
-  const b = 2 * (fx * dx + fy * dy);
-  const disc = b * b - 4 * a * c;
+  const b = 2 * (fx * dx + fy * dy), disc = b * b - 4 * a * c;
   if (disc < 0) return null;
-  const sd = Math.sqrt(disc);
-  const inv2a = 0.5 / a;
-  const lo = Math.max(0, (-b - sd) * inv2a);
-  const hi = Math.min(1, (-b + sd) * inv2a);
+  const sd = Math.sqrt(disc), inv2a = 0.5 / a, lo = Math.max(0, (-b - sd) * inv2a), hi = Math.min(1, (-b + sd) * inv2a);
   return lo <= hi ? [lo, hi] : null;
 }
 
 /** Exact Alt & Godau (1995) Free-Space Diagram decision procedure for continuous Fréchet distance. */
-export function frechetPolylinesWithin(
-  P: readonly { x: number; y: number }[],
-  Q: readonly { x: number; y: number }[],
-  eps: number,
-): boolean {
+export function frechetPolylinesWithin(P: readonly { x: number; y: number }[], Q: readonly { x: number; y: number }[], eps: number): boolean {
   if (!(eps >= 0) || !Number.isFinite(eps) || P.length === 0 || Q.length === 0) return false;
-  const safeEps = Math.max(0, eps - 1e-11);
-  const eps2 = safeEps * safeEps;
-  const m = P.length - 1;
-  const n = Q.length - 1;
+  const safeEps = Math.max(0, eps - 1e-11), eps2 = safeEps * safeEps, m = P.length - 1, n = Q.length - 1;
   const d2 = (a: { x: number; y: number }, b: { x: number; y: number }) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
   if (d2(P[0], Q[0]) > eps2 || d2(P[m], Q[n]) > eps2) return false;
   if (m === 0 && n === 0) return true;
   if (m === 0) { for (let j = 0; j <= n; j += 1) if (d2(P[0], Q[j]) > eps2) return false; return true; }
   if (n === 0) { for (let i = 0; i <= m; i += 1) if (d2(P[i], Q[0]) > eps2) return false; return true; }
 
-  const topLo = new Float64Array(m).fill(2);
-  const topHi = new Float64Array(m).fill(-1);
+  const topLo = new Float64Array(m).fill(2), topHi = new Float64Array(m).fill(-1);
   let botReachable = true;
   for (let i = 0; i < m && botReachable; i += 1) {
     const iv = segmentCircleInterval(P[i].x, P[i].y, P[i + 1].x, P[i + 1].y, Q[0].x, Q[0].y, eps2);
-    if (iv && iv[0] <= 0) { topLo[i] = 0; topHi[i] = iv[1]; botReachable = iv[1] >= 1; }
-    else botReachable = false;
+    if (iv && iv[0] <= 0) { topLo[i] = 0; topHi[i] = iv[1]; botReachable = iv[1] >= 1; } else botReachable = false;
   }
-
-  let leftColReachable = true;
-  let lastRightHi = -1;
+  let leftColReachable = true, lastRightHi = -1;
   for (let j = 0; j < n; j += 1) {
     const q0 = Q[j], q1 = Q[j + 1];
     let rightLo = 2, rightHi = -1;
     if (leftColReachable) {
       const iv0 = segmentCircleInterval(q0.x, q0.y, q1.x, q1.y, P[0].x, P[0].y, eps2);
-      if (iv0 && iv0[0] <= 0) { rightLo = 0; rightHi = iv0[1]; leftColReachable = iv0[1] >= 1; }
-      else leftColReachable = false;
+      if (iv0 && iv0[0] <= 0) { rightLo = 0; rightHi = iv0[1]; leftColReachable = iv0[1] >= 1; } else leftColReachable = false;
     }
     for (let i = 0; i < m; i += 1) {
-      const bLo = topLo[i], bHi = topHi[i];
-      const hasBottom = bLo <= bHi;
-      const hasLeft = rightLo <= rightHi;
+      const bLo = topLo[i], bHi = topHi[i], hasBottom = bLo <= bHi, hasLeft = rightLo <= rightHi;
       if (!hasBottom && !hasLeft) { topLo[i] = 2; topHi[i] = -1; rightLo = 2; rightHi = -1; continue; }
-
       const fTop = segmentCircleInterval(P[i].x, P[i].y, P[i + 1].x, P[i + 1].y, q1.x, q1.y, eps2);
       const fRight = segmentCircleInterval(q0.x, q0.y, q1.x, q1.y, P[i + 1].x, P[i + 1].y, eps2);
-      if (fTop) {
-        const nLo = hasLeft ? fTop[0] : Math.max(fTop[0], bLo);
-        if (nLo <= fTop[1]) { topLo[i] = nLo; topHi[i] = fTop[1]; }
-        else { topLo[i] = 2; topHi[i] = -1; }
-      } else { topLo[i] = 2; topHi[i] = -1; }
-
-      if (fRight) {
-        const nLo = hasBottom ? fRight[0] : Math.max(fRight[0], rightLo);
-        if (nLo <= fRight[1]) { rightLo = nLo; rightHi = fRight[1]; }
-        else { rightLo = 2; rightHi = -1; }
-      } else { rightLo = 2; rightHi = -1; }
+      if (fTop) { const nLo = hasLeft ? fTop[0] : Math.max(fTop[0], bLo); if (nLo <= fTop[1]) { topLo[i] = nLo; topHi[i] = fTop[1]; } else { topLo[i] = 2; topHi[i] = -1; } }
+      else { topLo[i] = 2; topHi[i] = -1; }
+      if (fRight) { const nLo = hasBottom ? fRight[0] : Math.max(fRight[0], rightLo); if (nLo <= fRight[1]) { rightLo = nLo; rightHi = fRight[1]; } else { rightLo = 2; rightHi = -1; } }
+      else { rightLo = 2; rightHi = -1; }
     }
     lastRightHi = rightHi;
   }
@@ -820,47 +610,28 @@ export function frechetPolylinesWithin(
 }
 
 export function certifyContinuousFrechetUpperBound(
-  P: readonly { x: number; y: number }[],
-  Q: readonly { x: number; y: number }[],
-  epsAdd: number,
-  loHint = 0,
-  hiHint = 0.05,
-  precM = 2e-4,
+  P: readonly { x: number; y: number }[], Q: readonly { x: number; y: number }[],
+  epsAdd: number, loHint = 0, hiHint = 0.05, precM = 2e-4,
 ): number {
-  let lo = Math.max(0, loHint);
-  let hi = Math.max(lo + precM, hiHint, 1e-3);
+  let lo = Math.max(0, loHint), hi = Math.max(lo + precM, hiHint, 1e-3);
   for (let k = 0; k < 24 && !frechetPolylinesWithin(P, Q, hi); k += 1) { lo = hi; hi *= 2; }
   if (!frechetPolylinesWithin(P, Q, hi)) return Number.POSITIVE_INFINITY;
-  for (let it = 0; it < 18 && hi - lo > precM; it += 1) {
-    const mid = 0.5 * (lo + hi);
-    if (frechetPolylinesWithin(P, Q, mid)) hi = mid;
-    else lo = mid;
-  }
+  for (let it = 0; it < 18 && hi - lo > precM; it += 1) { const mid = 0.5 * (lo + hi); if (frechetPolylinesWithin(P, Q, mid)) hi = mid; else lo = mid; }
   return hi + epsAdd;
 }
 
-export interface AdaptiveIntervalBound {
-  lowerM: number;
-  upperM: number;
-  inconclusive: boolean;
-}
+export interface AdaptiveIntervalBound { lowerM: number; upperM: number; inconclusive: boolean; }
 
 function pointToSegDist(px: number, py: number, a: { x: number; y: number }, b: { x: number; y: number }): number {
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const l2 = dx * dx + dy * dy;
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
   const t = l2 > 1e-14 ? clampNum(((px - a.x) * dx + (py - a.y) * dy) / l2, 0, 1) : 0;
   return Math.hypot(px - (a.x + dx * t), py - (a.y + dy * t));
 }
 
 export function certifyQuadraticIntervalToPolyline(
   x0: number, y0: number, vx0: number, vy0: number, ax: number, ay: number, dt: number,
-  poly: readonly DrawnPolylinePoint[],
-  epsCurveM: number,
-  limitM?: number,
-  precM = 2e-4,
-  maxSplits = 512,
-  knownLowerM = 0,
-  chunkBounds?: Float64Array,
+  poly: readonly DrawnPolylinePoint[], epsCurveM: number, limitM?: number,
+  precM = 2e-4, maxSplits = 512, knownLowerM = 0, chunkBounds?: Float64Array,
 ): AdaptiveIntervalBound {
   const lastPoly = poly.length - 1;
   if (dt <= 1e-12) {
@@ -869,35 +640,22 @@ export function certifyQuadraticIntervalToPolyline(
   }
   const aMag = Math.hypot(ax, ay);
   const dStart = Math.sqrt(closestOnPolylineInto(poly, x0, y0, 0, lastPoly, PROJ_SCRATCH, chunkBounds).d2);
-  const dEnd = Math.sqrt(
-    closestOnPolylineInto(poly, x0 + vx0 * dt + 0.5 * ax * dt * dt, y0 + vy0 * dt + 0.5 * ay * dt * dt, 0, lastPoly, PROJ_SCRATCH, chunkBounds).d2,
-  );
+  const dEnd = Math.sqrt(closestOnPolylineInto(poly, x0 + vx0 * dt + 0.5 * ax * dt * dt, y0 + vy0 * dt + 0.5 * ay * dt * dt, 0, lastPoly, PROJ_SCRATCH, chunkBounds).d2);
   let bestLower = Math.max(knownLowerM, Math.max(dStart, dEnd) - epsCurveM);
 
   interface SubBox { ta: number; tb: number; ub: number; depth: number; pIdx: number }
   const makeBox = (ta: number, tb: number, depth: number, hintIdx: number): SubBox => {
-    const tm = 0.5 * (ta + tb);
-    const h = tb - ta;
-    const px = x0 + vx0 * tm + 0.5 * ax * tm * tm;
-    const py = y0 + vy0 * tm + 0.5 * ay * tm * tm;
+    const tm = 0.5 * (ta + tb), h = tb - ta;
+    const px = x0 + vx0 * tm + 0.5 * ax * tm * tm, py = y0 + vy0 * tm + 0.5 * ay * tm * tm;
     const dispBound = Math.hypot(vx0 + ax * tm, vy0 + ay * tm) * (0.5 * h) + aMag * (0.125 * h * h);
-
     const cl = closestOnPolylineInto(poly, px, py, 0, lastPoly, PROJ_SCRATCH, chunkBounds, hintIdx);
-    const d = Math.sqrt(cl.d2);
-    const pIdx = cl.idx;
-    const lb = Math.max(0, d - epsCurveM);
+    const d = Math.sqrt(cl.d2), pIdx = cl.idx, lb = Math.max(0, d - epsCurveM);
     if (lb > bestLower) bestLower = lb;
-
     let ub = d + epsCurveM + dispBound;
     if (lastPoly >= 1) {
-      const axP = x0 + vx0 * ta + 0.5 * ax * ta * ta;
-      const ayP = y0 + vy0 * ta + 0.5 * ay * ta * ta;
-      const bxP = x0 + vx0 * tb + 0.5 * ax * tb * tb;
-      const byP = y0 + vy0 * tb + 0.5 * ay * tb * tb;
-      const sag = 0.125 * aMag * h * h;
-      const eStart = Math.max(0, pIdx - 1);
-      const eEnd = Math.min(lastPoly - 1, pIdx);
-      for (let ei = eStart; ei <= eEnd; ei += 1) {
+      const axP = x0 + vx0 * ta + 0.5 * ax * ta * ta, ayP = y0 + vy0 * ta + 0.5 * ay * ta * ta;
+      const bxP = x0 + vx0 * tb + 0.5 * ax * tb * tb, byP = y0 + vy0 * tb + 0.5 * ay * tb * tb, sag = 0.125 * aMag * h * h;
+      for (let ei = Math.max(0, pIdx - 1); ei <= Math.min(lastPoly - 1, pIdx); ei += 1) {
         const ubEdge = Math.max(pointToSegDist(axP, ayP, poly[ei], poly[ei + 1]), pointToSegDist(bxP, byP, poly[ei], poly[ei + 1])) + sag + epsCurveM;
         if (ubEdge < ub) ub = ubEdge;
       }
@@ -906,25 +664,15 @@ export function certifyQuadraticIntervalToPolyline(
   };
 
   const root = makeBox(0, dt, 0, -1);
-  if (root.ub <= bestLower + precM) {
-    return { lowerM: Math.max(0, Math.max(dStart, dEnd) - epsCurveM), upperM: root.ub, inconclusive: false };
-  }
-
+  if (root.ub <= bestLower + precM) return { lowerM: Math.max(0, Math.max(dStart, dEnd) - epsCurveM), upperM: root.ub, inconclusive: false };
   const stack: SubBox[] = [root];
-  let splits = 0;
-  let maxResolvedUb = 0;
-  let inconclusive = false;
+  let splits = 0, maxResolvedUb = 0, inconclusive = false;
   while (stack.length > 0) {
     let bestIdx = 0;
     for (let i = 1; i < stack.length; i += 1) if (stack[i].ub > stack[bestIdx].ub) bestIdx = i;
     const cur = stack[bestIdx];
-    stack[bestIdx] = stack[stack.length - 1];
-    stack.pop();
-
-    if (cur.ub <= bestLower + precM) {
-      if (cur.ub > maxResolvedUb) maxResolvedUb = cur.ub;
-      continue;
-    }
+    stack[bestIdx] = stack[stack.length - 1]; stack.pop();
+    if (cur.ub <= bestLower + precM) { if (cur.ub > maxResolvedUb) maxResolvedUb = cur.ub; continue; }
     if (splits >= maxSplits || cur.depth >= 16) {
       if (cur.ub > maxResolvedUb) maxResolvedUb = cur.ub;
       if (limitM !== undefined && Number.isFinite(limitM) && bestLower <= limitM && cur.ub > limitM) inconclusive = true;

@@ -33,6 +33,7 @@ import {
 import {
   certifyChordLaneContinuous,
   certifyKeepInRegionContinuous,
+  certifyQuadraticIntervalToPolyline,
   closestOnPolyline,
   closestOnPolylineInto,
   evaluateContinuousCurveDeviation,
@@ -708,7 +709,10 @@ export function certifyGeneratedTrajectory(
   let cur = runCert(1.0, false);
   if (needsPolish(cur)) {
     const canExtend = cur.val.violations.every((v) => v.refinable);
-    const errScore = (r: RunCertResult) => r.val.violations.length + (r.jerk.valid ? 0 : 1) + (r.exp?.exportedForcesValid === false ? 1 : 0);
+    const errScore = (r: RunCertResult) =>
+      r.val.violations.length * 4 + (r.jerk.valid ? 0 : 4)
+      + (phys.hasLoadTransfer && r.minWheelLoadFrac < 0.03 ? 2 : 0)
+      + (r.exp?.exportedForcesValid === false ? 1 : 0);
     const tryGamma = (g: number) => {
       const r = runCert(g, true);
       if (!needsPolish(r)) { cur = r; return true; }
@@ -815,7 +819,21 @@ export function certifyGeneratedTrajectory(
       for (let i = wArr; wAct > wArr && i <= wAct; i += 1) {
         const smp = finalBordeauxSamples[i];
         worst = Math.max(worst, distDrawn(smp.x, smp.y));
-        if (i < wAct) worst = Math.max(worst, distDrawn(0.5 * (smp.x + finalBordeauxSamples[i + 1].x), 0.5 * (smp.y + finalBordeauxSamples[i + 1].y)));
+        if (i < wAct) {
+          const nxt = finalBordeauxSamples[i + 1], dx = nxt.x - smp.x, dy = nxt.y - smp.y, chord = Math.hypot(dx, dy);
+          if (chord > 1e-12) {
+            let ub = distDrawn(0.5 * (smp.x + nxt.x), 0.5 * (smp.y + nxt.y)) + 0.5 * chord;
+            if (ub > rule.maxDistanceM) {
+              let bestSeg = Number.POSITIVE_INFINITY;
+              for (let s = rule.startWaypoint; s < rule.endWaypoint; s += 1) {
+                const poly = polylines[s];
+                if (poly?.points.length) bestSeg = Math.min(bestSeg, certifyQuadraticIntervalToPolyline(smp.x, smp.y, dx, dy, 0, 0, 1, poly.points, poly.epsCurveM, rule.maxDistanceM, 2e-4, 64, 0, poly.chunkBounds).upperM);
+              }
+              ub = Math.min(ub, bestSeg);
+            }
+            worst = Math.max(worst, ub);
+          }
+        }
       }
     }
     return worst;

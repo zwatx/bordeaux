@@ -25,89 +25,30 @@ import type {
 const DEG = Math.PI / 180;
 const LOOK_AT_DEFAULT_TOL_RAD = 2.0 * DEG;
 
-export interface FrechetPin {
-  e: number;
-  u: number;
-  qx: number;
-  qy: number;
-  effR: number;
-}
-
-export interface ObstacleWitnessPin {
-  e: number;
-  u: number;
-  obsIdx: number;
-  isWall: boolean;
-  marginM: number;
-}
-
+export interface FrechetPin { e: number; u: number; qx: number; qy: number; effR: number; }
+export interface ObstacleWitnessPin { e: number; u: number; obsIdx: number; isWall: boolean; marginM: number; }
 export interface NormalizedSoftGuideConfig {
-  enabled: boolean;
-  weight: number;
-  huberDelta: number;
-  scaleMode: "blend" | "leg";
-  skipPointRule: boolean;
+  enabled: boolean; weight: number; huberDelta: number; scaleMode: "blend" | "leg"; skipPointRule: boolean;
 }
-
 export interface PreparedSolveProblem {
-  pathDoc: PathDoc;
-  robot: RobotConfig;
-  mesh: CollocationMesh;
-  headingPlan: CompiledHeadingPlan;
-  polylines: DrawnSegmentPolyline[];
-  segDrawnLaneLimit: (number | null)[];
-  chordLaneRules: StayInLaneRule[];
-  regionRules: KeepInRegionRule[];
-  pointRules: KeepPartNearPointRule[];
-  aimRules: AimPartAtPointRule[];
-  freePositions: Set<number>;
-  obstacleModel: ObstacleModel | null;
-  clearanceMarginM: number;
-  useObstacles: boolean;
-  softGuide: NormalizedSoftGuideConfig;
-  abortSignal?: AbortSignal;
+  pathDoc: PathDoc; robot: RobotConfig; mesh: CollocationMesh; headingPlan: CompiledHeadingPlan;
+  polylines: DrawnSegmentPolyline[]; segDrawnLaneLimit: (number | null)[];
+  chordLaneRules: StayInLaneRule[]; regionRules: KeepInRegionRule[];
+  pointRules: KeepPartNearPointRule[]; aimRules: AimPartAtPointRule[];
+  freePositions: Set<number>; obstacleModel: ObstacleModel | null;
+  clearanceMarginM: number; useObstacles: boolean; softGuide: NormalizedSoftGuideConfig; abortSignal?: AbortSignal;
 }
-
 export interface CoreSolveDuals {
-  rhoEq: number;
-  rhoIneq: number;
-  rhoQuad: number;
-  lamEq: Float64Array;
-  muIneq: Float64Array;
-  nEq: number;
-  nIneq: number;
-  offObsPin: number;
-  nObsPin: number;
-  outerDone: number;
+  rhoEq: number; rhoIneq: number; rhoQuad: number; lamEq: Float64Array; muIneq: Float64Array;
+  nEq: number; nIneq: number; offObsPin: number; nObsPin: number; outerDone: number;
 }
-
-export interface CoreSolveOptions {
-  minOuter?: number;
-  strictMaxOuter?: boolean;
-  warmDuals?: CoreSolveDuals;
-}
-
+export interface CoreSolveOptions { minOuter?: number; strictMaxOuter?: boolean; warmDuals?: CoreSolveDuals; }
 export interface CoreSolveResult {
-  converged: boolean;
-  cancelled: boolean;
-  X: Float64Array;
-  T: Float64Array;
-  Z: Float64Array;
-  newtonIters: number;
-  maxEq: number;
-  maxIneq: number;
-  guideCostS: number;
-  segGuideActive: boolean[];
-  segGuideScaleM: number[];
-  duals: CoreSolveDuals;
+  converged: boolean; cancelled: boolean; X: Float64Array; T: Float64Array; Z: Float64Array;
+  newtonIters: number; maxEq: number; maxIneq: number; guideCostS: number;
+  segGuideActive: boolean[]; segGuideScaleM: number[]; duals: CoreSolveDuals;
 }
-
-interface PoseSite {
-  /** Node index when `e < 0`, else unused. */
-  k: number;
-  /** Interval index when `e >= 0` (midpoint Hermite site), `-1` for a node site. */
-  e: number;
-}
+interface PoseSite { k: number; e: number; }
 
 const OBS_SCAN_US = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875] as const;
 const OBS_SCAN_W: readonly [number, number, number, number][] = OBS_SCAN_US.map((u) => {
@@ -862,82 +803,189 @@ export function runCoreSolve(
   const hardLinJerkEff = hardMaxJerkMps3 * 0.90;
   const hardAngJerkEff = hardMaxAngJerkRadps3 * 0.90;
 
-  let tmpVal = 0, tmpD1 = 0, tmpD2 = 0;
-  const evalIneq = (g: number, mu: number): boolean => {
+  let tmpD1 = 0, tmpD2 = 0;
+  let curObj = 0, curMaxEq = 0, curMaxIneq = 0, curRecord = false, curAssemble = false, invRhoIneq = 1 / rhoIneq;
+  let jf0Ready = false, jf1Ready = false, jfMReady = false;
+  const bus = phys.busModel;
+
+  const recEq = (slot: number, r: number): number => {
+    const absR = r < 0 ? -r : r;
+    if (absR > curMaxEq) curMaxEq = absR;
+    if (curRecord) { lastEq[slot] = r; lastEqTouched[slot] = 1; }
+    const lam = lamEqAll[slot];
+    curObj += lam * r + 0.5 * rhoEq * r * r;
+    return lam + rhoEq * r;
+  };
+  const recIneq = (slot: number, g: number): boolean => {
+    if (g > curMaxIneq) curMaxIneq = g;
+    if (curRecord) { lastG[slot] = g; lastGTouched[slot] = 1; }
+    const mu = muIneq[slot];
     if (g <= 0) {
       const z = rhoIneq * g;
-      if (z < -28) { tmpVal = -mu / rhoIneq; tmpD1 = 0; tmpD2 = 0; return false; }
+      if (z < -28) { curObj -= mu * invRhoIneq; return false; }
       const ex = Math.exp(z);
-      tmpVal = (mu / rhoIneq) * (ex - 1);
+      curObj += mu * invRhoIneq * (ex - 1);
+      if (!curAssemble) return false;
       tmpD1 = mu * ex;
-      tmpD2 = mu * rhoIneq * ex;
+      tmpD2 = tmpD1 * rhoIneq;
       return tmpD1 > 1e-12;
     }
     const k = Math.min(25000, mu * Math.min(rhoIneq, 80) + rhoQuad);
-    tmpVal = mu * g + 0.5 * k * g * g;
+    curObj += mu * g + 0.5 * k * g * g;
+    if (!curAssemble) return false;
     tmpD1 = mu + k * g;
     tmpD2 = k;
     return true;
+  };
+  const recIneqFar = (slot: number) => {
+    curObj -= muIneq[slot] * invRhoIneq;
+    if (curRecord) { lastG[slot] = -28 * invRhoIneq; lastGTouched[slot] = 1; }
+  };
+
+  const accRank1 = (d1: number, d2: number) => {
+    for (let a = 0; a < 9; a += 1) {
+      const va = guM[a];
+      gu[a] += d1 * va;
+      const rva = d2 * va;
+      for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
+    }
+    for (let p = 0; p < 5; p += 1) {
+      const vp = gzM[p];
+      gz[p] += d1 * vp;
+      const rvp = d2 * vp;
+      for (let a = 0; a < 9; a += 1) Hzu[p * 9 + a] += rvp * guM[a];
+      for (let q = 0; q <= p; q += 1) {
+        const h = rvp * gzM[q];
+        Hzz[p * 5 + q] += h;
+        if (q !== p) Hzz[q * 5 + p] += h;
+      }
+    }
+  };
+  const fillJw = (outJw: Float64Array, cE: number, sE: number, fxE: number, fyE: number, wH0: number, wH1: number, invDt: number, invTs: number, tau: number) => {
+    const mc = mass * cE * invDt, ms = mass * sE * invDt, iDt = moi * invDt;
+    outJw[0] = wH0 * fyE; outJw[1] = -mc; outJw[2] = -ms; outJw[3] = 0;
+    outJw[4] = wH1 * fyE; outJw[5] = mc; outJw[6] = ms; outJw[7] = 0; outJw[8] = -fxE * invTs;
+    outJw[9] = -wH0 * fxE; outJw[10] = ms; outJw[11] = -mc; outJw[12] = 0;
+    outJw[13] = -wH1 * fxE; outJw[14] = -ms; outJw[15] = mc; outJw[16] = 0; outJw[17] = -fyE * invTs;
+    outJw[18] = 0; outJw[19] = 0; outJw[20] = 0; outJw[21] = -iDt;
+    outJw[22] = 0; outJw[23] = 0; outJw[24] = 0; outJw[25] = iDt; outJw[26] = -tau * invTs;
+  };
+  const fillJf = (JwCur: Float64Array, JfOut: Float64Array) => {
+    for (let r = 0; r < 8; r += 1) {
+      const b00 = bpFlat[r * 3], b01 = bpFlat[r * 3 + 1], b02 = bpFlat[r * 3 + 2], rOff = r * 9;
+      for (let a = 0; a < 9; a += 1) JfOut[rOff + a] = b00 * JwCur[a] + b01 * JwCur[9 + a] + b02 * JwCur[18 + a];
+    }
+  };
+  const getJf = (ep: -1 | 0 | 1): Float64Array => {
+    if (ep === 0) { if (!jf0Ready) { fillJf(Jw0, Jf0); jf0Ready = true; } return Jf0; }
+    if (ep === 1) { if (!jf1Ready) { fillJf(Jw1, Jf1); jf1Ready = true; } return Jf1; }
+    if (!jfMReady) { fillJf(JwM, JfM); jfMReady = true; }
+    return JfM;
+  };
+  const accCircle = (ep: -1 | 0 | 1, m: number, fx: number, fy: number, invF2: number, dqFx: number, dqFy: number, d1: number, d2: number) => {
+    const JwCur = ep === 0 ? Jw0 : ep === 1 ? Jw1 : JwM, Jf = getJf(ep);
+    const dfx = 2 * fx * invF2, dfy = 2 * fy * invF2, r0 = 2 * m, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
+    for (let a = 0; a < 9; a += 1) guM[a] = dfx * Jf[o0 + a] + dfy * Jf[o1 + a] + dqFx * JwCur[a] + dqFy * JwCur[9 + a];
+    for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
+    accRank1(d1, d2);
+    const c2 = d1 * 2 * invF2;
+    for (let a = 0; a < 9; a += 1) {
+      const fxA = Jf[o0 + a], fyA = Jf[o1 + a];
+      for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += c2 * (fxA * Jf[o0 + b] + fyA * Jf[o1 + b]);
+    }
+    for (let p = 0; p < 5; p += 1) {
+      const np0 = nFlat[r0 * 5 + p], np1 = nFlat[r1 * 5 + p];
+      for (let a = 0; a < 9; a += 1) Hzu[p * 9 + a] += c2 * (np0 * Jf[o0 + a] + np1 * Jf[o1 + a]);
+      for (let q = 0; q <= p; q += 1) {
+        const h = c2 * (np0 * nFlat[r0 * 5 + q] + np1 * nFlat[r1 * 5 + q]);
+        Hzz[p * 5 + q] += h;
+        if (q !== p) Hzz[q * 5 + p] += h;
+      }
+    }
+  };
+  const accLift = (m: number, d1: number, d2: number, JwCur: Float64Array) => {
+    const cx = cxM[m], cy = cyM[m];
+    for (let a = 0; a < 9; a += 1) {
+      const va = cx * JwCur[a] + cy * JwCur[9 + a];
+      guM[a] = va; gu[a] += d1 * va;
+      const rva = d2 * va;
+      for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
+    }
+  };
+  const accRoll = (
+    ep: 0 | 1, m: number, eOff: number, cE: number, sE: number, vxR: number, vyR: number,
+    dfx: number, dfy: number, dmvx: number, dmvy: number, d1: number, d2: number,
+  ) => {
+    const Jf = getJf(ep), r0 = 2 * m, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
+    for (let a = 0; a < 9; a += 1) guM[a] = dfx * Jf[o0 + a] + dfy * Jf[o1 + a];
+    guM[eOff + 0] += dmvx * vyR - dmvy * vxR;
+    guM[eOff + 1] += dmvx * cE - dmvy * sE;
+    guM[eOff + 2] += dmvx * sE + dmvy * cE;
+    guM[eOff + 3] += -dmvx * modRobot[m][1] + dmvy * modRobot[m][0];
+    for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
+    accRank1(d1, d2);
+  };
+  const accBusConstraint = (ep: 0 | 1, eOff: number, cE: number, sE: number, vxRE: number, vyRE: number, selfM: number, kSag: number, d1: number, d2: number) => {
+    const Jf = getJf(ep);
+    guM.fill(0); gzM.fill(0);
+    for (let j = 0; j < 4; j += 1) {
+      let dF = 0, dSp = 0;
+      if (j === selfM) { dF += (bus!.rW * bus!.cF) / bus!.vUnloaded; dSp += bus!.cSp / bus!.vUnloaded; }
+      if (voltA[j] * currA[j] > 0) {
+        dF += kSag * bus!.perContact * bus!.cF * (voltA[j] + bus!.rW * currA[j]);
+        dSp += kSag * bus!.perContact * bus!.cSp * currA[j];
+      }
+      if (dF === 0 && dSp === 0) continue;
+      const dfx = dF * dxA[j], dfy = dF * dyA[j];
+      const dmvx = dF * dfMvxA[j] + dSp * dxA[j], dmvy = dF * dfMvyA[j] + dSp * dyA[j];
+      const r0 = 2 * j, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
+      for (let a = 0; a < 9; a += 1) guM[a] += dfx * Jf[o0 + a] + dfy * Jf[o1 + a];
+      guM[eOff + 0] += dmvx * vyRE - dmvy * vxRE;
+      guM[eOff + 1] += dmvx * cE - dmvy * sE;
+      guM[eOff + 2] += dmvx * sE + dmvy * cE;
+      guM[eOff + 3] += -dmvx * modRobot[j][1] + dmvy * modRobot[j][0];
+      for (let p = 0; p < 5; p += 1) gzM[p] += dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
+    }
+    accRank1(d1, d2);
+  };
+  const applySoft1D = (
+    curX: Float64Array, b0: number, b1: number, b2: number, offDof: number, scale: number,
+    dt: number, dtN: number, invTs: number, invTsN: number, s: number, sN: number, assemble: boolean,
+  ) => {
+    evalDiscreteJerk1DInto(curX[b0 + offDof], curX[b1 + offDof], curX[b2 + offDof], dt, dtN, invTs, invTsN, effJerkW * scale, JERK_1D_SCRATCH);
+    curObj += JERK_1D_SCRATCH.obj;
+    if (!assemble) return;
+    tmpIdx[0] = b0 + offDof; tmpIdx[1] = b1 + offDof; tmpIdx[2] = b2 + offDof;
+    tmpValArr[0] = JERK_1D_SCRATCH.c0; tmpValArr[1] = JERK_1D_SCRATCH.c1; tmpValArr[2] = JERK_1D_SCRATCH.c2;
+    const wG = JERK_1D_SCRATCH.wJ * JERK_1D_SCRATCH.j;
+    if (s === sN) addGradHessN(3, s, JERK_1D_SCRATCH.tA + JERK_1D_SCRATCH.tB, wG, JERK_1D_SCRATCH.wJ);
+    else addGradHess2TN(3, s, JERK_1D_SCRATCH.tA, sN, JERK_1D_SCRATCH.tB, wG, JERK_1D_SCRATCH.wJ);
+  };
+  const applyTanMid = (b0: number, b1: number, s: number, df: number, dt: number, dw: number, gH: number, gVx: number, gVy: number, wG: number, wH: number) => {
+    tmpIdx[0] = b0 + 2; tmpIdx[1] = b0 + 3; tmpIdx[2] = b0 + 4; tmpIdx[3] = b0 + 5;
+    tmpIdx[4] = b1 + 2; tmpIdx[5] = b1 + 3; tmpIdx[6] = b1 + 4; tmpIdx[7] = b1 + 5;
+    tmpValArr[0] = 0.5 * gH; tmpValArr[1] = 0.5 * gVx; tmpValArr[2] = 0.5 * gVy; tmpValArr[3] = 0.125 * dt * gH;
+    tmpValArr[4] = 0.5 * gH; tmpValArr[5] = 0.5 * gVx; tmpValArr[6] = 0.5 * gVy; tmpValArr[7] = -0.125 * dt * gH;
+    addGradHessN(8, s, 0.125 * df * dw * gH, wG, wH);
   };
 
   const evalAL = (curX: Float64Array, curT: Float64Array, curZ: Float64Array, assemble: boolean, record = false) => {
     if (hasAnyGuide) updateGuideProjections(curX);
     if (record) { lastEqTouched.fill(0); lastGTouched.fill(0); }
-    let obj = 0, maxEq = 0, maxIneq = 0, sumGzV0 = 0;
+    curObj = 0; curMaxEq = 0; curMaxIneq = 0; curRecord = record; curAssemble = assemble; invRhoIneq = 1 / rhoIneq;
+    let sumGzV0 = 0;
     if (assemble) { A.fill(0); B.fill(0); Cmat.fill(0); gX.fill(0); gT.fill(0); }
-
-    const recEq = (slot: number, r: number): number => {
-      const absR = r < 0 ? -r : r;
-      if (absR > maxEq) maxEq = absR;
-      if (record) { lastEq[slot] = r; lastEqTouched[slot] = 1; }
-      const lam = lamEqAll[slot];
-      obj += lam * r + 0.5 * rhoEq * r * r;
-      return lam + rhoEq * r;
-    };
-    const recIneq = (slot: number, g: number): boolean => {
-      if (g > maxIneq) maxIneq = g;
-      if (record) { lastG[slot] = g; lastGTouched[slot] = 1; }
-      const active = evalIneq(g, muIneq[slot]);
-      obj += tmpVal;
-      return active;
-    };
-
-    const accRank1 = (d1: number, d2: number) => {
-      for (let a = 0; a < 9; a += 1) {
-        const va = guM[a];
-        gu[a] += d1 * va;
-        const rva = d2 * va;
-        for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
-      }
-      for (let p = 0; p < 5; p += 1) {
-        const vp = gzM[p];
-        gz[p] += d1 * vp;
-        const rvp = d2 * vp;
-        for (let a = 0; a < 9; a += 1) Hzu[p * 9 + a] += rvp * guM[a];
-        for (let q = 0; q <= p; q += 1) {
-          const h = rvp * gzM[q];
-          Hzz[p * 5 + q] += h;
-          if (q !== p) Hzz[q * 5 + p] += h;
-        }
-      }
-    };
-
-    const fillJf = (JwCur: Float64Array, JfOut: Float64Array) => {
-      for (let r = 0; r < 8; r += 1) {
-        const b00 = bpFlat[r * 3], b01 = bpFlat[r * 3 + 1], b02 = bpFlat[r * 3 + 2];
-        const rOff = r * 9;
-        for (let a = 0; a < 9; a += 1) JfOut[rOff + a] = b00 * JwCur[a] + b01 * JwCur[9 + a] + b02 * JwCur[18 + a];
-      }
-    };
+    const exactCullR = obstacleModel ? obstacleModel.radius + obsMargin + 7.05 / rhoIneq : 0;
+    const exactCullR2 = exactCullR * exactCullR;
 
     // Segment time objective + minimum-time barrier
     for (let s = 0; s < segCount; s += 1) {
-      obj += curT[s];
+      curObj += curT[s];
       if (assemble) gT[s] += 1.0;
       const tMinS = segMinT[s];
       if (curT[s] < tMinS) {
         const d = tMinS - curT[s];
-        obj += 500 * d * d;
+        curObj += 500 * d * d;
         if (assemble) { gT[s] -= 1000 * d; Cmat[s * segCount + s] += 1000; }
       }
     }
@@ -974,7 +1022,7 @@ export function runCoreSolve(
       }
 
       const ax = (vx1 - vx0) * invDt, ay = (vy1 - vy0) * invDt, alpha = (w1 - w0) * invDt;
-      obj += 0.5 * regA * (ax * ax + ay * ay) + 0.5 * regAlpha * alpha * alpha;
+      curObj += 0.5 * regA * (ax * ax + ay * ay) + 0.5 * regAlpha * alpha * alpha;
       if (assemble) {
         add2(b0 + 3, b1 + 3, -invDt, invDt, s, -ax * invTs, regA * ax, regA);
         add2(b0 + 4, b1 + 4, -invDt, invDt, s, -ay * invTs, regA * ay, regA);
@@ -988,9 +1036,8 @@ export function runCoreSolve(
         const aLatAbs = Math.sqrt((cross * cross) / vAvg2 + 1e-4);
         const util = aLatAbs / latEdgeARef;
         if (util > latEdgeThresh) {
-          const ex = util - latEdgeThresh;
-          const wEff = latEdgeWeight * dt;
-          obj += 0.5 * wEff * ex * ex;
+          const ex = util - latEdgeThresh, wEff = latEdgeWeight * dt;
+          curObj += 0.5 * wEff * ex * ex;
           if (assemble) {
             const dCross = cross / (vAvg2 * aLatAbs * latEdgeARef);
             const dV2 = -(cross * cross) / (2 * vAvg2 * vAvg2 * aLatAbs * latEdgeARef);
@@ -1012,7 +1059,7 @@ export function runCoreSolve(
       const FxR = mass * (co * ax + sn * ay), FyR = mass * (-sn * ax + co * ay), tau = moi * alpha;
       const zOff = 5 * e;
       const z0 = curZ[zOff], z1 = curZ[zOff + 1], z2 = curZ[zOff + 2], z3 = curZ[zOff + 3], z4 = curZ[zOff + 4];
-      obj += 0.5 * regZ * (z0 * z0 + z1 * z1 + z2 * z2 + z3 * z3 + z4 * z4);
+      curObj += 0.5 * regZ * (z0 * z0 + z1 * z1 + z2 * z2 + z3 * z3 + z4 * z4);
 
       const needEp = hasLoadTransfer || hasElectrical;
       const c0 = needEp ? Math.cos(h0) : 0, s0 = needEp ? Math.sin(h0) : 0;
@@ -1030,85 +1077,17 @@ export function runCoreSolve(
       }
 
       let anyActive = false;
-      let jfMReady = false, jf0Ready = false, jf1Ready = false;
+      jfMReady = false; jf0Ready = false; jf1Ready = false;
       if (assemble) {
         Huu.fill(0); Hzu.fill(0); Hzz.fill(0); gu.fill(0);
         gz[0] = regZ * z0; gz[1] = regZ * z1; gz[2] = regZ * z2; gz[3] = regZ * z3; gz[4] = regZ * z4;
         for (let p = 0; p < 5; p += 1) Hzz[p * 5 + p] = regZ;
-        const fillJw = (outJw: Float64Array, cE: number, sE: number, fxE: number, fyE: number, wH0: number, wH1: number) => {
-          const mc = mass * cE * invDt, ms = mass * sE * invDt, iDt = moi * invDt;
-          outJw[0] = wH0 * fyE; outJw[1] = -mc; outJw[2] = -ms; outJw[3] = 0;
-          outJw[4] = wH1 * fyE; outJw[5] = mc; outJw[6] = ms; outJw[7] = 0; outJw[8] = -fxE * invTs;
-          outJw[9] = -wH0 * fxE; outJw[10] = ms; outJw[11] = -mc; outJw[12] = 0;
-          outJw[13] = -wH1 * fxE; outJw[14] = -ms; outJw[15] = mc; outJw[16] = 0; outJw[17] = -fyE * invTs;
-          outJw[18] = 0; outJw[19] = 0; outJw[20] = 0; outJw[21] = -iDt;
-          outJw[22] = 0; outJw[23] = 0; outJw[24] = 0; outJw[25] = iDt; outJw[26] = -tau * invTs;
-        };
-        fillJw(JwM, co, sn, FxR, FyR, 0.5, 0.5);
+        fillJw(JwM, co, sn, FxR, FyR, 0.5, 0.5, invDt, invTs, tau);
         if (needEp) {
-          fillJw(Jw0, c0, s0, FxR0, FyR0, 1, 0);
-          fillJw(Jw1, c1, s1, FxR1, FyR1, 0, 1);
+          fillJw(Jw0, c0, s0, FxR0, FyR0, 1, 0, invDt, invTs, tau);
+          fillJw(Jw1, c1, s1, FxR1, FyR1, 0, 1, invDt, invTs, tau);
         }
       }
-
-      const getJf = (ep: -1 | 0 | 1): Float64Array => {
-        if (ep === 0) { if (!jf0Ready) { fillJf(Jw0, Jf0); jf0Ready = true; } return Jf0; }
-        if (ep === 1) { if (!jf1Ready) { fillJf(Jw1, Jf1); jf1Ready = true; } return Jf1; }
-        if (!jfMReady) { fillJf(JwM, JfM); jfMReady = true; }
-        return JfM;
-      };
-
-      const accCircle = (ep: -1 | 0 | 1, m: number, fx: number, fy: number, invF2: number, dqFx: number, dqFy: number, d1: number, d2: number) => {
-        const JwCur = ep === 0 ? Jw0 : ep === 1 ? Jw1 : JwM;
-        const Jf = getJf(ep);
-        const dfx = 2 * fx * invF2, dfy = 2 * fy * invF2;
-        const r0 = 2 * m, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
-        for (let a = 0; a < 9; a += 1) {
-          guM[a] = dfx * Jf[o0 + a] + dfy * Jf[o1 + a] + dqFx * JwCur[a] + dqFy * JwCur[9 + a];
-        }
-        for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
-        accRank1(d1, d2);
-        const c2 = d1 * 2 * invF2;
-        for (let a = 0; a < 9; a += 1) {
-          const fxA = Jf[o0 + a], fyA = Jf[o1 + a];
-          for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += c2 * (fxA * Jf[o0 + b] + fyA * Jf[o1 + b]);
-        }
-        for (let p = 0; p < 5; p += 1) {
-          const np0 = nFlat[r0 * 5 + p], np1 = nFlat[r1 * 5 + p];
-          for (let a = 0; a < 9; a += 1) Hzu[p * 9 + a] += c2 * (np0 * Jf[o0 + a] + np1 * Jf[o1 + a]);
-          for (let q = 0; q <= p; q += 1) {
-            const h = c2 * (np0 * nFlat[r0 * 5 + q] + np1 * nFlat[r1 * 5 + q]);
-            Hzz[p * 5 + q] += h;
-            if (q !== p) Hzz[q * 5 + p] += h;
-          }
-        }
-      };
-
-      const accLift = (m: number, d1: number, d2: number, JwCur: Float64Array) => {
-        const cx = cxM[m], cy = cyM[m];
-        for (let a = 0; a < 9; a += 1) {
-          const va = cx * JwCur[a] + cy * JwCur[9 + a];
-          guM[a] = va;
-          gu[a] += d1 * va;
-          const rva = d2 * va;
-          for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
-        }
-      };
-
-      const accRoll = (
-        ep: 0 | 1, m: number, eOff: number, cE: number, sE: number, vxR: number, vyR: number,
-        dfx: number, dfy: number, dmvx: number, dmvy: number, d1: number, d2: number,
-      ) => {
-        const Jf = getJf(ep);
-        const r0 = 2 * m, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
-        for (let a = 0; a < 9; a += 1) guM[a] = dfx * Jf[o0 + a] + dfy * Jf[o1 + a];
-        guM[eOff + 0] += dmvx * vyR - dmvy * vxR;
-        guM[eOff + 1] += dmvx * cE - dmvy * sE;
-        guM[eOff + 2] += dmvx * sE + dmvy * cE;
-        guM[eOff + 3] += -dmvx * modRobot[m][1] + dmvy * modRobot[m][0];
-        for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
-        accRank1(d1, d2);
-      };
 
       // Traction, load transfer, and non-electrical motor-cap wheel constraints
       const epCount = hasLoadTransfer ? 2 : 1;
@@ -1151,31 +1130,6 @@ export function runCoreSolve(
         const isStop1 = Boolean(fixed[b1 + 3] && fixed[b1 + 4] && fixed[b1 + 5] && vx1 === 0 && vy1 === 0 && w1 === 0);
         const vxR0 = c0 * vx0 + s0 * vy0, vyR0 = -s0 * vx0 + c0 * vy0;
         const vxR1 = c1 * vx1 + s1 * vy1, vyR1 = -s1 * vx1 + c1 * vy1;
-        const bus = phys.busModel;
-
-        const accBusConstraint = (ep: 0 | 1, eOff: number, cE: number, sE: number, vxRE: number, vyRE: number, selfM: number, kSag: number, d1: number, d2: number) => {
-          const Jf = getJf(ep);
-          guM.fill(0); gzM.fill(0);
-          for (let j = 0; j < 4; j += 1) {
-            let dF = 0, dSp = 0;
-            if (j === selfM) { dF += (bus!.rW * bus!.cF) / bus!.vUnloaded; dSp += bus!.cSp / bus!.vUnloaded; }
-            if (voltA[j] * currA[j] > 0) {
-              dF += kSag * bus!.perContact * bus!.cF * (voltA[j] + bus!.rW * currA[j]);
-              dSp += kSag * bus!.perContact * bus!.cSp * currA[j];
-            }
-            if (dF === 0 && dSp === 0) continue;
-            const dfx = dF * dxA[j], dfy = dF * dyA[j];
-            const dmvx = dF * dfMvxA[j] + dSp * dxA[j], dmvy = dF * dfMvyA[j] + dSp * dyA[j];
-            const r0 = 2 * j, r1 = r0 + 1, o0 = r0 * 9, o1 = r1 * 9;
-            for (let a = 0; a < 9; a += 1) guM[a] += dfx * Jf[o0 + a] + dfy * Jf[o1 + a];
-            guM[eOff + 0] += dmvx * vyRE - dmvy * vxRE;
-            guM[eOff + 1] += dmvx * cE - dmvy * sE;
-            guM[eOff + 2] += dmvx * sE + dmvy * cE;
-            guM[eOff + 3] += -dmvx * modRobot[j][1] + dmvy * modRobot[j][0];
-            for (let p = 0; p < 5; p += 1) gzM[p] += dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
-          }
-          accRank1(d1, d2);
-        };
 
         for (let epIdx = 0; epIdx < 2; epIdx += 1) {
           const ep: 0 | 1 = epIdx === 0 ? 0 : 1;
@@ -1289,16 +1243,13 @@ export function runCoreSolve(
         const dv = v1 - v0, sm = Math.sqrt(dv * dv + 1e-4), vHi = 0.5 * (v0 + v1 + sm);
         const ux0 = vx0 / v0, uy0 = vy0 / v0, ux1 = vx1 / v1, uy1 = vy1 / v1;
         const aTan1 = ux1 * ax + uy1 * ay, aDec0 = -(ux0 * ax + uy0 * ay);
-        const dAT1_vx0 = -ux1 * invDt, dAT1_vy0 = -uy1 * invDt;
-        const dAT1_vx1 = (ax + vx1 * invDt - aTan1 * ux1) / v1, dAT1_vy1 = (ay + vy1 * invDt - aTan1 * uy1) / v1;
-        const dAD0_vx0 = (vx0 * invDt - ax - aDec0 * ux0) / v0, dAD0_vy0 = (vy0 * invDt - ay - aDec0 * uy0) / v0;
-        const dAD0_vx1 = -ux0 * invDt, dAD0_vy1 = -uy0 * invDt;
 
         if (recIneq(offEmf + e, aTan1 / aMotorChassis + vHi / rawFreeSpeedElec - 1.0) && assemble) {
           const cV0 = (0.5 * (1 - dv / sm)) / rawFreeSpeedElec, cV1 = (0.5 * (1 + dv / sm)) / rawFreeSpeedElec;
           add4(b0 + 3, b0 + 4, b1 + 3, b1 + 4,
-            dAT1_vx0 / aMotorChassis + cV0 * ux0, dAT1_vy0 / aMotorChassis + cV0 * uy0,
-            dAT1_vx1 / aMotorChassis + cV1 * ux1, dAT1_vy1 / aMotorChassis + cV1 * uy1,
+            (-ux1 * invDt) / aMotorChassis + cV0 * ux0, (-uy1 * invDt) / aMotorChassis + cV0 * uy0,
+            ((ax + vx1 * invDt - aTan1 * ux1) / v1) / aMotorChassis + cV1 * ux1,
+            ((ay + vy1 * invDt - aTan1 * uy1) / v1) / aMotorChassis + cV1 * uy1,
             s, -aTan1 / (aMotorChassis * Ts), tmpD1, tmpD2);
         }
         if (recIneq(offALim + e, (ax * ax + ay * ay) * invALim2 - 1.0) && assemble) {
@@ -1308,12 +1259,18 @@ export function runCoreSolve(
         const aTP = Math.min(intATanPos[e], phys.aTanPosLim);
         if (recIneq(offATan + 2 * e, aTan1 / aTP - 1.0) && assemble) {
           const invATP = 1 / aTP;
-          add4(b0 + 3, b0 + 4, b1 + 3, b1 + 4, dAT1_vx0 * invATP, dAT1_vy0 * invATP, dAT1_vx1 * invATP, dAT1_vy1 * invATP, s, -aTan1 * invATP * invTs, tmpD1, tmpD2);
+          add4(b0 + 3, b0 + 4, b1 + 3, b1 + 4,
+            -ux1 * invDt * invATP, -uy1 * invDt * invATP,
+            ((ax + vx1 * invDt - aTan1 * ux1) / v1) * invATP, ((ay + vy1 * invDt - aTan1 * uy1) / v1) * invATP,
+            s, -aTan1 * invATP * invTs, tmpD1, tmpD2);
         }
         const aTN = Math.min(intATanNeg[e], phys.aTanNegLim);
         if (recIneq(offATan + 2 * e + 1, aDec0 / aTN - 1.0) && assemble) {
           const invATN = 1 / aTN;
-          add4(b0 + 3, b0 + 4, b1 + 3, b1 + 4, dAD0_vx0 * invATN, dAD0_vy0 * invATN, dAD0_vx1 * invATN, dAD0_vy1 * invATN, s, -aDec0 * invATN * invTs, tmpD1, tmpD2);
+          add4(b0 + 3, b0 + 4, b1 + 3, b1 + 4,
+            ((vx0 * invDt - ax - aDec0 * ux0) / v0) * invATN, ((vy0 * invDt - ay - aDec0 * uy0) / v0) * invATN,
+            -ux0 * invDt * invATN, -uy0 * invDt * invATN,
+            s, -aDec0 * invATN * invTs, tmpD1, tmpD2);
         }
         const alL = Math.min(intAlphaLim[e], phys.alphaLim), invAl2 = 1 / (alL * alL);
         if (recIneq(offAlphaLim + e, alpha * alpha * invAl2 - 1.0) && assemble) {
@@ -1354,7 +1311,7 @@ export function runCoreSolve(
         }
       }
 
-      // Interior obstacle clearance: single 7-point zero-alloc pass covering 3 fixed quarter-points + 1 dynamic worst-of-7 slot
+      // Interior obstacle clearance: single 7-point zero-alloc pass with exact AABB-rhoIneq skip
       if (useObstacles && obstacleModel) {
         const cullDist = obstacleModel.radius + obsMargin + 0.35;
         const xMidApprox = 0.5 * (x0 + x1), yMidApprox = 0.5 * (y0 + y1);
@@ -1364,11 +1321,17 @@ export function runCoreSolve(
           if (Math.max(0, obs.xMin - xMidApprox, xMidApprox - obs.xMax) > cullDist + spanHalf
             || Math.max(0, obs.yMin - yMidApprox, yMidApprox - obs.yMax) > cullDist + spanHalf) continue;
 
-          let bestQi = 3, bestClr = Number.POSITIVE_INFINITY, bNx = 1, bNy = 0, bRx = 0, bRy = 0;
+          let bestQi = -1, bestClr = Number.POSITIVE_INFINITY, bNx = 1, bNy = 0, bRx = 0, bRy = 0;
           for (let qi = 0; qi < 7; qi += 1) {
             const w = OBS_SCAN_W[qi];
             const mx = w[0] * x0 + w[1] * x1 + dt * (w[2] * vx0 + w[3] * vx1);
             const my = w[0] * y0 + w[1] * y1 + dt * (w[2] * vy0 + w[3] * vy1);
+            const bdx = mx < obs.xMin ? obs.xMin - mx : (mx > obs.xMax ? mx - obs.xMax : 0);
+            const bdy = my < obs.yMin ? obs.yMin - my : (my > obs.yMax ? my - obs.yMax : 0);
+            if (bdx * bdx + bdy * bdy > exactCullR2) {
+              if ((qi & 1) === 1) recIneqFar(offObsMid + (4 * e + (qi >>> 1)) * nObs + oi);
+              continue;
+            }
             const mh = w[0] * h0 + w[1] * h1 + dt * (w[2] * w0 + w[3] * w1);
             rotatedFootprintBoxClearanceInto(mx, my, mh, obstacleModel.vertices, obs, clrScratch);
             const clrM = clrScratch.clearanceM;
@@ -1377,7 +1340,7 @@ export function runCoreSolve(
               bNx = clrScratch.nx; bNy = clrScratch.ny; bRx = clrScratch.rxW; bRy = clrScratch.ryW;
             }
             if ((qi & 1) === 1) {
-              const si = qi >>> 1; // 0 (u=0.25), 1 (u=0.50), 2 (u=0.75)
+              const si = qi >>> 1;
               if (recIneq(offObsMid + (4 * e + si) * nObs + oi, (obsMargin - clrM) * invObsScale) && assemble) {
                 pullbackPoseHermite(
                   curX, curT, e, w[0], w[1], w[2], w[3],
@@ -1388,13 +1351,17 @@ export function runCoreSolve(
               }
             }
           }
-          const wBest = OBS_SCAN_W[bestQi];
-          if (recIneq(offObsMid + (4 * e + 3) * nObs + oi, (obsMargin - bestClr) * invObsScale) && assemble) {
-            pullbackPoseHermite(
-              curX, curT, e, wBest[0], wBest[1], wBest[2], wBest[3],
-              -bNx * invObsScale, -bNy * invObsScale, -(bNx * -bRy + bNy * bRx) * invObsScale,
-              tmpD1, tmpD2,
-            );
+          if (bestQi < 0) {
+            recIneqFar(offObsMid + (4 * e + 3) * nObs + oi);
+          } else {
+            const wBest = OBS_SCAN_W[bestQi];
+            if (recIneq(offObsMid + (4 * e + 3) * nObs + oi, (obsMargin - bestClr) * invObsScale) && assemble) {
+              pullbackPoseHermite(
+                curX, curT, e, wBest[0], wBest[1], wBest[2], wBest[3],
+                -bNx * invObsScale, -bNy * invObsScale, -(bNx * -bRy + bNy * bRx) * invObsScale,
+                tmpD1, tmpD2,
+              );
+            }
           }
         }
       }
@@ -1448,19 +1415,9 @@ export function runCoreSolve(
       const dtAvg = 0.5 * (dt + dtN);
 
       if (hasSoftJerk) {
-        const applySoft1D = (offDof: number, scale: number) => {
-          evalDiscreteJerk1DInto(curX[b0 + offDof], curX[b1 + offDof], curX[b2 + offDof], dt, dtN, invTs, invTsN, effJerkW * scale, JERK_1D_SCRATCH);
-          obj += JERK_1D_SCRATCH.obj;
-          if (!assemble) return;
-          tmpIdx[0] = b0 + offDof; tmpIdx[1] = b1 + offDof; tmpIdx[2] = b2 + offDof;
-          tmpValArr[0] = JERK_1D_SCRATCH.c0; tmpValArr[1] = JERK_1D_SCRATCH.c1; tmpValArr[2] = JERK_1D_SCRATCH.c2;
-          const wG = JERK_1D_SCRATCH.wJ * JERK_1D_SCRATCH.j;
-          if (s === sN) addGradHessN(3, s, JERK_1D_SCRATCH.tA + JERK_1D_SCRATCH.tB, wG, JERK_1D_SCRATCH.wJ);
-          else addGradHess2TN(3, s, JERK_1D_SCRATCH.tA, sN, JERK_1D_SCRATCH.tB, wG, JERK_1D_SCRATCH.wJ);
-        };
-        applySoft1D(3, 1);
-        applySoft1D(4, 1);
-        applySoft1D(5, rMod2);
+        applySoft1D(curX, b0, b1, b2, 3, 1, dt, dtN, invTs, invTsN, s, sN, assemble);
+        applySoft1D(curX, b0, b1, b2, 4, 1, dt, dtN, invTs, invTsN, s, sN, assemble);
+        applySoft1D(curX, b0, b1, b2, 5, rMod2, dt, dtN, invTs, invTsN, s, sN, assemble);
       }
 
       if (hasHardLinJerk) {
@@ -1530,7 +1487,7 @@ export function runCoreSolve(
         const b = 6 * ce.k;
         if (!fixed[b + 3] && !fixed[b + 4]) {
           const vn = curX[b + 3] * ce.nx + curX[b + 4] * ce.ny;
-          obj += 0.04 * vn * vn;
+          curObj += 0.04 * vn * vn;
           if (assemble) add2(b + 3, b + 4, ce.nx, ce.ny, -1, 0, 0.08 * vn, 0.08);
         }
       }
@@ -1660,14 +1617,15 @@ export function runCoreSolve(
         }
       }
 
-      // Unified pseudo-Huber soft drawing preference (works identically for finite and Infinity huberDelta)
+      // Unified pseudo-Huber soft drawing preference (zero-alloc inline scalar evaluation)
       const gSeg = nodeSeg[k];
       if (hasAnyGuide && segGuideActive[gSeg] && !fixed[b] && k > segStartNode[gSeg] && k < segEndNode[gSeg]) {
         const dtFrac = nodeGuideDtFrac[k], dtS = curT[gSeg] * dtFrac;
         const Ls = segGuideScale[gSeg], invL2 = 1 / (Ls * Ls);
-        const ex = x - gProjX[k], ey = y - gProjY[k], d2 = ex * ex + ey * ey;
-        const { phi, psi } = evalSoftGuideScalar(d2, invL2, guideW, invGuideDelta2);
-        obj += dtS * phi;
+        const ex = x - gProjX[k], ey = y - gProjY[k], d2 = ex * ex + ey * ey, r2 = d2 * invL2;
+        const psi = invGuideDelta2 > 0 ? Math.sqrt(1 + r2 * invGuideDelta2) : 1;
+        const phi = (guideW * r2) / (psi + 1);
+        curObj += dtS * phi;
         if (assemble) {
           const coefG = (dtS * guideW * invL2) / psi;
           const coefRad = coefG / (psi * psi);
@@ -1699,7 +1657,7 @@ export function runCoreSolve(
           if (assemble) add2(b, b + 1, nx, ny, -1, 0, wG, rhoEq);
           if (!fixed[b + 3] && !fixed[b + 4]) {
             const vn = vx * nx + vy * ny;
-            obj += 0.04 * vn * vn;
+            curObj += 0.04 * vn * vn;
             if (assemble) add2(b + 3, b + 4, nx, ny, -1, 0, 0.08 * vn, 0.08);
           }
         } else {
@@ -1724,6 +1682,9 @@ export function runCoreSolve(
         for (let oi = 0; oi < nObs; oi += 1) {
           const obs = obstacleModel.obstacles[oi];
           if (Math.max(0, obs.xMin - x, x - obs.xMax) > cullDist || Math.max(0, obs.yMin - y, y - obs.yMax) > cullDist) continue;
+          const bdx = x < obs.xMin ? obs.xMin - x : (x > obs.xMax ? x - obs.xMax : 0);
+          const bdy = y < obs.yMin ? obs.yMin - y : (y > obs.yMax ? y - obs.yMax : 0);
+          if (bdx * bdx + bdy * bdy > exactCullR2) { recIneqFar(offObsNode + k * nObs + oi); continue; }
           rotatedFootprintBoxClearanceInto(x, y, h, obstacleModel.vertices, obs, clrScratch);
           if (recIneq(offObsNode + k * nObs + oi, (obsMargin - clrScratch.clearanceM) * invObsScale) && assemble) {
             add3(b, b + 1, b + 2, -clrScratch.nx * invObsScale, -clrScratch.ny * invObsScale, -(clrScratch.nx * -clrScratch.ryW + clrScratch.ny * clrScratch.rxW) * invObsScale, -1, 0, tmpD1, tmpD2);
@@ -1772,17 +1733,10 @@ export function runCoreSolve(
       const ux = (tSign * vxMid) / vMid, uy = (tSign * vyMid) / vMid;
       const ch = Math.cos(hMid), sh = Math.sin(hMid);
       const eT = ux * sh - uy * ch, cosE = ux * ch + uy * sh;
-      const applyTanMid = (gH: number, gVx: number, gVy: number, wG: number, wH: number) => {
-        tmpIdx[0] = b0 + 2; tmpIdx[1] = b0 + 3; tmpIdx[2] = b0 + 4; tmpIdx[3] = b0 + 5;
-        tmpIdx[4] = b1 + 2; tmpIdx[5] = b1 + 3; tmpIdx[6] = b1 + 4; tmpIdx[7] = b1 + 5;
-        tmpValArr[0] = 0.5 * gH; tmpValArr[1] = 0.5 * gVx; tmpValArr[2] = 0.5 * gVy; tmpValArr[3] = 0.125 * dt * gH;
-        tmpValArr[4] = 0.5 * gH; tmpValArr[5] = 0.5 * gVx; tmpValArr[6] = 0.5 * gVy; tmpValArr[7] = -0.125 * dt * gH;
-        addGradHessN(8, s, 0.125 * df * dw * gH, wG, wH);
-      };
       const wG = recEq(offEqTanMid + ti, eT);
-      if (assemble) applyTanMid(cosE, (tSign * (sh - ux * eT)) / vMid, (tSign * (-ch - uy * eT)) / vMid, wG, rhoEq);
+      if (assemble) applyTanMid(b0, b1, s, df, dt, dw, cosE, (tSign * (sh - ux * eT)) / vMid, (tSign * (-ch - uy * eT)) / vMid, wG, rhoEq);
       if (recIneq(offTanMidDir + ti, 0.5 - cosE) && assemble) {
-        applyTanMid(eT, (-tSign * (ch - ux * cosE)) / vMid, (-tSign * (sh - uy * cosE)) / vMid, tmpD1, tmpD2);
+        applyTanMid(b0, b1, s, df, dt, dw, eT, (-tSign * (ch - ux * cosE)) / vMid, (-tSign * (sh - uy * cosE)) / vMid, tmpD1, tmpD2);
       }
     }
 
@@ -1801,7 +1755,7 @@ export function runCoreSolve(
         if (fixed[i]) { A[i * stride] = 1.0; gX[i] = 0.0; }
       }
     }
-    return { obj, maxEq, maxIneq, sumGzV0 };
+    return { obj: curObj, maxEq: curMaxEq, maxIneq: curMaxIneq, sumGzV0 };
   };
 
   // 5) Augmented Lagrangian Newton loop (with recorded residual multiplier update)
@@ -1810,20 +1764,23 @@ export function runCoreSolve(
   let totalNewton = 0;
   let cancelled = false;
   let lastViol = { maxEq: Number.POSITIVE_INFINITY, maxIneq: Number.POSITIVE_INFINITY };
-  const minOuter = solveOpts.minOuter ?? 5;
+  const minOuter = solveOpts.minOuter ?? 4;
   const adaptiveMaxOuter = solveOpts.strictMaxOuter ? maxOuter : Math.max(maxOuter, 16);
   let outerCompleted = 0;
 
   for (let outer = 0; outer < adaptiveMaxOuter; outer += 1) {
     if (abortSignal?.aborted) { cancelled = true; break; }
     let damp = 1e-3;
-    for (let inner = 0; inner < 12; inner += 1) {
+    const effOuter = outerOffset + outer;
+    const innerGradTol = effOuter === 0 ? 0.04 : effOuter === 1 ? 0.012 : effOuter === 2 ? 0.004 : 1e-3;
+    const maxInner = effOuter < 2 ? 8 : 12;
+    for (let inner = 0; inner < maxInner; inner += 1) {
       const cur = evalAL(X, T, Z, true, false);
       let gradInf = 0;
       for (let i = 0; i < nX; i += 1) { const v = Math.abs(gX[i]); if (v > gradInf) gradInf = v; negGX[i] = -gX[i]; }
       for (let s = 0; s < segCount; s += 1) { const v = Math.abs(gT[s]); if (v > gradInf) gradInf = v; negGT[s] = -gT[s]; }
       for (let i = 0; i < nZ; i += 1) { const v = Math.abs(savedGz[i]); if (v > gradInf) gradInf = v; }
-      if (gradInf < 1e-3) break;
+      if (gradInf < innerGradTol) break;
 
       let step: { dx: Float64Array; dT: Float64Array } | null = null;
       for (let tr = 0; tr < 9; tr += 1) {
@@ -1861,12 +1818,14 @@ export function runCoreSolve(
         if (T[s] + alpha * step.dT[s] < tMinS) alpha = Math.min(alpha, (0.8 * (tMinS - T[s])) / step.dT[s]);
       }
       let accepted = false;
+      let dObj = 0;
       for (let ls = 0; ls < 12; ls += 1) {
         for (let i = 0; i < nX; i += 1) trialX[i] = fixed[i] ? X[i] : X[i] + alpha * step.dx[i];
         for (let s = 0; s < segCount; s += 1) trialT[s] = T[s] + alpha * step.dT[s];
         for (let i = 0; i < nZ; i += 1) trialZ[i] = Z[i] + alpha * dZ[i];
         const next = evalAL(trialX, trialT, trialZ, false, false);
         if (next.obj <= cur.obj + 1e-4 * alpha * gd) {
+          dObj = cur.obj - next.obj;
           X.set(trialX); T.set(trialT); Z.set(trialZ);
           accepted = true;
           break;
@@ -1875,10 +1834,15 @@ export function runCoreSolve(
       }
       totalNewton += 1;
       if (!accepted) { damp *= 10; if (damp > 1e5) break; }
-      else if (alpha >= 0.5) {
-        damp = Math.max(1e-6, damp * 0.3);
-        if (hasAnyDrawnLane && inner % 2 === 1) updateShapeProjections(X, T);
-      } else if (alpha < 0.125) damp = Math.min(1e3, damp * 2.5);
+      else {
+        if (alpha >= 0.5) {
+          damp = Math.max(1e-6, damp * 0.3);
+          if (hasAnyDrawnLane && inner % 2 === 1) updateShapeProjections(X, T);
+        } else if (alpha < 0.125) damp = Math.min(1e3, damp * 2.5);
+        const objScale = Math.max(1, Math.abs(cur.obj));
+        if ((effOuter < 3 && inner >= 5 && dObj <= 3e-5 * objScale)
+          || (effOuter >= 4 && inner >= 6 && gradInf < 5e-3 && dObj <= 1e-5 * objScale)) break;
+      }
     }
 
     // Refresh lane projections before final recorded evaluation so multiplier updates match exact post-projection residuals
