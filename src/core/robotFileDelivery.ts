@@ -1,3 +1,4 @@
+import type { PathCollisions } from "./export/pathExports";
 import { ROBOT_TARGETS, type RobotTargetId } from "./robotTargets";
 import type { FieldReference } from "./types";
 
@@ -16,6 +17,8 @@ export interface RobotFilePreview {
   connection: RobotFileConnection;
   routineRuntimeVersion?: 3;
   files: Array<{ pathId: string; name: string; fileName: string; size: number; sha256: string }>;
+  /** What the reviewed paths hit. A warning only: the upload is confirmed the same way. */
+  collisions?: PathCollisions[];
 }
 /**
  * What a robot's push folder held under each requested file name, read without changing anything there.

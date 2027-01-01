@@ -9,6 +9,7 @@
  */
 import type { AgentProposal, AgentSessionSnapshot } from "../core/agent/types";
 import type { AppUpdateState } from "../core/appUpdates";
+import type { PathCollisions } from "../core/export/pathExports";
 import type { CreateNamedProjectRequest, OpenedProject, ProjectCopyDefaults, ProjectCopyDefaultsRequest, ProjectLocation, RecentProjectEntry, RecentProjectRevealTarget } from "../core/project/desktopProjects";
 import type { ProjectDepartureRequest, ProjectDepartureResponse, ProjectDepartureResume, ProjectDurabilityContext } from "../core/project/projectDurability";
 import type {
@@ -25,10 +26,12 @@ export type McpStatus = { enabled: boolean; generation: number };
 /** Main accepts a snapshot only for the MCP access generation it was published in. */
 export type AgentSessionPublication = AgentSessionSnapshot & { accessGeneration: number };
 
-export type PathExportResult = { canceled: true }
-  | { exported: true; relativePath: string; sha256: string; pathCount: number; eventCount: number; sampleCount: number };
-export type RoutineExportResult = { canceled: true }
-  | { exported: true; relativePath: string; sha256: string; pathCount: number; nodeCount: number; commandCount: number };
+/** `showPathId`: the user chose to look at a path that hits something instead of exporting. */
+export type ExportCanceled = { canceled: true; showPathId?: string };
+export type PathExportResult = ExportCanceled
+  | { exported: true; relativePath: string; sha256: string; pathCount: number; eventCount: number; sampleCount: number; collisions?: PathCollisions[] };
+export type RoutineExportResult = ExportCanceled
+  | { exported: true; relativePath: string; sha256: string; pathCount: number; nodeCount: number; commandCount: number; collisions?: PathCollisions[] };
 export interface ProjectAutosaveResult { saved: boolean; error?: string; location: ProjectLocation }
 export interface DiagnosticPreview { previewId: string; contents: string; fileName: string }
 

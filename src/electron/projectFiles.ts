@@ -391,7 +391,7 @@ async function removeLegacyProjectMirror(folder: string, mirror: FolderState["le
 }
 
 export interface ProjectBdxWriteOptions {
-  /** A selected export updates only the supplied outputs, retaining sibling ownership and bytes. */
+  /** Updates only the supplied outputs, retaining sibling ownership and bytes: a selected export, or a save that left a path out. */
   mode?: "selected";
   folderIdentity?: ProjectFolderIdentity;
   expectedSourceDigest?: string;
@@ -399,8 +399,8 @@ export interface ProjectBdxWriteOptions {
   onWriteStarted?: () => void;
 }
 
-/** Save explicitly generated binaries without compiling trajectories during autosave. */
-export async function writeProjectFolderBdx(folder: string, files: readonly { fileName: string; bytes: Uint8Array }[], options: ProjectBdxWriteOptions = {}): Promise<void> {
+/** Save explicitly generated binaries without compiling trajectories during autosave. Returns the earlier files a selected export left alone. */
+export async function writeProjectFolderBdx(folder: string, files: readonly { fileName: string; bytes: Uint8Array }[], options: ProjectBdxWriteOptions = {}): Promise<string[]> {
   const guard = () => options.assertCurrent?.();
   const effect = { assertCurrent: guard, onWriteStarted: options.onWriteStarted };
   guard();
@@ -415,6 +415,7 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
   });
   const admission = reserveFolderAdmission(folder); await admission.ready;
   let pending: Promise<void>, target: string, queueKey: string;
+  const kept: string[] = [];
   try {
     guard();
     const resolved = await projectFolderIdentity(folder, { assertCurrent: guard }); guard();
@@ -497,10 +498,13 @@ export async function writeProjectFolderBdx(folder: string, files: readonly { fi
         if (!(file in generatedFiles) && !replacedAliases.has(file)) await removeOwnedDocument(target, file, [state.generatedFiles?.[file], state.pendingGeneratedFiles?.[file]], true, effect);
       }
       await replaceFile(workspace, committed, false, workspaceEffect);
+      for (const file of Object.keys(generatedFiles)) {
+        if (!(file in intendedFiles) && await fs.stat(path.join(target, file)).then((stat) => stat.isFile(), () => false)) kept.push(file);
+      }
     });
     folderQueues.set(queueKey, pending);
   } finally { admission.release(); }
-  try { await pending; } finally { if (folderQueues.get(queueKey) === pending) folderQueues.delete(queueKey); }
+  try { await pending; return kept; } finally { if (folderQueues.get(queueKey) === pending) folderQueues.delete(queueKey); }
 }
 
 // The workspace is the sole folder project; mirrors follow each committed edit.

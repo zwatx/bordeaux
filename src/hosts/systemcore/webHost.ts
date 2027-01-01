@@ -17,6 +17,7 @@ import { createStarterProject, defaultPathConstraints } from "../../core/project
 import { PROJECT_NAME_RULE, isPortableProjectName } from "../../core/project/projectName";
 import { MAX_FILE_NAME_BYTES, portableFileStem } from "../../core/portableFileName";
 import { PROJECT_WORKSPACE_FILE, decodeWorkspace, projectDocuments, workspaceContents, type FolderState } from "../../core/project/folderLayout";
+import { buildPathExports, exportCollisions, settlePathExports, type PathExportReport } from "../../core/export/pathExports";
 import { buildRobotBinary, type BinaryBindings } from "../../core/export/robotBinary";
 import { decodeCommandsFile } from "../../core/export/commandsFile";
 import { bdxBindingsFromDefinitions } from "../../core/export/bdxBindings";
@@ -214,18 +215,25 @@ export function createSystemcoreHost() {
       expectedSha256: previous?.files[document.file] ?? null }));
     const removes = Object.entries(previous?.files ?? {}).filter(([file]) => !(file in files)).map(([file, sha256]) => ({ file, sha256 }));
 
-    let generatedFiles = previous?.generatedFiles, bdxCount: number | undefined, exportError: string | undefined;
+    let generatedFiles = previous?.generatedFiles, bdxCount: number | undefined, exportError: string | undefined, exportReport: PathExportReport | undefined;
     if (options.bdx) {
       try {
         const used = await bindings();
-        const built = exportablePaths(canonical).map((path) => buildRobotBinary(canonical, { kind: "path", id: path.id }, used));
-        if (sharedFileName(built)) throw new Error(`Duplicate BDX output filename: ${sharedFileName(built)}`);
+        const { files: built, report } = settlePathExports(canonical, buildPathExports(canonical, exportablePaths(canonical).map((path) => path.id), used));
         const next = Object.fromEntries(built.map((item) => [`Paths/${item.fileName}`, item.sha256]));
         // Like the sources, each BDX names the bytes Bordeaux last wrote there, so the server keeps any other file.
         writes.push(...built.map((item) => ({ file: `Paths/${item.fileName}`, base64: base64(item.bytes),
           expectedSha256: previous?.generatedFiles?.[`Paths/${item.fileName}`] ?? null })));
-        removes.push(...Object.entries(previous?.generatedFiles ?? {}).filter(([file]) => !(file in next)).map(([file, sha256]) => ({ file, sha256 })));
-        generatedFiles = next; bdxCount = built.length;
+        const earlier = Object.entries(previous?.generatedFiles ?? {}).filter(([file]) => !(file in next));
+        // A left-out path's last good file stays, along with any other earlier file, as on the desktop.
+        if (report.leftOut.length) {
+          report.kept = built.length ? earlier.map(([file]) => file) : [];
+          generatedFiles = { ...previous?.generatedFiles, ...next };
+        } else {
+          removes.push(...earlier.map(([file, sha256]) => ({ file, sha256 })));
+          generatedFiles = next;
+        }
+        bdxCount = built.length; exportReport = report;
       } catch (error) {
         exportError = error instanceof Error ? error.message : String(error);
       }
@@ -259,7 +267,7 @@ export function createSystemcoreHost() {
         + `${kept.length === 1 ? "it" : "them"} as ${kept.length === 1 ? "it is" : "they are"}. Rename or remove ${kept.length === 1 ? "it" : "them"} on the robot, then save again.`;
       bdxCount = (bdxCount ?? kept.length) - kept.length;
     }
-    return { location: where, canonicalProject: canonical, bdxCount, exportError };
+    return { location: where, canonicalProject: canonical, bdxCount, exportError, exportReport };
   }
 
   const connectionFor = (directory: string): RobotFileConnection => ({
@@ -332,9 +340,11 @@ export function createSystemcoreHost() {
     }),
     validateProject: async (project) => validateProject(project),
     exportBdx: async (project, pathId): Promise<PathExportResult> => {
-      const built = buildRobotBinary(prepareProjectFile(project), { kind: "path", id: pathId }, await bindings());
+      const prepared = prepareProjectFile(project), built = buildRobotBinary(prepared, { kind: "path", id: pathId }, await bindings());
+      const issues = exportCollisions(prepared, prepared.paths.find((path) => path.id === pathId)!, built);
       download(built.fileName, built.bytes);
-      return { exported: true, relativePath: built.fileName, sha256: built.sha256, pathCount: built.pathCount, eventCount: built.eventCount, sampleCount: built.sampleCount };
+      return { exported: true, relativePath: built.fileName, sha256: built.sha256, pathCount: built.pathCount, eventCount: built.eventCount, sampleCount: built.sampleCount,
+        collisions: issues.length ? [{ id: pathId, name: built.name, issues }] : [] };
     },
 
     restoreProjectRobotCode: async (): Promise<RobotProjectRestore> => {
@@ -379,7 +389,11 @@ export function createSystemcoreHost() {
         throw new Error("The robot did not hold the files as built. Try again");
       }
       const preview: RobotFilePreview = { operationId: held.operationId, connection: target,
-        files: built.map((item, index) => ({ pathId: item.id, name: item.name, fileName: item.fileName, size: held.files[index].size, sha256: held.files[index].sha256 })) };
+        files: built.map((item, index) => ({ pathId: item.id, name: item.name, fileName: item.fileName, size: held.files[index].size, sha256: held.files[index].sha256 })),
+        collisions: paths.flatMap((item) => {
+          const issues = exportCollisions(prepared, prepared.paths.find((path) => path.id === item.id)!, item);
+          return issues.length ? [{ id: item.id, name: item.name, issues }] : [];
+        }) };
       pending.set(preview.operationId, { preview, uploading: false });
       return preview;
     },

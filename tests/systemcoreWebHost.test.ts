@@ -58,6 +58,25 @@ describe("SystemCore web host", () => {
     await expect(host.saveProject(createStarterProject(), false)).resolves.not.toHaveProperty("exportError", expect.any(String));
   });
 
+  it("saves the good paths without touching a broken path's last good file", async () => {
+    const mine = await host.createNamedProject({ name: "Mine", parentDirectory: info.projectsRoot }), project = mine.project;
+    const clear = project.paths[0];
+    clear.name = "Left"; clear.waypoints = clear.waypoints.slice(0, 2).map((point, index) => ({ ...point, x: index ? -1.2 : 1.2, y: 1.5,
+      prevC: { x: index ? -0.4 : 2, y: 1.5 }, nextC: { x: index ? -2 : 0.4, y: 1.5 } }));
+    project.paths.push({ ...structuredClone(clear), id: "right", name: "Right" });
+    expect(await host.saveProject(project, false)).toMatchObject({ bdxCount: 2, exportReport: { exported: 2, leftOut: [], kept: [] } });
+    // Full speed 10 cm after starting still can't be timed.
+    const right = project.paths[1];
+    Object.assign(right.waypoints[1], { x: 1.1, prevC: { x: 1.13, y: 1.5 }, nextC: { x: 1.07, y: 1.5 } }); right.goalVel = 3;
+    expect(await host.saveProject(project, false)).toMatchObject({ bdxCount: 1, exportError: undefined,
+      exportReport: { total: 2, exported: 1, leftOut: [{ name: "Right" }], kept: ["Paths/Right.bdx"] } });
+    const commit = JSON.parse(server.fetch.mock.calls.filter(([route]) => route === "/api/commit").at(-1)![1]!.body!);
+    expect(commit.removes).toEqual([]);
+    expect(commit.writes.map((item: { file: string }) => item.file)).toContain("Paths/Left.bdx");
+    expect(commit.writes.map((item: { file: string }) => item.file)).not.toContain("Paths/Right.bdx");
+    expect(Object.keys(JSON.parse(commit.workspace).generatedFiles)).toEqual(["Paths/Left.bdx", "Paths/Right.bdx"]);
+  });
+
   it("uses one bounded request even when the page has no cached robot info", async () => {
     const fetch = vi.fn(async (_path: string, init?: RequestInit) => {
       if (!init?.signal) throw new Error("Connection check made an unbounded request");

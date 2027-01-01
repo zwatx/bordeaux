@@ -11,6 +11,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProjectSourcePersistence } from "../src/electron/projectSourcePersistence";
 import { ProjectPersistence } from "../src/electron/projectPersistence";
 import { ProjectRecoveryStore } from "../src/electron/projectRecoveryStore";
+import { settlePathExports } from "../src/core/export/pathExports";
 import { ProjectBdxChangedError } from "../src/electron/projectBdxExport";
 import { createDemoProject } from "../src/core/project/defaults";
 import { validateProjectSource } from "../src/core/validation";
@@ -28,7 +29,7 @@ it.each(["first-bindings", "worker", "second-bindings"])("actual extracted main 
     currentLegacyFile: null, currentProjectPath: null, currentProjectFolder: folder, smokeDirectory: null, path, projectWorkspacePath, openProjectFolder,
     robotConnectionGeneration: 0, linkedLabviewProjectFile: null, linkedRobotCatalog: null, linkedRobotProjectBookmarkId: null, labviewDiscoveryCacheDirectory: () => path.join(root, "cache"), MAX_BDX_BATCH: 64,
     prepareBdxBindings: async () => { bindings++; if ((phase === "first-bindings" && bindings === 1) || (phase === "second-bindings" && bindings === 2)) { entered.resolve(); await release.promise; } return { definitionJson: "fixture" }; },
-    buildBdxBatchOffThread: async (_job: unknown, signal: AbortSignal) => { workers++; workerSignal = signal; if (phase === "worker") { entered.resolve(); await release.promise; } return [{ fileName: "Fixture.bdx", bytes: new Uint8Array([1]) }]; },
+    settlePathExports, buildBdxOutcomesOffThread: async (_job: unknown, signal: AbortSignal) => { workers++; workerSignal = signal; if (phase === "worker") { entered.resolve(); await release.promise; } return [{ id: "fixture", name: "Fixture", fileName: "Fixture.bdx", bytes: new Uint8Array([1]), sha256: "", collisions: [] }]; },
     writeProjectFolderBdx: async (...args: Parameters<typeof writeProjectFolderBdx>) => { writers++; return writeProjectFolderBdx(...args); } };
   let persistence!: ProjectPersistence;
   const source = new ProjectSourcePersistence({ getContext: () => context, commit: (capture, _project, target) => {

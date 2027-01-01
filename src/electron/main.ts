@@ -12,7 +12,9 @@ import type { BordeauxProject, RobotCommandCatalog, RobotIntegrationStatus } fro
 import { validateProject, validateProjectSource } from "../core/validation";
 import { ProjectBdxChangedError, type ProjectBdxExportScope } from "./projectBdxExport";
 import { commandListEvidence, prepareBdxBindings, prepareCommandListBindings, usedCommandEvidence } from "./bdxBindings";
-import { buildBdxBatchOffThread, buildBdxOffThread } from "./bdxWorkerClient";
+import { buildBdxBatchOffThread, buildBdxOffThread, buildBdxOutcomesOffThread } from "./bdxWorkerClient";
+import type { ExportCanceled } from "../hosts/contract";
+import { exportCollisions, settlePathExports, type PathCollisions, type PathExportOutcome } from "../core/export/pathExports";
 import { buildRoutineOffThread } from "./routineRuntimeWorkerClient";
 import { routineRequiresMotionRuntime } from "../core/project/routineSchema";
 import { readRoutineCapabilities } from "./routineCapabilitiesFile";
@@ -1238,19 +1240,22 @@ async function exportSaved(persisted: SavedProjectCheckpoint, scope: ProjectBdxE
   const options = { projectFile: hasCommands ? projectFile : null, inspectionCacheDirectory: labviewDiscoveryCacheDirectory(), activeCatalog: linkedRobotCatalog, commandIds, refresh: refreshLinkedCommands };
   scope.enterPhase("bindings");
   const bindings = await prepareBdxBindings(options); scope.assertCurrent();
-  const files = [];
+  const outcomes: PathExportOutcome[] = [];
   for (let start = 0; start < selected.length; start += MAX_BDX_BATCH) {
     scope.enterPhase("build");
-    const built = await buildBdxBatchOffThread({ project: source, selections: selected.slice(start, start + MAX_BDX_BATCH).map(candidate => ({ kind: "path", id: candidate.id })), bindings }, scope.signal);
-    scope.assertCurrent(); files.push(...built.map(({ fileName, bytes }) => ({ fileName, bytes })));
+    outcomes.push(...await buildBdxOutcomesOffThread({ project: source, outcomesFor: selected.slice(start, start + MAX_BDX_BATCH).map(candidate => candidate.id), bindings }, scope.signal));
+    scope.assertCurrent();
   }
+  const { files, report } = settlePathExports(source, outcomes);
   scope.enterPhase("revalidate");
   const currentBindings = await prepareBdxBindings(options); scope.assertCurrent();
   if (usedCommandEvidence(currentBindings, commandIds) !== usedCommandEvidence(bindings, commandIds)) throw new ProjectBdxChangedError("Command definitions changed; save again to generate BDX files");
   scope.enterPhase("write");
-  await writeProjectFolderBdx(scope.folderPath, files, { folderIdentity: scope.folderIdentity, expectedSourceDigest: scope.expectedSourceDigest,
+  // A left-out path's last good file stays, along with any other earlier file: which path each belongs to isn't recorded.
+  if (files.length || !report.leftOut.length) report.kept = await writeProjectFolderBdx(scope.folderPath, files, { ...(report.leftOut.length ? { mode: "selected" } : {}),
+    folderIdentity: scope.folderIdentity, expectedSourceDigest: scope.expectedSourceDigest,
     assertCurrent: () => scope.assertCurrent(), onWriteStarted: () => scope.markWriteStarted() });
-  scope.assertCurrent(); return { saved: true, location: savedLocation, bdxCount: files.length };
+  scope.assertCurrent(); return { saved: true, location: savedLocation, bdxCount: files.length, exportReport: report };
 }
 function captureBinding() {
   const generation = robotConnectionGeneration, projectFile = linkedLabviewProjectFile, bookmark = linkedRobotProjectBookmarkId;
@@ -1377,6 +1382,15 @@ handle("project:autosave", async (_event, project) => {
   }
 });
 
+/** A path that hits something can still be exported, but only after the user has seen what it hits. */
+async function reviewCollisions(name: string, collisions: readonly PathCollisions[]): Promise<ExportCanceled | null> {
+  if (!collisions.length || smokeDirectory) return null;
+  const review = await dialog.showMessageBox(mainWindow!, { type: "warning", title: "Robot hits the field", message: `Export ${name} anyway?`,
+    detail: `${collisions.map(path => `${path.name}: ${path.issues.map(issue => issue.message).join(", ")}.`).join("\n")}\n\nThe file will work, but the robot will drive into the field unless you change the path.`,
+    buttons: ["Show path", "Export anyway", "Cancel"], defaultId: 0, cancelId: 2, noLink: true });
+  return review.response === 1 ? null : { canceled: true, ...(review.response === 0 ? { showPathId: collisions[0].id } : {}) };
+}
+
 handle("project:exportBdx", async (_event, rawProject, rawPathId) => {
   if (typeof rawPathId !== "string" || !rawPathId.trim()) throw new Error("Select a path before exporting BDX");
   const project = rawProject as BordeauxProject;
@@ -1388,6 +1402,10 @@ handle("project:exportBdx", async (_event, rawProject, rawPathId) => {
   const bindings = await prepareBdxBindings(bindingOptions);
   const built = await buildBdxOffThread({ project, selection: { kind: "path", id: rawPathId }, bindings });
   assertCurrent();
+  const issues = exportCollisions(project, project.paths.find(candidate => candidate.id === rawPathId)!, built);
+  const collisions = issues.length ? [{ id: rawPathId, name: built.name, issues }] : [];
+  const declined = await reviewCollisions(built.name, collisions);
+  if (declined) return declined;
   const result = smokeDirectory ? { canceled: false, filePath: path.join(smokeDirectory, "Smoke.bdx") } : await dialog.showSaveDialog(mainWindow!, {
     title: "Export selected path as BDX",
     defaultPath: built.fileName, filters: [{ name: "Bordeaux binary path", extensions: ["bdx"] }],
@@ -1406,7 +1424,7 @@ handle("project:exportBdx", async (_event, rawProject, rawPathId) => {
   if (usedCommandEvidence(currentBindings, bindingOptions.commandIds) !== usedCommandEvidence(bindings, bindingOptions.commandIds)) throw new Error("A command’s inputs changed in LabVIEW during export. Export again.");
   await writeSelectedProjectBdx(target, built.bytes, before, assertCurrent);
   return { exported: true, relativePath: path.basename(target), sha256: built.sha256,
-    pathCount: built.pathCount, eventCount: built.eventCount, sampleCount: built.sampleCount };
+    pathCount: built.pathCount, eventCount: built.eventCount, sampleCount: built.sampleCount, collisions };
 });
 
 async function prepareRoutineArtifact(project: BordeauxProject, routineId: string, link: ReturnType<typeof captureLinkedProject>, assertCurrent: () => void) {
@@ -1437,6 +1455,8 @@ handle("project:exportRoutine", async (_event, rawProject, rawRoutineId) => {
   const link = captureLinkedProject(project);
   const assertCurrent = () => { if (!link.isCurrent()) throw new Error("The selected project changed during routine export; export again"); };
   const { built, check } = await prepareRoutineArtifact(project, rawRoutineId, link, assertCurrent);
+  const declined = await reviewCollisions(built.name, built.collisions);
+  if (declined) return declined;
   const result = await dialog.showSaveDialog(mainWindow!, { title: "Export active routine", defaultPath: built.fileName,
     filters: [{ name: "Bordeaux runtime routine", extensions: ["bdr"] }] });
   if (result.canceled || !result.filePath) return { canceled: true };
@@ -1450,7 +1470,7 @@ handle("project:exportRoutine", async (_event, rawProject, rawRoutineId) => {
   }
   await check("A command’s inputs changed in LabVIEW during export. Export again.");
   await writeSelectedProjectBdx(target, built.bytes, before, assertCurrent);
-  return { exported: true, relativePath: path.basename(target), sha256: built.sha256, pathCount: built.pathCount, nodeCount: built.nodeCount, commandCount: built.commandCount };
+  return { exported: true, relativePath: path.basename(target), sha256: built.sha256, pathCount: built.pathCount, nodeCount: built.nodeCount, commandCount: built.commandCount, collisions: built.collisions };
 });
 
 handle("diagnostics:preview", async (_event, rawProject) => {
@@ -1810,13 +1830,18 @@ handle("robotFiles:prepare", async (_event, rawProject, pathIds, options) => {
   assertCurrent();
   const { files, check } = await withRobotCommands(withRobotFile(built.map((file, index) => ({ pathId: selected[index].id, name: selected[index].name, fileName: file.fileName, contents: Buffer.from(file.bytes) })), project, options), pairing, link);
   assertCurrent();
-  return robotFileDelivery.prepare(files, async () => {
+  const collisions = built.flatMap((file, index) => {
+    const issues = exportCollisions(project, selected[index], file);
+    return issues.length ? [{ id: selected[index].id, name: selected[index].name, issues }] : [];
+  });
+  const preview = robotFileDelivery.prepare(files, async () => {
     assertCurrent();
     const current = await prepareBdxBindings(bindingOptions);
     assertCurrent();
     if (usedCommandEvidence(current, bindingOptions.commandIds) !== usedCommandEvidence(bindings, bindingOptions.commandIds)) throw new Error("A command’s inputs changed in LabVIEW after this review. Review the transfer again.");
     await check(); assertCurrent();
   });
+  return { ...preview, collisions };
 });
 handle("robotFiles:prepareRoutine", async (_event, rawProject, routineId, options) => {
   if (typeof routineId !== "string" || !routineId.trim()) throw new Error("Select one routine to push");
@@ -1834,11 +1859,12 @@ handle("robotFiles:prepareRoutine", async (_event, rawProject, routineId, option
   const { built } = routine;
   const { files, check } = await withRobotCommands(withRobotFile([{ pathId: routineId, name: built.name, fileName: built.fileName, contents: Buffer.from(built.bytes) }], project, options), pairing, link);
   assertCurrent();
-  return robotFileDelivery.prepare(files, async () => {
+  const preview = robotFileDelivery.prepare(files, async () => {
     assertCurrent();
     await check();
     await routine.check("A command’s inputs changed in LabVIEW after this review. Review the transfer again.");
   }, routine.motionRuntime ? 3 : undefined);
+  return { ...preview, collisions: built.collisions };
 });
 handle("robotFiles:confirm", (_event, operationId) => {
   if (typeof operationId !== "string") throw new Error("Review the files before pushing");
