@@ -3081,7 +3081,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     showPathNow.current = (pathId) => {
       const index = projectRef.current.paths.findIndex((path) => path.id === pathId);
       if (index < 0 || !flushProjectDraft()) return;
-      setActive(index); setPage('plan');
+      // A compared route on the field would stand in for this path's own problems.
+      setComparison(null); setActive(index); setPage('plan');
       requestProblem(pathId);
     };
     const showPath = useCallback((pathId) => showPathNow.current(pathId), []);
