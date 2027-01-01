@@ -186,6 +186,20 @@ describe("looking at a point for a whole path", () => {
     }
   });
 
+  it("keeps both turns when a waypoint with its own turn is moved to the end", () => {
+    for (const backward of [false, true]) {
+      const path = curve(), middle = { headingDeg: 90, direction: "shortest" as const }, last = { headingDeg: -90, direction: "shortest" as const };
+      path.driveBackward = backward;
+      lookAtPath(path, BLUE);
+      Object.assign(path.waypoints[2], { stop: true, linked: false, turnInPlace: middle, theta: 90, thetaOn: true, segmentHeadingMode: "manual" });
+      path.waypoints[3].turnInPlace = last;
+      const after = reorderWaypoint(path, 2, 3);
+      expect(after.waypoints.map((waypoint) => waypoint.turnInPlace)).toEqual([undefined, undefined, last, middle]);
+      expect(pathLookAt(after)).toEqual({ point: BLUE, segments: [0, 1], others: [2] });
+      planned(after);
+    }
+  });
+
   it("leaves a turn at the end where it was on a path that is not aimed", () => {
     const path = curve();
     path.waypoints[3].turnInPlace = { headingDeg: -90 };

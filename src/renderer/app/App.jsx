@@ -1967,7 +1967,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const source = sourceId ? paths.find((path) => path.id === sourceId) : paths[activeIdx]; if (!source?.waypoints.length) return null;
       finishEdit();
       const name = uniquePathName('New path'), index = project.paths.length, path = blankPath(name, robot);
-      const start = source.waypoints[source.waypoints.length - 1], theta = endFacingDeg(source, robot), angle = (start.theta || 0) * Math.PI / 180;
+      const start = source.waypoints[source.waypoints.length - 1], theta = endFacingDeg(source, robot, libraryDurations.plannedEnd(source)), angle = (start.theta || 0) * Math.PI / 180;
       let end = clampWorld({ x: start.x + Math.cos(angle) * 2.8, y: start.y + Math.sin(angle) * 2.8 });
       if (Math.hypot(end.x - start.x, end.y - start.y) < 0.75) {
         const towardCenter = Math.atan2(-start.y, -start.x);

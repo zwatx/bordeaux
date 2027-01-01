@@ -1,6 +1,7 @@
 import { REBUILT_2026_FIELD } from "../../core/field/rebuilt2026";
 import { wrapDegrees } from "../../core/math/angles";
 import { deriveHeadingGeometry } from "../../core/math/pm";
+import { DEFAULT_SAMPLES_PER_SEGMENT } from "../../core/planners/limits";
 import { clampWorldPoint } from "../../core/project/defaults";
 import type { ControlPoint, HeadingMode, PathDoc, RobotConfig, Waypoint } from "../../core/types";
 
@@ -77,12 +78,15 @@ export function setPathFacing(path: PathDoc, mode: HeadingMode): PathDoc {
 
 /**
  * After waypoints are added or reordered, a segment left without its own facing keeps looking at the path's point. A
- * turn in place that ended the path still ends it: partway, it would turn the robot away from the point.
+ * turn in place that ended the path still ends it: partway, it would turn the robot away from the point. When the new
+ * end has a turn of its own, both stay, and the segment after the earlier one is set by hand, as for any turn partway.
  */
 export function keepLookAt(path: PathDoc, aim: PathLookAt | null, oldEnd: Waypoint): void {
   if (!aim) return;
   const end = path.waypoints[path.waypoints.length - 1];
-  if (oldEnd.turnInPlace && oldEnd !== end) {
+  if (oldEnd.turnInPlace && end.turnInPlace && oldEnd !== end && oldEnd !== path.waypoints[0]) {
+    Object.assign(oldEnd, { theta: oldEnd.turnInPlace.headingDeg, thetaOn: true, segmentHeadingMode: "manual" });
+  } else if (oldEnd.turnInPlace && !end.turnInPlace) {
     end.turnInPlace = oldEnd.turnInPlace;
     end.stop = true; end.linked = false;
     delete oldEnd.turnInPlace;
@@ -100,11 +104,18 @@ export function moveLookAt(path: PathDoc, segments: readonly number[], point: Co
   return path;
 }
 
-/** The way the robot faces when a path ends, in field degrees. One that ends looking at a point has no heading saved there. */
-export function endFacingDeg(path: PathDoc, robot: RobotConfig): number {
+/** Samples per segment in the densest check the planner makes, so a point it drives over is not missed between samples. */
+const PLANNER_CHECK_SAMPLES = DEFAULT_SAMPLES_PER_SEGMENT * 8;
+
+/**
+ * The way the robot faces when a path ends, in field degrees. One that ends looking at a point has no heading saved
+ * there, so it comes from the planned end, or from the path's shape while the plan is not ready.
+ */
+export function endFacingDeg(path: PathDoc, robot: RobotConfig, plannedEnd?: { heading: number }): number {
   const end = path.waypoints[path.waypoints.length - 1], last = path.waypoints[path.waypoints.length - 2];
   if (robot.drive === "tank" || last?.segmentHeadingMode !== "lookAt") return end.theta || 0;
-  const facing = end.turnInPlace?.headingDeg ?? deriveHeadingGeometry(path, robot).head.at(-1)! * 180 / Math.PI;
+  if (plannedEnd) return wrapDegrees(plannedEnd.heading * 180 / Math.PI);
+  const facing = end.turnInPlace?.headingDeg ?? deriveHeadingGeometry(path, robot, PLANNER_CHECK_SAMPLES).head.at(-1)! * 180 / Math.PI;
   return wrapDegrees(facing + (path.driveBackward ? 180 : 0));
 }
 

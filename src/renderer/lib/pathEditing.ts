@@ -127,6 +127,7 @@ export function duplicateWaypoint(path: EditablePath, index: number): EditablePa
   delete src.positionLink; // A new, offset waypoint starts independent of the source.
   if (index === oldCount - 1) delete path.waypoints[index].jiggle;
   else delete src.jiggle;
+  if (aim && index === oldCount - 1) delete path.waypoints[index].turnInPlace; // The copy is the end now and has it.
   const next = clampWorldPoint({ x: src.x + 0.4, y: src.y + 0.4 }); src.x = next.x; src.y = next.y;
   path.waypoints.splice(index + 1, 0, src);
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
