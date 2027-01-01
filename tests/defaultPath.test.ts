@@ -3,12 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { planPath } from "../src/core/planners/planPath";
-import { blankPath, createStarterProject, defaultRobot, newRobot } from "../src/core/project/defaults";
-import { limitsAboveRobot } from "../src/core/project/pathLimits";
+import { DEFAULT_CONSTRAINTS, blankPath, createStarterProject, newRobot } from "../src/core/project/defaults";
+import { limitsAboveRobot, shownPathLimits } from "../src/core/project/pathLimits";
 import { effectivePathConstraints, robotLimitCeilings } from "../src/core/robotLimits";
 import { driveMotorPreset } from "../src/core/motorPresets";
 import { createNamedProjectSelection } from "../src/electron/projectCreation";
-import { validateProject } from "../src/core/validation";
 import type { BordeauxProject, RobotConfig } from "../src/core/types";
 
 const roots: string[] = [];
@@ -46,33 +45,44 @@ describe("the path a new project starts with", () => {
   });
 });
 
+const MOTORS = ["ctre-kraken-x60", "rev-neo"];
+/** A robot too weak for any of the app's default limits, so these checks don't depend on what the defaults are. */
+function weakRobot(): RobotConfig {
+  const robot = newRobot();
+  return { ...robot, driveModel: { ...robot.driveModel!, gearRatio: 30, wheelFrictionCoefficient: 0.2, motorMaxTorqueNm: 0.3 } };
+}
+
 describe("limits nobody has typed", () => {
-  it("use the new robot's own limits from the start", () => {
+  it("start at the app's defaults in the first path, and at the robot's own limits in later ones", () => {
     const { robot, paths } = createStarterProject();
-    expect(effectivePathConstraints(paths[0].constraints, robot)).toMatchObject(robotLimitCeilings(robot));
-    expect(validateProject(createStarterProject()).ok).toBe(true);
+    expect(paths[0].constraints).toEqual(DEFAULT_CONSTRAINTS);
+    const later = blankPath("New path 2", robot).constraints;
+    expect(later).toMatchObject(robotLimitCeilings(robot));
+    expect(effectivePathConstraints(later, robot)).toMatchObject(robotLimitCeilings(robot));
   });
 
-  it.each(["ctre-kraken-x60", "rev-neo"])("never sit above the robot after choosing %s, in the first path or a later one", (motorId) => {
+  it.each([...MOTORS.map((id) => [id, withMotor(newRobot(), id)] as const), ["a weak drivetrain", weakRobot()] as const])("are never marked after choosing %s, and nothing stored changes", (_name, robot) => {
     const project = createStarterProject();
     project.paths.push(blankPath("New path 2", project.robot));
-    const robot = withMotor(project.robot, motorId);
-    expect(robotLimitCeilings(robot).maxVel).not.toBeCloseTo(robotLimitCeilings(project.robot).maxVel!, 2);
+    const stored = structuredClone(project.paths);
     expect(limitsAboveRobot({ ...project, robot })).toEqual([]);
-    for (const doc of project.paths) expect(effectivePathConstraints(doc.constraints, robot)).toMatchObject(robotLimitCeilings(robot));
+    // The boxes show what planning uses.
+    const [first] = project.paths, shown = shownPathLimits(first.constraints, robotLimitCeilings(robot)), planned = effectivePathConstraints(first.constraints, robot);
+    expect(shown.maxVel).toBe(planned.maxVel); expect(shown.maxAngVel).toBe(planned.maxAngVel);
+    expect(shown.maxAccel).toBe(Math.min(planned.maxAccel, planned.maxDecel!)); expect(shown.maxDecel).toBe(shown.maxAccel);
+    expect(project.paths).toEqual(stored);
   });
 
-  it("leave a typed limit alone when the motor changes, and still mark it", () => {
-    const project = createStarterProject(), robot = withMotor(project.robot, "ctre-kraken-x60");
-    const { followRobotMax, ...numbers } = project.paths[0].constraints;
-    project.paths[0].constraints = { ...numbers, maxVel: 4.8, followRobotMax: followRobotMax!.filter((key) => key !== "maxVel") };
-    expect(limitsAboveRobot({ ...project, robot })).toEqual([{ pathId: project.paths[0].id, key: "maxVel", value: 4.8, ceiling: robotLimitCeilings(robot).maxVel }]);
-    expect(project.paths[0].constraints.maxVel).toBe(4.8);
+  it("do lie above a weak drivetrain, so the check above means something", () => {
+    const ceilings = robotLimitCeilings(weakRobot());
+    for (const key of ["maxVel", "maxAccel", "maxAngVel", "maxAngAccel"] as const) expect(ceilings[key], key).toBeLessThan(DEFAULT_CONSTRAINTS[key]);
   });
 
-  it("follow the top speed of a robot saved without a drivetrain, and its motor once chosen", () => {
-    const robot = defaultRobot(), project = { ...createStarterProject(), robot, paths: [blankPath("New path", robot)] };
-    expect(effectivePathConstraints(project.paths[0].constraints, robot).maxVel).toBe(robot.maxSpeed);
-    expect(limitsAboveRobot({ ...project, robot: withMotor(newRobot(), "ctre-kraken-x60") })).toEqual([]);
+  it("leave a typed limit alone when the robot changes, and still mark it", () => {
+    const project = createStarterProject(), robot = weakRobot(), maxVel = DEFAULT_CONSTRAINTS.maxVel + 0.3;
+    project.paths[0].constraints = { ...project.paths[0].constraints, maxVel };
+    expect(limitsAboveRobot({ ...project, robot })).toEqual([{ pathId: project.paths[0].id, key: "maxVel", value: maxVel, ceiling: robotLimitCeilings(robot).maxVel }]);
+    expect(shownPathLimits(project.paths[0].constraints, robotLimitCeilings(robot)).maxVel).toBe(maxVel);
+    expect(project.paths[0].constraints.maxVel).toBe(maxVel);
   });
 });

@@ -13,6 +13,7 @@ import { CommandPowerEditor } from "./CommandPower";
 import { compareExactDecimals } from "../../core/robotCommands";
 import { MAX_GROUP_COMMANDS, markerUsesEventExtension } from "../../core/markerCommands";
 import { onTurnOf, wrapDegrees } from "../../core/math/angles";
+import { shownPathLimits } from "../../core/project/pathLimits";
 
   const h = React.createElement;
   const { Num, DraftText, Toggle, Seg, TurnDirection, Icon, Dropdown, ChoiceBrowser, constraintRangeSummary } = UI;
@@ -32,8 +33,9 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
   const segmentTypeOptions = (current) => PM.SEGTYPES.filter((type) => !type.legacy || type.id === current).map((type) => ({ v: type.id, label: type.label, title: type.hint }));
   const wpName = (i, n) => i === 0 ? 'Start' : i === n - 1 ? 'End' : 'Waypoint ' + i;
 
-  // `c` is what the user typed; `ceilings` is what the robot allows, marked on any limit typed above it.
-  function ConstraintsBody({ c, ceilings = {}, setC, moreLimits, setMoreLimits, follow = () => undefined }) {
+  // `constraints` is what the path stores; `ceilings` is what the robot allows, marked on any limit typed above it.
+  function ConstraintsBody({ constraints, ceilings = {}, setC, moreLimits, setMoreLimits, follow = () => undefined }) {
+    const c = shownPathLimits(constraints, ceilings);
     const advanced = moreLimits && h(React.Fragment, null,
       h('div', { className: 'grid2 compact-fields' },
         h(Num, { label: 'Max \u03c9', value: c.maxAngVel, unit: '\u00b0/s', step: 1, format: formatAngularLimit, ceiling: ceilings.maxAngVel, ceilingName: 'turn speed', follow: follow('maxAngVel'), onChange: (v) => setC({ maxAngVel: v }) }),
@@ -722,7 +724,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         target && h(Num, { label: 'Heading', value: target.deg, unit: '°', onChange: (deg) => actions.setTarget(sel.idx, { deg }) }),
         range && h(RangeLimits, { range, limits: pathLimits, onChange: (patch) => actions.setRange(sel.idx, patch) }),
         !waypoint && !range && !target && !marker && h(ConstraintsBody, {
-          c: doc.constraints, ceilings: PM.limitCeilings(robot, doc), setC: actions.setConstraint, moreLimits, setMoreLimits, follow: actions.followFor,
+          constraints: doc.constraints, ceilings: PM.limitCeilings(robot, doc), setC: actions.setConstraint, moreLimits, setMoreLimits, follow: actions.followFor,
         }));
     }
     else if (!sel.kind) {
@@ -752,7 +754,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         h('div', { className: 'grid2' },
           endpointSpeed(0), n > 1 && endpointSpeed(n - 1)),
         h(ConstraintsBody, {
-          c: doc.constraints,
+          constraints: doc.constraints,
           ceilings: PM.limitCeilings(robot, doc),
           setC: actions.setConstraint,
           moreLimits,

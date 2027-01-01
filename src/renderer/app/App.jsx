@@ -15,6 +15,7 @@ import { headingForTagsBlocker } from "../../core/planners/headingForTagsBlocker
 import { findHeadingsForTags, headingSearchKey } from "../lib/headingSearch";
 import { checkSlowHere } from "../lib/slowHere";
 import { plainProblem } from "../components/planProblems";
+import { shownPathLimits } from "../../core/project/pathLimits";
 import { FIELD_TAGS } from "../lib/tagCoverage";
 import { PathOptimization } from "../assets/path-optimization";
 import { OptimizationPanel } from "../components/OptimizationPanel";
@@ -323,7 +324,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   }
   /** Under the field: the selection's properties beside the speed, time and command timeline. */
   function PathBand({ doc, derived, tl, problems, robot, actions, edit, timingHeld, ...props }) {
-    const c = doc.constraints, ceilings = PM.limitCeilings(robot, doc);
+    const ceilings = PM.limitCeilings(robot, doc), c = shownPathLimits(doc.constraints, ceilings);
     // The boxes hold what the user typed. Planning uses the lower of that and the robot's limit, which the mark states.
     const limits = h('div', { className: 'pt-limits', key: doc.id },
       h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
@@ -1973,7 +1974,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (used) { alert('“' + used.name + '” is used by ' + referencingRoutines(routinesNow, used.id).map((candidate) => candidate.name).join(', ') + '. Change or remove those references before deleting the path.'); return false; }
       const pathLinks = (before.pathLinks || []).filter((link) => !removing.has(link.fromPathId) && !removing.has(link.toPathId));
       const paths = before.paths.filter((path) => !removing.has(path.id));
-      if (!paths.length) paths.push({ ...blankPath('New path', before.robot), waypoints: [] });
+      if (!paths.length) paths.push({ ...blankPath('New path'), waypoints: [] });
       const entry = commitProjectChange(before, { ...before, paths, pathLinks: pathLinks.length === (before.pathLinks || []).length ? before.pathLinks : pathLinks });
       setActiveIdx((a) => {
         const kept = paths.findIndex((path) => path.id === before.paths[a]?.id);
