@@ -1960,7 +1960,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (used) { alert('“' + used.name + '” is used by ' + referencingRoutines(routinesNow, used.id).map((candidate) => candidate.name).join(', ') + '. Change or remove those references before deleting the path.'); return false; }
       const pathLinks = (before.pathLinks || []).filter((link) => !removing.has(link.fromPathId) && !removing.has(link.toPathId));
       const paths = before.paths.filter((path) => !removing.has(path.id));
-      if (!paths.length) paths.push({ ...blankPath('New path'), waypoints: [] });
+      if (!paths.length) paths.push({ ...blankPath('New path', before.robot), waypoints: [] });
       const entry = commitProjectChange(before, { ...before, paths, pathLinks: pathLinks.length === (before.pathLinks || []).length ? before.pathLinks : pathLinks });
       setActiveIdx((a) => {
         const kept = paths.findIndex((path) => path.id === before.paths[a]?.id);

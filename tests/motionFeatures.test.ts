@@ -1003,6 +1003,7 @@ describe("motion features", () => {
   it.each(PLANNERS)("tracks a field point with %s", (plannerId) => {
     const project = createDemoProject();
     const path = project.paths[0];
+    path.waypoints = buildWaypoints([{ x: 6.0705, y: 0.0345, theta: 180 }, { x: 3.2705, y: 0.0345, theta: 180 }]);
     path.waypoints[0].segmentHeadingMode = "lookAt";
     path.waypoints[0].segmentLookAt = { x: 4.6705, y: -1.9655 };
     const result = getPlanner(plannerId).generate({ path, robot: project.robot });
@@ -1093,8 +1094,9 @@ describe("motion features", () => {
   it.each(PLANNERS)("rejects a track point on the driven segment with %s", (plannerId) => {
     const project = createDemoProject();
     const path = project.paths[0];
+    path.waypoints = buildWaypoints([{ x: 6.0705, y: 0.0345, theta: 180 }, { x: 3.2705, y: 0.0345, theta: 180 }]);
     path.waypoints[0].segmentHeadingMode = "lookAt";
-    path.waypoints[0].segmentLookAt = { x: 4.6705, y: 4.0345 - 4 };
+    path.waypoints[0].segmentLookAt = { x: 4.6705, y: 0.0345 };
     const result = getPlanner(plannerId).generate({ path, robot: project.robot });
     expect(result.diagnostics.some((issue) => issue.severity === "error" && issue.message.includes("lies on the driven segment"))).toBe(true);
   });
@@ -1102,6 +1104,7 @@ describe("motion features", () => {
   it("applies drive backward after resolving a tracked point", () => {
     const project = createDemoProject();
     const path = project.paths[0];
+    path.waypoints = buildWaypoints([{ x: 6.0705, y: 0.0345, theta: 180 }, { x: 3.2705, y: 0.0345, theta: 180 }]);
     path.waypoints[0].segmentHeadingMode = "lookAt";
     path.waypoints[0].segmentLookAt = { x: 4.6705, y: -1.9655 };
     const forward = getPlanner("profiledSpline").generate({ path, robot: project.robot });

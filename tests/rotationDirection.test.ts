@@ -238,7 +238,7 @@ describe('constant-rate rotation timing', () => {
     const samples: number[][] = JSON.parse(readFileSync(new URL('./fixtures/test2RotationSamples.json', import.meta.url), 'utf8'));
     const points = samples.map(([s, , curv]) => ({ s, curv }));
     const heading = samples.map(([, heading]) => heading);
-    const constraints = { ...defaultPathConstraints(createDemoProject().robot), maxVel: 3.048, maxAccel: 6.367,
+    const constraints = { ...defaultPathConstraints(), maxVel: 3.048, maxAccel: 6.367,
       maxDecel: 6.367, maxAngVel: 605, maxAngAccel: 720, maxAngDecel: 720 };
     const result = PM.profile(points, constraints, 0, 0, { heading });
     const middle = result.v.filter((_, index) => points[index].s / points.at(-1)!.s > 0.45 && points[index].s / points.at(-1)!.s < 0.6);
@@ -251,7 +251,7 @@ describe('constant-rate rotation timing', () => {
     const count = 57, length = 2.444593269552134;
     const points = Array.from({ length: count }, (_, i) => ({ s: length * i / (count - 1), curv: 0 }));
     const heading = points.map(point => radians(450) - 2 * Math.PI * point.s / length);
-    const constraints = { ...defaultPathConstraints(createDemoProject().robot), maxVel: 3.048, maxAccel: 6.367,
+    const constraints = { ...defaultPathConstraints(), maxVel: 3.048, maxAccel: 6.367,
       maxDecel: 6.367, maxAngVel: 605, maxAngAccel: 720, maxAngDecel: 720 };
     const profile = PM.profile(points, constraints, 0, 0, { heading });
     expect(Math.min(...profile.v.slice(20, 38))).toBeGreaterThan(Math.max(...profile.v) * 0.9);
