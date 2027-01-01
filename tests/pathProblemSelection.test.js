@@ -5,6 +5,7 @@ import { createPathHoverStore } from '../src/renderer/lib/pathHoverStore';
 import { appDefaultLimit } from '../src/core/project/pathLimits';
 import { plainProblem } from '../src/renderer/components/planProblems';
 import { buildTimeline, tAtF } from '../src/renderer/components/pathTimelineModel';
+import { FOLLOWABLE_LIMITS } from '../src/core/robotLimits';
 
 // Exercise the actual component's state/handler wiring without a DOM. Effects flush separately,
 // so replacement-result assertions inspect the render before a cleanup effect could mask a flash.
@@ -51,14 +52,14 @@ function harness({ clock = { request: () => 1, cancel() {} }, Observer = class {
       effects.push(() => { cell.cleanup?.(); cell.cleanup = effect(); });
     }
   };
-  const renderComponent = new Function('React', 'createPathHoverStore', 'document', 'MutationObserver', 'useEditPreview', 'useMemo', 'buildTimeline', 'useRef', 'useState', 'useEffect', 'window', 'h', 'UI', 'PathPanel', 'PathTimeline', 'tAtF', 'plainProblem', 'checkSlowHere', 'appDefaultLimit', 'PM', component + '; return { PathWorkspace, PathBand };')(
+  const renderComponent = new Function('React', 'createPathHoverStore', 'document', 'MutationObserver', 'useEditPreview', 'useMemo', 'buildTimeline', 'useRef', 'useState', 'useEffect', 'window', 'h', 'UI', 'PathPanel', 'PathTimeline', 'tAtF', 'plainProblem', 'checkSlowHere', 'appDefaultLimit', 'PM', 'FOLLOWABLE_LIMITS', component + '; return { PathWorkspace, PathBand };')(
     { useLayoutEffect: useEffect }, () => createPathHoverStore(clock),
     { querySelector: () => null, body: {} }, Observer,
     () => ({ draft: props.draft ? { ...props.doc, ...props.draft } : null, displayed: { path: props.displayedPath || props.doc, value: props.displayedValue || props.derived }, interactionReady: props.interactionReady !== false }), useMemo, buildTimeline, useRef, useState, useEffect,
     { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) },
     (type, properties, ...children) => ({ type, props: properties, children }), { Num: 'number' }, 'panel', 'timeline', tAtF, plainProblem, checkSlowHere, appDefaultLimit,
     // The band reads the robot's limit ceilings for its Speed and Acceleration boxes; this robot has none.
-    { limitCeilings: () => ({}), MAX_SPEED_LIMIT: 30, MAX_ACCEL_LIMIT: 200 });
+    { limitCeilings: () => ({}), MAX_SPEED_LIMIT: 30, MAX_ACCEL_LIMIT: 200 }, FOLLOWABLE_LIMITS);
   const render = updates => {
     Object.assign(props, updates); cursor = 0;
     // Model React's keyed remount using the actual App call site's key expression.

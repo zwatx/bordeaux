@@ -1006,6 +1006,11 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
           || !followed.every((key) => (FOLLOWABLE_LIMITS as readonly unknown[]).includes(key)))) {
           issues.push(issue(`${base}.constraints.followRobotMax`, `Limits that follow the robot must be distinct names from ${FOLLOWABLE_LIMITS.join(", ")}`));
         }
+        const followedDefaults = constraints.followRobotDefault;
+        if (followedDefaults !== undefined && (!Array.isArray(followedDefaults) || new Set(followedDefaults).size !== followedDefaults.length
+          || !followedDefaults.every((key) => (FOLLOWABLE_LIMITS as readonly unknown[]).includes(key)))) {
+          issues.push(issue(`${base}.constraints.followRobotDefault`, `Limits that follow robot defaults must be distinct names from ${FOLLOWABLE_LIMITS.join(", ")}`));
+        }
       }
     });
   }
