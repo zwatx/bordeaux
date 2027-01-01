@@ -2,6 +2,7 @@ import type { ControlPoint, PathDoc, RobotConfig, RotationDirection, TurnInPlace
 import { wrapRadians } from "../math/angles";
 import { deriveHeadingGeometry } from "../math/pm";
 import { MAX_AUTHORED_ANGLE_DEG } from "../planners/limits";
+import { placeWaypoints } from "./partPlacement";
 
 export type FieldFlipDirection = "horizontal" | "vertical" | "rotate";
 
@@ -48,6 +49,7 @@ function flipFieldPath(path: PathDoc, direction: FieldFlipDirection, robot: Robo
       const turn = waypoint.turnInPlace;
       const transformed: Waypoint = { ...waypoint, ...point(waypoint),
         theta: heading(waypoint.theta), prevC: point(waypoint.prevC), nextC: point(waypoint.nextC),
+        ...(waypoint.place ? { place: { ...waypoint.place, point: point(waypoint.place.point) } } : {}),
         ...(waypoint.segmentLookAt ? { segmentLookAt: point(waypoint.segmentLookAt) } : {}),
         ...(mirrored && waypoint.rotationDirection ? { rotationDirection: mirrorMoving(waypoint.rotationDirection) } : {}),
         ...(turn ? { turnInPlace: { ...turn, headingDeg: heading(turn.headingDeg),
@@ -69,7 +71,10 @@ function flipFieldPath(path: PathDoc, direction: FieldFlipDirection, robot: Robo
   };
 }
 
-/** The path moved to the other side of the field. Waypoints Optimize added stay flagged; timing is replanned. */
+/**
+ * The path moved to the other side of the field. Waypoints Optimize added stay flagged; timing is replanned. A robot
+ * isn't mirrored with its path, so a part that is off to one side is put back on the flipped point.
+ */
 export function flipPath(path: PathDoc, direction: FieldFlipDirection, robot: RobotConfig): PathDoc {
-  return flipFieldPath(path, direction, robot);
+  return placeWaypoints(flipFieldPath(path, direction, robot), robot);
 }

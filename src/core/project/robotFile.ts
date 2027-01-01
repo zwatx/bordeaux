@@ -4,7 +4,7 @@
  * each computer, and `id` and `estimatesFrom` are project ids that mean nothing outside the project, so none of them
  * is ever written (see ROBOT_DETAILS). Command power estimates stay on the command uses in paths and routines.
  */
-import type { BreakerModel, BordeauxProject, CommandLoad, RobotCamera, RobotConfig, RobotPlanningProfile, ValidationIssue } from "../types";
+import type { BreakerModel, BordeauxProject, CommandLoad, RobotCamera, RobotConfig, RobotPart, RobotPlanningProfile, ValidationIssue } from "../types";
 import { portableFileStem } from "../portableFileName";
 import { utf8ByteLength } from "../bytes";
 import { ROBOT_NAME_MAX, projectRobots } from "./robots";
@@ -50,7 +50,7 @@ const ROBOT_DETAILS = {
     intake: { name: true, centerM: POINT, directionDeg: true, captureWidthM: true, maxCollectSpeedMps: true },
     shooter: { directionDeg: true, requiresTargetFacing: true, preferredRangeM: true }, notes: true,
   } satisfies Fields<RobotPlanningProfile>,
-  cameras: [CAMERA], driveModel: DRIVE_MODEL,
+  cameras: [CAMERA], parts: [{ id: true, name: true, centerM: POINT } satisfies Fields<RobotPart>], driveModel: DRIVE_MODEL,
 } as const satisfies Fields<Omit<RobotConfig, "id" | "estimatesFrom">>;
 
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);

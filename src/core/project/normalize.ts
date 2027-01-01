@@ -1,7 +1,9 @@
 import { normalizeLabviewProjectPath } from "./labviewLink";
 import { alignedWaypointHandles } from "./waypointHandles";
 import { createMarkerId, createPathId, createPathLinkId, createRoutineId } from "./ids";
+import { placeProjectWaypoints } from "./partPlacement";
 import { UNLISTED_ROBOT_ID } from "./robots";
+import type { BordeauxProject } from "../types";
 
 /** Editor selection state that is never saved and never affects planning identity. */
 export const TRANSIENT_EDITOR_KEYS: ReadonlySet<string> = new Set(["_selAfter", "_selT", "_selM", "_selR"]);
@@ -168,5 +170,7 @@ export function normalizeProject(value: unknown): unknown {
     const id = listed ? canonicalSource.activeRobotId : UNLISTED_ROBOT_ID;
     if (canonicalSource.robot.id !== id) canonicalSource.robot = { ...canonicalSource.robot, id };
   }
-  return { ...canonicalSource, paths, pathLinks, routines, activeRoutineId, plannerId };
+  const project = { ...canonicalSource, paths, pathLinks, routines, activeRoutineId, plannerId };
+  // A placed part decides where its waypoint is. Working it out again here covers a robot changed outside this project.
+  return isRecord(canonicalSource.robot) ? placeProjectWaypoints(project as unknown as BordeauxProject) : project;
 }

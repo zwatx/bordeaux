@@ -28,6 +28,14 @@ export interface RobotCamera {
   maxRangeM?: number;
 }
 
+/** A named spot on the robot, such as a claw, that a waypoint can put on a field point. See src/core/robotParts.ts. */
+export interface RobotPart {
+  id: string;
+  name: string;
+  /** Robot-local meters: +X forward and +Y left of the robot center. */
+  centerM: ControlPoint;
+}
+
 export interface RobotConfig {
   /**
    * On `BordeauxProject.robot`: the selected robot's project id (`activeRobotId`, or "robot" for a project without a
@@ -64,6 +72,8 @@ export interface RobotConfig {
   planning?: RobotPlanningProfile;
   /** Cameras on this robot. Omitted when it has none. They never change a plan. */
   cameras?: RobotCamera[];
+  /** Parts besides the intake that a waypoint can put on a field point. Omitted when there are none. */
+  parts?: RobotPart[];
   /** Optional drivetrain inputs used to derive the free chassis speed. */
   driveModel?: {
     motorId: string;
@@ -197,9 +207,21 @@ export interface HeadingTransition {
 /** Direction of the incoming moving turn; matching headings request a full turn. */
 export type RotationDirection = "shortest" | "cw" | "ccw";
 
+/**
+ * Puts a part of the robot, rather than its center, on a field point as the robot arrives at a waypoint. This is what
+ * the user chose; the waypoint's x and y are the robot center worked out from it (src/core/project/partPlacement.ts).
+ */
+export interface PartPlacement {
+  /** A `robotParts` id. A robot without that part keeps the waypoint where it is and can't export the path. */
+  part: string;
+  point: ControlPoint;
+}
+
 export interface Waypoint {
+  /** The robot center, meters. Follows from `place` when that is set. */
   x: number;
   y: number;
+  place?: PartPlacement;
   /** Project-local shared x/y position; heading and tangent handles remain local. */
   positionLink?: string;
   /** Opt-in name that exposes this waypoint in the shared-position picker. */

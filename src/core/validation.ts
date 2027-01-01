@@ -9,6 +9,7 @@ import { MAX_GROUP_COMMANDS, MAX_LOOP_SECONDS, MIN_GROUP_COMMANDS, MIN_LOOP_SECO
 import { COMMAND_CURRENT_MAX_A, COMMAND_INPUT_KEY_MAX, COMMAND_POWER_ROBOTS_MAX, COMMAND_RUN_TIME_MAX_S, COMMAND_RUN_TIME_MIN_S, MAX_COMMAND_LOADS } from "./commandLoads";
 import { FOLLOWABLE_LIMITS } from "./robotLimits";
 import { CAMERA_LIMIT, CAMERA_NAME_MAX, CAMERA_RANGES } from "./robotCameras";
+import { INTAKE_PART_ID, PART_LIMIT, PART_NAME_MAX, PART_OFFSET_M } from "./robotParts";
 import { ROBOT_LIMIT, ROBOT_NAME_MAX } from "./project/robots";
 import { ROUTINE_MOTION_TIMEOUT } from "./routineMotion";
 
@@ -154,6 +155,31 @@ function validateRobotCameras(issues: ValidationIssue[], robot: RecordValue, bas
     within(camera.yawDeg, CAMERA_RANGES.yawDeg, `${at}.yawDeg`, "Camera yaw");
     within(camera.pitchDeg, CAMERA_RANGES.pitchDeg, `${at}.pitchDeg`, "Camera pitch");
     if (camera.maxRangeM !== undefined) within(camera.maxRangeM, CAMERA_RANGES.rangeM, `${at}.maxRangeM`, "Camera max range");
+  });
+}
+
+/** A robot's parts: a list of 1 to `PART_LIMIT`, each with its own id and name and a place within `PART_OFFSET_M`. */
+function validateRobotParts(issues: ValidationIssue[], robot: RecordValue, base: string): void {
+  if (robot.parts === undefined) return;
+  const path = `${base}.parts`;
+  if (!Array.isArray(robot.parts) || !robot.parts.length || robot.parts.length > PART_LIMIT) {
+    issues.push(issue(path, `Robot parts must be a list of 1 to ${PART_LIMIT} parts`));
+    return;
+  }
+  const ids = new Set<string>([INTAKE_PART_ID]), names = new Set<string>();
+  robot.parts.forEach((part: unknown, index: number) => {
+    const at = `${path}[${index}]`;
+    if (!isRecord(part)) { issues.push(issue(at, "Robot part must be an object")); return; }
+    if (typeof part.id !== "string" || !part.id.trim() || ids.has(part.id)) issues.push(issue(`${at}.id`, "Robot part id must be unique"));
+    else ids.add(part.id);
+    const name = typeof part.name === "string" ? part.name.trim().toLowerCase() : "";
+    if (!name || name.length > PART_NAME_MAX || names.has(name)) issues.push(issue(`${at}.name`, `Robot part name must be unique and 1 to ${PART_NAME_MAX} characters`));
+    else names.add(name);
+    const center = isRecord(part.centerM) ? part.centerM : {};
+    for (const [axis, label] of [["x", "forward"], ["y", "left"]] as const) {
+      const value = center[axis];
+      if (!finite(value) || value < PART_OFFSET_M.min || value > PART_OFFSET_M.max) issues.push(issue(`${at}.centerM.${axis}`, `Robot part ${label} offset must be from ${PART_OFFSET_M.min} to ${PART_OFFSET_M.max}`));
+    }
   });
 }
 
@@ -646,6 +672,7 @@ function validateRobotConfig(issues: ValidationIssue[], robot: unknown, base: st
   }
   validateRobotFootprint(issues, robot, base);
   validateRobotCameras(issues, robot, base);
+  validateRobotParts(issues, robot, base);
   validateRobotPlanning(issues, robot, base);
 }
 
@@ -696,7 +723,7 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
   const issues: ValidationIssue[] = [];
   if (!isRecord(project)) return { ok: false, issues: [issue("$", "Project must be a JSON object")] };
 
-  if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === project.schemaVersion)) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2, 1.3 or 1.4"));
+  if (!["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"].some(version => version === project.schemaVersion)) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2, 1.3, 1.4 or 1.5"));
   if (!isRecord(project.field)) issues.push(issue("$.field", "Field reference is required"));
   else {
     if (project.field.id !== ACTIVE_FIELD_REFERENCE.id) issues.push(issue("$.field.id", "Field ID is not supported"));
@@ -835,6 +862,15 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
             }
           }
           if (waypoint.segmentHeadingMode === "lookAt" && !isRecord(waypoint.segmentLookAt)) issues.push(issue(`${wpBase}.segmentLookAt`, "Track point heading requires a field point"));
+          if (waypoint.place !== undefined) {
+            // Which parts exist depends on the selected robot, so planning, not this, refuses one it doesn't have.
+            if (!isRecord(waypoint.place) || typeof waypoint.place.part !== "string" || !waypoint.place.part.trim()) issues.push(issue(`${wpBase}.place`, "A robot part on a point must name the part"));
+            else {
+              validatePoint(issues, waypoint.place.point, `${wpBase}.place.point`, "Robot part point");
+              const { point } = waypoint.place;
+              if (isRecord(point) && finite(point.x) && finite(point.y) && !pointInsideField({ x: point.x, y: point.y })) issues.push(issue(`${wpBase}.place.point`, "Robot part point must stay inside the FRC field bounds"));
+            }
+          }
           if (waypoint.implicitHalfTurnClockwise !== undefined && waypoint.implicitHalfTurnClockwise !== true) {
             issues.push(issue(`${wpBase}.implicitHalfTurnClockwise`, "Clockwise automatic half-turn flag must be true when set"));
           }
