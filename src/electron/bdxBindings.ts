@@ -60,9 +60,10 @@ function changedCommands(commands: RobotCommandCatalog["commands"], refreshFailu
  * Bindings for an export. Uses the last known command definitions and checks only the VIs of `commandIds`:
  * a VI that no longer exists, or one that changed and can't be read again through `refresh` (LabVIEW closed), stops
  * the export with its name, since enum orders and saved defaults may have changed. Other project edits are irrelevant.
+ * With `perCommand`, such a command is returned as `unusable` instead, so a save can still export the paths without it.
  */
 export async function prepareBdxBindings(options: { projectFile: string | null; inspectionCacheDirectory: string; activeCatalog?: RobotCommandCatalog | null;
-  commandIds?: Iterable<string>; refresh?: () => Promise<RobotCommandCatalog | null> }): Promise<BinaryBindings> {
+  commandIds?: Iterable<string>; refresh?: () => Promise<RobotCommandCatalog | null>; perCommand?: boolean }): Promise<BinaryBindings> {
   if (!options.projectFile) return bdxBindingsFromCatalog(null);
   const discovered = await discoverLabviewProject(options.projectFile);
   const ids = [...(options.commandIds ?? [])];
@@ -78,6 +79,8 @@ export async function prepareBdxBindings(options: { projectFile: string | null; 
     catalog = await withLastKnownLabviewCommands(options.projectFile, discovered, options.inspectionCacheDirectory, fresh ?? options.activeCatalog);
     changes = await labviewCommandSourceChanges(options.projectFile, catalog, ids);
   }
+  if (options.perCommand) return { ...bdxBindingsFromCatalog(catalog), unusable: Object.fromEntries([
+    ...changes.missing.map((command) => [command.id, missingCommands([command])]), ...changes.changed.map((command) => [command.id, changedCommands([command], refreshFailure)])]) };
   if (changes.missing.length) throw new Error(missingCommands(changes.missing));
   if (changes.changed.length) throw new Error(changedCommands(changes.changed, refreshFailure));
   return bdxBindingsFromCatalog(catalog);

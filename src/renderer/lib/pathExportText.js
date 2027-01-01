@@ -30,14 +30,16 @@ export function routineCollisionIssues(routine, times) {
  */
 export function pathExportNotice(report) {
   if (report?.leftOut?.length) {
-    const { total, exported, leftOut, kept } = report;
+    const { total, exported, leftOut, kept, collisions = [], replaced = [] } = report;
     const sentences = leftOut.flatMap(({ name, issue, reason, routines }) => [
       name + ' was left out: ' + (issue ? plainProblem(issue).text : reason).replace(/\.$/, '') + '.',
       routines.length > 0 && listed(routines) + (routines.length === 1 ? ' uses it and can’t be exported' : ' use it and can’t be exported') + ' until it’s fixed.']);
     const fact = exported ? exported + ' of ' + total + ' paths exported' : 'No paths exported';
     return { leftOut: leftOut.length, pathId: leftOut[0].id, fact,
       label: exported ? (leftOut.length === 1 ? leftOut[0].name : leftOut.length + ' paths') + ' left out. ' + fact : fact,
-      detail: [...sentences, kept.length > 0 && 'Kept from an earlier save, so possibly out of date: ' + kept.map((file) => file.replace(/^Paths\//, '')).join(', ') + '.',
+      detail: [...sentences, ...collisions.map((path) => path.name + ' was exported, but ' + collisionFact(path.issues) + '.'),
+        ...replaced.map(({ file, name }) => file.replace(/^Paths\//, '') + ' was the last good file of ' + name + ' and now holds the path with that name.'),
+        kept.length > 0 && 'Kept from an earlier save, so possibly out of date: ' + kept.map((file) => file.replace(/^Paths\//, '')).join(', ') + '.',
         !exported && 'Path files from earlier saves weren’t changed.'].filter(Boolean).join(' ') };
   }
   const hits = report?.collisions;

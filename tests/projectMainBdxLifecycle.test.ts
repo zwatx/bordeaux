@@ -1,5 +1,7 @@
 import { projectCommandIds } from "../src/electron/usedCommands";
-import { usedCommandEvidence } from "../src/electron/bdxBindings";
+import { bdxBindingsFromCatalog, usedCommandEvidence } from "../src/electron/bdxBindings";
+import { decodeBdx } from "../src/core/export/bdxReader";
+import { forceExportRobot } from "./fixtures/forceExportRobot";
 import { loadProjectSelection } from "../src/electron/projectOpening";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -11,11 +13,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProjectSourcePersistence } from "../src/electron/projectSourcePersistence";
 import { ProjectPersistence } from "../src/electron/projectPersistence";
 import { ProjectRecoveryStore } from "../src/electron/projectRecoveryStore";
-import { settlePathExports } from "../src/core/export/pathExports";
+import { buildPathExports, noteReplacedFiles, settlePathExports } from "../src/core/export/pathExports";
 import { ProjectBdxChangedError } from "../src/electron/projectBdxExport";
 import { createDemoProject } from "../src/core/project/defaults";
 import { validateProjectSource } from "../src/core/validation";
-import { openProjectFolder, projectWorkspacePath, writeProjectFolderBdx } from "../src/electron/projectFiles";
+import { autosaveProjectFolder, openProjectFolder, projectWorkspacePath, writeProjectFolderBdx } from "../src/electron/projectFiles";
 const roots: string[] = [];
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 afterEach(async () => { vi.useRealTimers(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
@@ -54,4 +56,50 @@ it.each(["first-bindings", "worker", "second-bindings"])("actual extracted main 
   const sourceReceipt = persistence.getSession().latestSource;
   release.resolve(); await source.whenExportsSettled(); expect(writers).toBe(0); expect(workers).toBe(phase === "first-bindings" ? 0 : 1);
   expect(persistence.getSession().latestSource).toEqual(sourceReceipt); expect(await source.isBusy(folder)).toBe(false);
+});
+
+/** The real desktop Save export over a real folder; only the worker thread is replaced, by the code it runs. */
+async function partialSave(prepareBdxBindings: (options: { commandIds: Iterable<string> }) => Promise<unknown>) {
+  const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bordeaux-partial-save-"))); roots.push(folder);
+  const project = createDemoProject(), [left] = project.paths;
+  project.robot = { ...forceExportRobot(), heightM: 0.5 }; project.routines = []; project.pathLinks = [];
+  const at = (x: number, end = false) => ({ linked: true, thetaOn: true, theta: 0, stop: false, x, y: 1.5, prevC: { x: x + 0.4, y: 1.5 }, nextC: { x: x - 0.4, y: 1.5 }, ...(end ? {} : { segType: "bezier" }) });
+  Object.assign(left, { id: "left", name: "Left", markers: [], ranges: [], headingMode: "manual", waypoints: [at(1.2), at(-1.2, true)] });
+  project.paths = [left, { ...structuredClone(left), id: "right", name: "Right" }];
+  const sandbox: Record<string, any> = { fs: { promises: fs }, path, projectCommandIds, usedCommandEvidence, bdxBindingsFromCatalog, decodeBdx, noteReplacedFiles, settlePathExports, writeProjectFolderBdx, ProjectBdxChangedError,
+    MAX_BDX_BATCH: 64, linkedLabviewProjectFile: "Robot.lvproj", linkedRobotCatalog: null, linkedProjectMatches: () => true, labviewDiscoveryCacheDirectory: () => folder, refreshLinkedCommands: async () => null, prepareBdxBindings,
+    buildBdxOutcomesOffThread: async (job: { project: typeof project; outcomesFor: string[]; bindings: any }) => buildPathExports(job.project, job.outcomesFor, job.bindings) };
+  const text = await fs.readFile(path.resolve("src/electron/main.ts"), "utf8"), ast = ts.createSourceFile("main.ts", text, ts.ScriptTarget.Latest, true);
+  const statement = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "exportSaved")!;
+  vm.runInNewContext(ts.transpileModule(statement.getText(ast), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, sandbox);
+  return { folder, project, save: async () => {
+    project.editor = { ...project.editor, activePathId: project.paths[0].id };
+    await autosaveProjectFolder(folder, project, projectWorkspacePath(folder), { createProject: true });
+    return sandbox.exportSaved({ canonicalProject: project, location: { folderPath: folder } }, { folderPath: folder, assertCurrent() {}, enterPhase() {}, markWriteStarted() {} });
+  } };
+}
+const holds = async (folder: string, file: string) => decodeBdx(await fs.readFile(path.join(folder, "Paths", file))).id;
+
+it.each(["one command is gone", "robot code can't be read"])("Save still exports the paths without commands when %s", async (reason) => {
+  const fact = "Shoot is no longer in the LabVIEW project.";
+  const f = await partialSave(async ({ commandIds }) => {
+    if (![...commandIds].length) return bdxBindingsFromCatalog(null);
+    if (reason !== "one command is gone") throw new Error(fact);
+    return { ...bdxBindingsFromCatalog(null), unusable: { shoot: fact } };
+  });
+  f.project.paths[1].markers = [{ id: "m", name: "Shoot", f: 0.5, invocation: { commandId: "shoot", arguments: {}, cancelOnPathEnd: false } }] as any;
+  expect(await f.save()).toMatchObject({ bdxCount: 1, exportReport: { exported: 1, leftOut: [{ name: "Right", reason: expect.stringContaining(fact) }] } });
+  expect(await holds(f.folder, "Left.bdx")).toBe("left");
+  f.project.paths.shift();
+  if (reason !== "one command is gone") await expect(f.save()).rejects.toThrow(fact);
+});
+
+it("Save says when a good path's file takes the place of a broken path's last good one", async () => {
+  const f = await partialSave(async () => bdxBindingsFromCatalog(null));
+  expect(await f.save()).toMatchObject({ bdxCount: 2, exportReport: { leftOut: [] } });
+  const [left, right] = f.project.paths;
+  Object.assign(left, { name: "Broken", goalVel: 3 }); Object.assign(left.waypoints[1], { x: 1.1, prevC: { x: 1.13, y: 1.5 }, nextC: { x: 1.07, y: 1.5 } }); left.waypoints[0].nextC = { x: 1.17, y: 1.5 };
+  right.name = "Left";
+  expect(await f.save()).toMatchObject({ bdxCount: 1, exportReport: { leftOut: [{ name: "Broken" }], replaced: [{ file: "Paths/Left.bdx", name: "Broken" }], kept: ["Paths/Right.bdx"] } });
+  expect(await holds(f.folder, "Left.bdx")).toBe("right");
 });

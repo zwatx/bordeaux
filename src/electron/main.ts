@@ -11,10 +11,10 @@ import { DEFAULT_RESOLVED_KEY_RULES, menuAccelerator, resolveKeyRules, sanitizeU
 import type { BordeauxProject, RobotCommandCatalog, RobotIntegrationStatus } from "../core/types";
 import { validateProject, validateProjectSource } from "../core/validation";
 import { ProjectBdxChangedError, type ProjectBdxExportScope } from "./projectBdxExport";
-import { commandListEvidence, prepareBdxBindings, prepareCommandListBindings, usedCommandEvidence } from "./bdxBindings";
+import { bdxBindingsFromCatalog, commandListEvidence, prepareBdxBindings, prepareCommandListBindings, usedCommandEvidence } from "./bdxBindings";
 import { buildBdxBatchOffThread, buildBdxOffThread, buildBdxOutcomesOffThread } from "./bdxWorkerClient";
 import type { ExportCanceled } from "../hosts/contract";
-import { exportCollisions, settlePathExports, type PathCollisions, type PathExportOutcome } from "../core/export/pathExports";
+import { exportCollisions, noteReplacedFiles, settlePathExports, type PathCollisions, type PathExportOutcome } from "../core/export/pathExports";
 import { buildRoutineOffThread } from "./routineRuntimeWorkerClient";
 import { routineRequiresMotionRuntime } from "../core/project/routineSchema";
 import { readRoutineCapabilities } from "./routineCapabilitiesFile";
@@ -62,7 +62,8 @@ import { RobotFileDelivery, openKnownHosts, readRobotFileConnection, writeRobotF
 import { COMMANDS_FILE_NAME, encodeCommandsFile } from "../core/export/commandsFile";
 import { openRobotPasswordStore, sessionRobotPasswordStore } from "./robotPasswordStore";
 import type { RobotFileConnection, RobotFileEndpoint } from "../core/robotFileDelivery";
-import { binaryFileName } from "../core/export/robotBinary";
+import { binaryFileName, type BinaryBindings } from "../core/export/robotBinary";
+import { decodeBdx } from "../core/export/bdxReader";
 import { portableFileStem } from "../core/portableFileName";
 import { isDeployedPathName } from "./robotSsh2Session";
 import { findLocalRobotPath, matchLocalRobotPath } from "./robotPathInventory";
@@ -1236,10 +1237,17 @@ async function exportSaved(persisted: SavedProjectCheckpoint, scope: ProjectBdxE
   const hasCommands = commandIds.size > 0;
   scope.assertCurrent();
   if (hasCommands && projectFile && !linkedProjectMatches(source, savedLocation.folderPath)) throw new Error("The linked LabVIEW project does not match this project");
-  // The source is saved first; only a used command that changed and can't be read again fails the BDX files.
-  const options = { projectFile: hasCommands ? projectFile : null, inspectionCacheDirectory: labviewDiscoveryCacheDirectory(), activeCatalog: linkedRobotCatalog, commandIds, refresh: refreshLinkedCommands };
+  const options = { projectFile: hasCommands ? projectFile : null, inspectionCacheDirectory: labviewDiscoveryCacheDirectory(), activeCatalog: linkedRobotCatalog, commandIds, refresh: refreshLinkedCommands, perCommand: true };
   scope.enterPhase("bindings");
-  const bindings = await prepareBdxBindings(options); scope.assertCurrent();
+  // The source is saved first. A command that can't be read leaves out only the paths that use it; robot code that can't
+  // be read at all is one problem, unless some paths use no commands and can still export.
+  let bindings: BinaryBindings;
+  try { bindings = await prepareBdxBindings(options); }
+  catch (error) {
+    if (selected.every(candidate => projectCommandIds(source, { pathIds: [candidate.id] }).size > 0)) throw error;
+    bindings = { ...bdxBindingsFromCatalog(null), unavailable: error instanceof Error ? error.message : String(error) };
+  }
+  scope.assertCurrent();
   const outcomes: PathExportOutcome[] = [];
   for (let start = 0; start < selected.length; start += MAX_BDX_BATCH) {
     scope.enterPhase("build");
@@ -1248,9 +1256,18 @@ async function exportSaved(persisted: SavedProjectCheckpoint, scope: ProjectBdxE
   }
   const { files, report } = settlePathExports(source, outcomes);
   scope.enterPhase("revalidate");
-  const currentBindings = await prepareBdxBindings(options); scope.assertCurrent();
-  if (usedCommandEvidence(currentBindings, commandIds) !== usedCommandEvidence(bindings, commandIds)) throw new ProjectBdxChangedError("Command definitions changed; save again to generate BDX files");
+  const usedIds = projectCommandIds(source, { pathIds: files.map(file => file.id) });
+  const currentBindings = await prepareBdxBindings({ ...options, projectFile: usedIds.size ? projectFile : null, commandIds: usedIds }); scope.assertCurrent();
+  if ([...usedIds].some(id => currentBindings.unusable?.[id]) || usedCommandEvidence(currentBindings, usedIds) !== usedCommandEvidence(bindings, usedIds)) throw new ProjectBdxChangedError("Command definitions changed; save again to generate BDX files");
   scope.enterPhase("write");
+  if (report.leftOut.length) {
+    const holders = new Map<string, string>();
+    for (const { fileName } of files) {
+      // Only a BDX that can be read says which path it holds.
+      try { holders.set(fileName, decodeBdx(await fs.promises.readFile(path.join(scope.folderPath, "Paths", fileName))).id); } catch { /* new or unreadable */ }
+    }
+    scope.assertCurrent(); noteReplacedFiles(report, files, fileName => holders.get(fileName));
+  }
   // A left-out path's last good file stays, along with any other earlier file: which path each belongs to isn't recorded.
   if (files.length || !report.leftOut.length) report.kept = await writeProjectFolderBdx(scope.folderPath, files, { ...(report.leftOut.length ? { mode: "selected" } : {}),
     folderIdentity: scope.folderIdentity, expectedSourceDigest: scope.expectedSourceDigest,

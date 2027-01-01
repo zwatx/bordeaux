@@ -17,8 +17,8 @@ import { createStarterProject, defaultPathConstraints } from "../../core/project
 import { PROJECT_NAME_RULE, isPortableProjectName } from "../../core/project/projectName";
 import { MAX_FILE_NAME_BYTES, portableFileStem } from "../../core/portableFileName";
 import { PROJECT_WORKSPACE_FILE, decodeWorkspace, projectDocuments, workspaceContents, type FolderState } from "../../core/project/folderLayout";
-import { buildPathExports, exportCollisions, settlePathExports, type PathExportReport } from "../../core/export/pathExports";
-import { buildRobotBinary, type BinaryBindings } from "../../core/export/robotBinary";
+import { buildPathExports, exportCollisions, noteReplacedFiles, settlePathExports, type PathExportReport } from "../../core/export/pathExports";
+import { binaryFileName, buildRobotBinary, type BinaryBindings } from "../../core/export/robotBinary";
 import { decodeCommandsFile } from "../../core/export/commandsFile";
 import { bdxBindingsFromDefinitions } from "../../core/export/bdxBindings";
 import { sanitizeUserKeyRules } from "../../core/keyBindings";
@@ -123,6 +123,8 @@ export function createSystemcoreHost() {
   let info: Promise<ServerInfo> | null = null;
   let confirmedDirectory: string | undefined;
   let current: Opened | null = null;
+  // Which path each BDX on the robot holds, by file. The page can't read those files back, so on opening it goes by name.
+  const holders = new Map<string, string>();
   // A save whose reply was lost, and whether it reached the robot is still unknown.
   let unconfirmed: Opened | null = null;
   // Save and autosave run one at a time, in call order, so each commit sees the previous one's workspace.
@@ -182,6 +184,11 @@ export function createSystemcoreHost() {
     await request("/api/settings", { lastProject: name });
     // Last: a failed open leaves the earlier project on screen, and its next save must not land in this folder.
     current = { name, state, workspaceSha256: workspace.sha256 };
+    holders.clear();
+    for (const path of state.project.paths) {
+      const file = `Paths/${binaryFileName(path.name)}`;
+      if (state.generatedFiles?.[file]) holders.set(file, path.id);
+    }
     return { project: { ...state.project, name }, location: where };
   }
 
@@ -216,6 +223,7 @@ export function createSystemcoreHost() {
     const removes = Object.entries(previous?.files ?? {}).filter(([file]) => !(file in files)).map(([file, sha256]) => ({ file, sha256 }));
 
     let generatedFiles = previous?.generatedFiles, bdxCount: number | undefined, exportError: string | undefined, exportReport: PathExportReport | undefined;
+    const building = new Map<string, string>();
     if (options.bdx) {
       try {
         const used = await bindings();
@@ -233,6 +241,8 @@ export function createSystemcoreHost() {
           removes.push(...earlier.map(([file, sha256]) => ({ file, sha256 })));
           generatedFiles = next;
         }
+        if (!create) noteReplacedFiles(report, built, (fileName) => holders.get(`Paths/${fileName}`));
+        for (const item of built) building.set(`Paths/${item.fileName}`, item.id);
         bdxCount = built.length; exportReport = report;
       } catch (error) {
         exportError = error instanceof Error ? error.message : String(error);
@@ -261,6 +271,14 @@ export function createSystemcoreHost() {
       const recorded = await commit({
         name, create: false, expectedWorkspaceSha256: committed.workspaceSha256, writes: [], removes: [], workspace: workspaceContents(corrected) });
       current = { name, state: corrected, workspaceSha256: recorded.workspaceSha256 };
+    }
+    if (create) holders.clear();
+    for (const [file, id] of building) if (!kept.includes(file)) holders.set(file, id);
+    if (exportReport) {
+      // A file the robot kept was not exported, so the report can't count it or say what it hits.
+      const refused = new Set([...building].filter(([file]) => kept.includes(file)).map(([, id]) => id));
+      exportReport = { ...exportReport, exported: exportReport.exported - refused.size, collisions: exportReport.collisions.filter((item) => !refused.has(item.id)),
+        ...(exportReport.replaced ? { replaced: exportReport.replaced.filter((item) => !kept.includes(item.file)) } : {}) };
     }
     if (kept.length && !exportError) {
       exportError = `${kept.join(", ")} on the robot ${kept.length === 1 ? "isn't the file" : "aren't the files"} Bordeaux saved, so Bordeaux left `

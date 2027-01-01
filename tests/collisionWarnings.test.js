@@ -127,6 +127,11 @@ describe('what Save reports', () => {
     expect(markup).not.toContain('BDX failed');
     expect(pathExportNotice({ ...report, total: 4, leftOut: [...report.leftOut, { ...report.leftOut[0], id: 'other', name: 'Other' }] }).label).toBe('2 paths left out. 2 of 4 paths exported');
   });
+  it('still names what the exported paths hit, and a last good file another path took over', () => {
+    const { detail } = pathExportNotice({ ...report, kept: [], collisions: [{ id: 'Through', name: 'Through', issues: [hubHit] }], replaced: [{ file: 'Paths/Left.bdx', name: 'Too short' }] });
+    expect(detail).toContain('Through was exported, but hits the blue HUB.');
+    expect(detail).toContain('Left.bdx was the last good file of Too short and now holds the path with that name.');
+  });
   it('says plainly when nothing exported', () => {
     expect(pathExportNotice({ ...report, total: 1, exported: 0, kept: [] })).toMatchObject({ label: 'No paths exported', detail: expect.stringContaining('weren’t changed') });
   });

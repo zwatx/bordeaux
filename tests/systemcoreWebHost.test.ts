@@ -7,7 +7,7 @@ const info = { projectsRoot: "/robot/projects", pushDirectory: "/robot/push", de
 
 /** A robot holding the projects committed to it. `fail` names requests that lose the connection, `cut` those that lose it partway through the answer. */
 function robotServer() {
-  const workspaces = new Map<string, string>(), fail = new Set<string>(), cut = new Set<string>(), commits: string[] = [];
+  const workspaces = new Map<string, string>(), fail = new Set<string>(), cut = new Set<string>(), commits: string[] = [], refuse = new Set<string>();
   const fetch = vi.fn(async (url: string, init?: { body?: string }) => {
     const path = url.split("?")[0];
     if (fail.has(path)) throw new TypeError("Failed to fetch");
@@ -17,11 +17,11 @@ function robotServer() {
     if (path === "/api/projects") return reply([...workspaces.keys()].map((name) => ({ name })));
     if (path === "/api/commands") return reply({}, 404);
     if (path === "/api/settings") return reply({});
-    if (path === "/api/commit") { workspaces.set(body.name, body.workspace); commits.push(body.name); return reply({ workspaceSha256: "saved" }); }
+    if (path === "/api/commit") { workspaces.set(body.name, body.workspace); commits.push(body.name); return reply({ workspaceSha256: "saved", keptBinaries: body.writes.map((item: { file: string }) => item.file).filter((file: string) => refuse.has(file)) }); }
     const name = decodeURIComponent(path.match(/^\/api\/projects\/(.+)\/workspace$/)?.[1] ?? "");
     return workspaces.has(name) ? reply({ contents: workspaces.get(name), sha256: "saved" }) : reply({ error: "No such project" }, 404);
   });
-  return { fetch, fail, cut, commits };
+  return { fetch, fail, cut, commits, refuse };
 }
 
 describe("SystemCore web host", () => {
@@ -75,6 +75,17 @@ describe("SystemCore web host", () => {
     expect(commit.writes.map((item: { file: string }) => item.file)).toContain("Paths/Left.bdx");
     expect(commit.writes.map((item: { file: string }) => item.file)).not.toContain("Paths/Right.bdx");
     expect(Object.keys(JSON.parse(commit.workspace).generatedFiles)).toEqual(["Paths/Left.bdx", "Paths/Right.bdx"]);
+    // The broken path gives up its name to a good one, whose file then takes the place of its last good export.
+    right.name = "Broken"; project.paths[0].name = "Right";
+    expect(await host.saveProject(project, false)).toMatchObject({ exportReport: { exported: 1, replaced: [{ file: "Paths/Right.bdx", name: "Broken" }], kept: ["Paths/Left.bdx"] } });
+  });
+
+  it("doesn't count a file the robot refused to replace", async () => {
+    const mine = await host.createNamedProject({ name: "Mine", parentDirectory: info.projectsRoot }), project = mine.project;
+    project.robot.driveModel = { ...project.robot.driveModel!, massKg: 50, moiKgM2: 5 };
+    server.refuse.add("Paths/Left.bdx"); project.paths[0].name = "Left";
+    const saved = await host.saveProject(project, false);
+    expect(saved).toMatchObject({ exportError: expect.stringContaining("Paths/Left.bdx"), exportReport: { exported: 0, collisions: [] } });
   });
 
   it("uses one bounded request even when the page has no cached robot info", async () => {

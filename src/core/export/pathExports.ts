@@ -13,7 +13,7 @@ export interface LeftOutPath {
   /** Why, in the exporter's words. `issue` is the same problem as the editor lists it, when it lists it. */
   reason: string;
   issue?: PlanIssue;
-  /** Routines that use this path, so they can't be exported either. */
+  /** Routines that can't be exported either, because they use this path. */
   routines: string[];
 }
 /** What Save did with the project's path files. */
@@ -24,6 +24,8 @@ export interface PathExportReport {
   collisions: PathCollisions[];
   /** Files from an earlier save that were kept because a path was left out, such as "Paths/Left.bdx". */
   kept: string[];
+  /** Files that held a left-out path's last good export until another path took its name. */
+  replaced?: Array<{ file: string; name: string }>;
 }
 
 export type PathExportOutcome = { id: string; name: string; fileName: string } & (
@@ -61,7 +63,7 @@ export function buildPathExports(project: BordeauxProject, pathIds: readonly str
 }
 
 /** Splits outcomes into the files to write and a report. Paths that share a file name would overwrite each other, so neither is written. */
-export function settlePathExports(project: BordeauxProject, outcomes: readonly PathExportOutcome[]): { files: Array<{ fileName: string; bytes: Uint8Array; sha256: string }>; report: PathExportReport } {
+export function settlePathExports(project: BordeauxProject, outcomes: readonly PathExportOutcome[]): { files: Array<{ id: string; fileName: string; bytes: Uint8Array; sha256: string }>; report: PathExportReport } {
   const shared = new Map<string, number>();
   for (const { fileName } of outcomes) shared.set(fileName.toLowerCase(), (shared.get(fileName.toLowerCase()) ?? 0) + 1);
   const routines = (project.routines ?? []).map((routine) => ({ name: routine.name, ids: routinePathIds(routine) }));
@@ -70,13 +72,26 @@ export function settlePathExports(project: BordeauxProject, outcomes: readonly P
     const { id, name, fileName } = outcome;
     const clash = shared.get(fileName.toLowerCase())! > 1;
     if ("bytes" in outcome && !clash) {
-      files.push({ fileName, bytes: outcome.bytes, sha256: outcome.sha256 });
+      files.push({ id, fileName, bytes: outcome.bytes, sha256: outcome.sha256 });
       if (outcome.collisions.length) collisions.push({ id, name, issues: outcome.collisions });
       continue;
     }
     leftOut.push({ id, name, ...("bytes" in outcome ? { reason: `Another path also saves as ${fileName}. Rename one of them.` }
       : { reason: outcome.reason, ...(outcome.issue ? { issue: outcome.issue } : {}) }),
-    routines: routines.filter((routine) => routine.ids.has(id)).map((routine) => routine.name) });
+    // A routine holds its own copy of each path, so sharing a file name doesn't stop it.
+    routines: "bytes" in outcome ? [] : routines.filter((routine) => routine.ids.has(id)).map((routine) => routine.name) });
   }
   return { files, report: { total: outcomes.length, exported: files.length, leftOut, collisions, kept: [] } };
+}
+
+/**
+ * Notes each file about to be written over a left-out path's last good export. The name now belongs to another path and
+ * robot code finds paths by name, so the file is still written. `holder` is the ID of the path the file holds now.
+ */
+export function noteReplacedFiles(report: PathExportReport, files: ReadonlyArray<{ id: string; fileName: string }>, holder: (fileName: string) => string | undefined): void {
+  const replaced = files.flatMap(({ id, fileName }) => {
+    const owner = holder(fileName), lost = owner === id ? undefined : report.leftOut.find((path) => path.id === owner);
+    return lost ? [{ file: `Paths/${fileName}`, name: lost.name }] : [];
+  });
+  if (replaced.length) report.replaced = replaced;
 }

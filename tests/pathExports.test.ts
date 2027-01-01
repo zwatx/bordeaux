@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildPathExports, settlePathExports } from "../src/core/export/pathExports";
+import { buildPathExports, noteReplacedFiles, settlePathExports } from "../src/core/export/pathExports";
 import { buildRoutineRuntime } from "../src/core/export/routineRuntime";
 import { blankPath, createDemoProject } from "../src/core/project/defaults";
 import type { BordeauxProject, PathDoc } from "../src/core/types";
@@ -60,6 +60,31 @@ describe("saving path files", () => {
     expect(files.map((file) => file.fileName)).toEqual(["Right.bdx"]);
     expect(report.leftOut.map((item) => item.name)).toEqual(["Left side", "Left-side"]);
     expect(report.leftOut[0].reason).toBe("Another path also saves as Left-side.bdx. Rename one of them.");
+  });
+
+  it("doesn't blame a routine for two paths sharing a file name, because it holds its own copy", () => {
+    const value = project(drive("Left side"), broken("Left-side"));
+    value.routines = [routine("Auto 1", "Left side"), routine("Auto 2", "Left-side")];
+    expect(settle(value).report.leftOut.map((item) => item.routines)).toEqual([[], ["Auto 2"]]);
+  });
+
+  it("names a left-out path whose last good file another path now takes", () => {
+    // "Left" exported, then broke and was renamed, and "Right" took its name.
+    const value = project({ ...broken("left"), name: "Broken" }, { ...drive("right", -1.5), name: "Left" });
+    const { files, report } = settle(value);
+    noteReplacedFiles(report, files, (file) => ({ "Left.bdx": "left" })[file]);
+    expect(report.replaced).toEqual([{ file: "Paths/Left.bdx", name: "Broken" }]);
+    const ordinary = settle(value);
+    noteReplacedFiles(ordinary.report, ordinary.files, () => "right");
+    expect(ordinary.report.replaced).toBeUndefined();
+  });
+
+  it("leaves out only the paths that use a command that can't be read", () => {
+    const value = project(drive("Plain"), drive("Shoots", -1.5));
+    value.paths[1].markers = [{ id: "m", name: "Shoot", f: 0.5, invocation: { commandId: "shoot", arguments: {}, cancelOnPathEnd: false } }] as PathDoc["markers"];
+    const outcomes = buildPathExports(value, ["Plain", "Shoots"], { ...bindings, unusable: { shoot: "Shoot (Shoot.vi) is no longer in the LabVIEW project." } });
+    expect(settlePathExports(value, outcomes)).toMatchObject({ files: [{ fileName: "Plain.bdx" }],
+      report: { leftOut: [{ name: "Shoots", reason: "Event Shoot: Shoot (Shoot.vi) is no longer in the LabVIEW project." }] } });
   });
 
   it("fails as one project problem when the robot isn't set up or isn't swerve", () => {

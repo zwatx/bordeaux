@@ -17,6 +17,8 @@ export interface BinaryBindings {
   catalog: RobotCommandCatalog; parameterTypes: Record<string, Record<string, BdxParameterType>>; definitionJson: string;
   /** How to get commands when the catalog is empty and unnamed. Hosts without a linked project explain their own fix. */
   unavailable?: string;
+  /** Commands whose definitions can't be trusted right now, by ID, and why. Only a path that uses one fails. */
+  unusable?: Record<string, string>;
 }
 export interface BuiltRobotBinary {
   bytes: Uint8Array; sha256: string; document: RobotTrajectoryDocument; travelHeadings: number[];
@@ -114,6 +116,8 @@ export function buildRobotBinary(project: BordeauxProject, selection: BinarySele
       throw new Error(`Event ${marker.name}: a ${marker.commandGroup ? "command group" : "looping command"} cannot also repeat on a schedule. Turn off Repeat command.`);
     }
     for (const invocation of invocations) {
+      const unusable = bindings.unusable?.[invocation.commandId];
+      if (unusable) throw new Error(`Event ${marker.name}: ${unusable}`);
       if (invocation.cancelOnPathEnd) throw new Error(`Event ${marker.name}: CancelOnPathEnd must be false; automatic command cancellation is not supported by ${DYNAMIC_WRAPPER_PROTOCOL}`);
       if (invocation.loop && !LOOP_KINDS[invocation.loop.until.kind]) throw new Error(`Event ${marker.name}: loop conditions are routine-only; loop a path command until a time, a distance, or the path end`);
       if (!commands.has(invocation.commandId)) commands.set(invocation.commandId, resolveCommand(bindings.catalog, invocation.commandId, marker.name, bindings.unavailable));

@@ -639,6 +639,7 @@ describe("NI legacy connector discovery", () => {
     // Enum orders and saved defaults may have changed, so a used command LabVIEW can't read again is named, not guessed.
     await expect(prepareBdxBindings({ ...options, commandIds: [id], refresh: async () => null })).rejects.toThrow(/Start changed in LabVIEW since Bordeaux last read it\. Open the robot project in LabVIEW/);
     await expect(prepareBdxBindings({ ...options, commandIds: [id] })).rejects.toThrow(/Start changed in LabVIEW/);
+    expect((await prepareBdxBindings({ ...options, commandIds: [id], perCommand: true })).unusable).toEqual({ [id]: expect.stringMatching(/Start changed in LabVIEW/) });
     const anyAdapter = async (requestFile: string, responseFile: string) => {
       const request = JSON.parse(await fs.readFile(requestFile, "utf8"));
       const vis = request.sources.map((item: { file: string; target: string }) => item.file === source.file ? fixtureRow(fixture.typedef)
@@ -654,6 +655,7 @@ describe("NI legacy connector discovery", () => {
     // A used command whose VI is gone names itself; one no export uses does not matter.
     await fs.rm(path.join(fixture.root, source.file));
     await expect(prepareBdxBindings({ ...options, commandIds: [id] })).rejects.toThrow(/Start \(Intake\/Commands\/Start\.vi\) is no longer in the LabVIEW project/);
+    expect((await prepareBdxBindings({ ...options, commandIds: [id], perCommand: true })).unusable).toEqual({ [id]: expect.stringMatching(/no longer in the LabVIEW project/) });
     await expect(prepareBdxBindings({ ...options, commandIds: [] })).resolves.toBeTruthy();
     expect((await prepareBdxBindings({ ...options, projectFile: null })).catalog.commands).toEqual([]);
   });
