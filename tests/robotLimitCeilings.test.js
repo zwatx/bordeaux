@@ -52,6 +52,13 @@ describe('robot limit ceilings', () => {
     expect(markup).not.toContain('Your robot');
   });
 
+  it('show the ceiling unmarked for a default nobody typed, and mark the same number typed anywhere else', () => {
+    const untouched = field({ value: 5, ceiling: 1.995, appDefault: 5 });
+    expect(untouched).not.toContain('capped'); expect(untouched).toContain('value="2.00"');
+    expect(field({ value: 5.1, ceiling: 1.995, appDefault: 5 })).toContain('capped');
+    expect(field({ value: 1, ceiling: 1.995, appDefault: 1 })).toContain('value="1.00"');
+  });
+
   it('state the ceiling in the units the field shows', () => {
     UnitPrefs.set('imperial');
     expect(field({ value: 5, ceiling: 1.995 })).toContain('title="Your robot’s max speed is 6.55 ft/s"');

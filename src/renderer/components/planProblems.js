@@ -50,7 +50,11 @@ function limitedBy(constraint = '') {
   return null;
 }
 
-// Capping speed over the stretch can fix these; the user chooses to add the zone.
+// What to change when `checkSlowHere` finds that no slow zone clears the problem. Each named speed was checked too.
+const SLOW_ADVICE = { entry: 'Lower the entry speed.', exit: 'Lower the exit speed.', both: 'Lower the entry and exit speeds.' };
+export const slowAdvice = (cause) => 'Slowing down here won’t fix this. ' + (SLOW_ADVICE[cause] || 'Try another path shape or heading.');
+
+// Capping speed over the stretch may fix these, so a slow zone is checked and offered only if it works.
 const SPEED_FIXABLE = new Set([
   'unreachable-acceleration', 'unreachable-deceleration', 'unreachable-speed', 'linear-velocity', 'linear-acceleration',
   'linear-deceleration', 'centripetal-acceleration', 'angular-velocity', 'angular-acceleration', 'drivetrain-velocity',

@@ -13,6 +13,9 @@ import { PathPreview } from "../assets/path-preview";
 import { editingGeometry, liveEditingPreview, projectEditingTiming } from "../assets/editing-planning";
 import { headingForTagsBlocker } from "../../core/planners/headingForTagsBlocker";
 import { findHeadingsForTags, headingSearchKey } from "../lib/headingSearch";
+import { checkSlowHere } from "../lib/slowHere";
+import { plainProblem } from "../components/planProblems";
+import { appDefaultLimit } from "../../core/project/pathLimits";
 import { FIELD_TAGS } from "../lib/tagCoverage";
 import { PathOptimization } from "../assets/path-optimization";
 import { OptimizationPanel } from "../components/OptimizationPanel";
@@ -59,7 +62,7 @@ import { focusIfAvailable } from "../lib/focusReturn";
 import { withRefreshFailure } from "../lib/commandIndex";
 import { clearCommandPick, commandPickRequest, retireCommandPick } from "../lib/commandPick";
 import { commitFocusedDraft, enqueuePersistenceAfterPreflight, flushFocusedProjectDraft, hasProjectInputDraft, noteProjectDraftInput, projectFolderName, projectPersistenceStayedCurrent } from "../lib/draftPersistence";
-import { reconcileSavedRobotLink, withRobotLink } from "../lib/projectRobotLink";
+import { choosingRobotCode, keepRobotCode, reconcileSavedRobotLink, robotLinkNotice, withRobotLink } from "../lib/projectRobotLink";
 import { deployTargetEndpoint } from "../lib/systemcoreDeployTarget";
 import { UnitPrefs } from "../lib/unitPreferences";
 import {
@@ -304,17 +307,26 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const index = shownIssues.findIndex((item) => item.severity === 'error');
       if (shownIssues.length) selectIssue(index < 0 ? Math.max(0, shownIssues.findIndex((item) => item.code === 'field-collision')) : index);
     }, [problemRequest, timingPending, shownIssues]);
-    // "Slow here" adds an ordinary zone the person can edit or undo; nothing is repaired silently.
-    const fixIssue = (target) => {
-      const pad = target.f1 - target.f0 < 0.04 ? 0.03 : 0;
-      const f0 = Math.max(0, target.f0 - pad), f1 = Math.min(1, target.f1 + pad);
-      const peak = tl.points.reduce((best, point) => point.f >= f0 && point.f <= f1 ? Math.max(best, point.v) : best, 0) || source.constraints.maxVel;
+    // "Slow here" is offered only after the planner confirms a zone that clears the selected problem. Any change to the
+    // path's plan brings a new list, which ends the selection and its check.
+    const [slowCheck, setSlowCheck] = useState(null);
+    const checkable = issue && !timingPending && !draft && !stale && plainProblem(issue).fixable ? issue : null;
+    useEffect(() => {
+      if (!checkable) return undefined;
+      const job = checkSlowHere({ path: doc, robot, field, issue: checkable });
+      job.then((result) => setSlowCheck({ issue: checkable, result }), () => setSlowCheck({ issue: checkable, result: null }));
+      return () => job.cancel();
+    }, [checkable]);
+    const slowHere = !checkable ? null : slowCheck?.issue === checkable ? slowCheck.result : { checking: true };
+    // It adds an ordinary zone the person can edit or undo; nothing is repaired silently.
+    const fixIssue = () => {
+      if (!slowHere?.zone || !inspectIssues() || !problemContext.current.timed) return;
       setIssueSelection(null);
-      actions.addSlowZone(f0, f1, Math.max(0.3, Math.round(peak * 0.7 * 20) / 20));
+      actions.addSlowZone(slowHere.zone.f0, slowHere.zone.f1, slowHere.zone.maxVel);
     };
     const problems = { issues: shownIssues, stale: issuesStale, selected: issueIndex, issue,
       onInspect: () => { if (!inspectIssues()) return false; hoverStore.clear(); return true; },
-      onSelect: selectIssue, onClear: () => setIssueSelection(null), onFix: fixIssue, live: Boolean(draft) };
+      onSelect: selectIssue, onClear: () => setIssueSelection(null), onFix: fixIssue, slowHere, live: Boolean(draft) };
     return h('div', { ref: rootRef, className: 'workcol', onPointerDownCapture: event => {
       hoverPresses.current.add(event.pointerId); hoverStore.clear();
     } }, children({ doc: source, fieldDoc: displayed.path, derived: value, tl, interactionReady, problems,
@@ -325,12 +337,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const c = doc.constraints, ceilings = PM.limitCeilings(robot, doc);
     // The boxes hold what the user typed. Planning uses the lower of that and the robot's limit, which the mark states.
     const limits = h('div', { className: 'pt-limits', key: doc.id },
-      h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
-      h(UI.Num, { label: 'Acceleration', value: c.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
+      h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, appDefault: appDefaultLimit(c, 'maxVel'), ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
+      h(UI.Num, { label: 'Acceleration', value: c.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), appDefault: appDefaultLimit(c, 'maxAccel'), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
         onChange: (v) => actions.setConstraint({ maxAccel: v, maxDecel: v }) }));
     return h('section', { className: 'path-band', 'aria-label': 'Path details' },
       h(PathPanel, { ...props, stale: props.stale || timingHeld, doc, derived, tl, robot, actions, problems, issue: problems.issue, issueStale: problems.stale,
-        onFixIssue: problems.onFix, onClearIssue: problems.onClear }),
+        slowHere: problems.slowHere, onFixIssue: problems.onFix, onClearIssue: problems.onClear }),
       h(PathTimeline, { doc, derived, tl, robot, sel: props.sel, select: actions.select, edit, actions, playbackStore: props.playbackStore,
         catalog: props.robotProject?.catalog, metric: props.metric, stale: props.stale || timingHeld, header: limits,
         hoverStore: props.hoverStore, hoverContext: props.hoverContext, issues: problems.issues, issuesStale: problems.stale, selectedIssue: problems.selected,
@@ -635,34 +647,44 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (result.editorLink) { const linked = withRobotLink(projectRef.current, result.editorLink); projectRef.current = linked; setProject(linked); }
     }, []);
 
+    // One choice at a time, and none while the saved link loads, as the project menu's disabled items already say. The
+    // native Robot menu stays enabled, and a second choice would drop the answer to a link main has already changed. A
+    // build or refresh waits too: its failure would end the loading state early and let such a choice in.
+    const robotCodeLoading = useRef(false);
+    robotCodeLoading.current = robotProjectState.status === 'loading';
     const linkRobotProject = useCallback(async () => {
+      if (robotCodeLoading.current) return;
       if (!window.bordeauxAPI || typeof window.bordeauxAPI.linkRobotProject !== 'function') {
         setRobotProjectState((current) => ({ ...current, status: 'error', error: 'Robot project linking is available in the Bordeaux desktop app.' }));
         return;
       }
-      const generation = ++robotRestoreGeneration.current, prior = robotProjectState;
-      setRobotProjectState((current) => ({ ...current, status: 'loading', operation: 'scan', error: '', notice: '' }));
+      const generation = ++robotRestoreGeneration.current;
+      robotCodeLoading.current = true;
+      setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {
           if (robotRestoreGeneration.current !== generation) return;
           const result = await window.bordeauxAPI.linkRobotProject(sessionContext.current);
           if (robotRestoreGeneration.current !== generation) return;
           if (!result) {
-            setRobotProjectState(prior);
+            setRobotProjectState((current) => keepRobotCode(current));
             return;
           }
           applyRobotProjectConnection(result);
         });
       } catch (error) {
         if (robotRestoreGeneration.current !== generation) return;
-        setRobotProjectState((current) => ({ ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) }));
+        setRobotProjectState((current) => keepRobotCode(current, operationErrorMessage(error)));
       }
-    }, [persistenceQueue, applyRobotProjectConnection, robotProjectState]);
+    }, [persistenceQueue, applyRobotProjectConnection]);
 
     const openRecentRobotProject = useCallback(async (id, expectedGeneration) => {
       if (!window.bordeauxAPI || typeof window.bordeauxAPI.openRecentRobotProject !== 'function') return;
+      // With a generation, this restores the opened project's own saved link; without one, the user chose another.
+      if (expectedGeneration == null && robotCodeLoading.current) return;
       const generation = expectedGeneration == null ? ++robotRestoreGeneration.current : expectedGeneration;
-      setRobotProjectState((current) => ({ ...current, status: 'loading', operation: 'scan', error: '', notice: '' }));
+      robotCodeLoading.current = true;
+      setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {
           if (robotRestoreGeneration.current !== generation) return;
@@ -672,7 +694,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         });
       } catch (error) {
         if (robotRestoreGeneration.current !== generation) return;
-        setRobotProjectState((current) => ({ ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) }));
+        setRobotProjectState((current) => expectedGeneration == null ? keepRobotCode(current, operationErrorMessage(error))
+          : { ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) });
       }
     }, [persistenceQueue, applyRobotProjectConnection]);
 
@@ -710,7 +733,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const reloadHostCommands = useCallback(() => restoreRobotCode(null, ++robotRestoreGeneration.current), [restoreRobotCode]);
     const refreshRobotProject = useCallback(async (rescan = false) => {
       if (hostCommandList) return reloadHostCommands();
-      if (!window.bordeauxAPI || typeof window.bordeauxAPI.refreshRobotProject !== 'function') return;
+      if (!window.bordeauxAPI || typeof window.bordeauxAPI.refreshRobotProject !== 'function' || robotCodeLoading.current) return;
       const generation = robotRestoreGeneration.current;
       // Like Build, a refresh keeps the link and its catalog; only the operation marks the pending work.
       setRobotProjectState((current) => ({ ...current, operation: 'refresh', error: '', notice: '' }));
@@ -768,7 +791,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [usedCommandKey, projectKey, robotProjectState.catalog, robotProjectState.status, robotProjectState.operation]);
 
     const buildRobotCatalog = useCallback(async () => {
-      if (!window.bordeauxAPI || typeof window.bordeauxAPI.buildRobotCatalog !== 'function') return;
+      if (!window.bordeauxAPI || typeof window.bordeauxAPI.buildRobotCatalog !== 'function' || robotCodeLoading.current) return;
       const generation = robotRestoreGeneration.current;
       setRobotProjectState((current) => ({ ...current, operation: 'build', error: '', notice: '' }));
       try {
@@ -2465,7 +2488,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setApplyError('');
       history.clear();
       updateDirty(Boolean(origin));
-      setRobotProjectState((current) => ({ ...current, status: 'unlinked', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: '', notice: '' }));
+      setRobotProjectState((current) => ({ ...current, status: 'unlinked', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: '', notice: '', linkError: '' }));
       // The desktop restores robot code per project session; a host without sessions (the SystemCore) has one command list.
       if (window.bordeauxAPI?.restoreProjectRobotCode && (session?.context || !lifecycle)) void restoreRobotCode(session?.context ?? null, robotGeneration);
       else if (next.editor && next.editor.robotProjectBookmarkId) void openRecentRobotProject(next.editor.robotProjectBookmarkId, robotGeneration);
@@ -3390,9 +3413,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const routineFlipPlan = routineFlipSource && routineFlipSummary(project, routineFlipSource);
     const bandActions = { ...inspActions, renamePath: (name) => renamePath(activeIdx, name), setRangeEnd, addRangeAt, addSlowZone, moveRangeHandle, addMarkerAt, addWaypoint, escapeSelection, setWaypointPositionLink, openPointLinks };
     const selNode = (page === 'auto' && routineSel) ? AUTO.findNode(routine, routineSel) : null;
+    const linkNotice = robotLinkNotice(robotProjectState);
     const retireBdxNotice = (shown) => setBdxNotice((current) => current === shown ? '' : current);
     const retireSaveReport = (shown) => setSaveReport((current) => current === shown ? { ...current, seen: true } : current);
     const fieldNotices = [
+      linkNotice && { id: 'robot-link', error: true, ...linkNotice,
+        action: { label: 'Dismiss', onClick: () => setRobotProjectState((current) => ({ ...current, linkError: '' })) } },
       savedPaths && !saveReport.seen && { id: 'saved-paths', error: savedPaths.leftOut > 0, label: savedPaths.label, detail: savedPaths.detail, dismissKey: saveReport,
         ...(savedPaths.leftOut ? {} : { autoDismissMs: 8000, onExpire: () => retireSaveReport(saveReport) }),
         action: { label: 'Show path', onClick: () => { retireSaveReport(saveReport); showPath(savedPaths.pathId); } } },
@@ -3409,7 +3435,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         action: { label: 'Try again', onClick: editing.retry } },
     ].filter(Boolean);
 
-    const routineNotices = fieldNotices.filter((notice) => ['saved-paths', 'bdx-export', 'export'].includes(notice.id));
+    const routineNotices = fieldNotices.filter((notice) => ['robot-link', 'saved-paths', 'bdx-export', 'export'].includes(notice.id));
 
     if (startup === 'pending' || !derivation.value) {
       return h('main', { className: 'editor-startup', 'aria-busy': true, 'aria-label': 'Preparing editor' },
@@ -3444,6 +3470,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       h(DiagnosticBundleDialog, { getProject: materializeProject, targetSelector: '.robot-connection-diagnostics', onOpen: pushController.close, renderKey: pushController.open + ':' + pushController.phase,
         // Its trigger lives in the closed connection dialog; return to what opened that dialog instead.
         onClose: () => pushController.returnFocus() || focusIfAvailable(document.querySelector('.push-menu-trigger')) || focusIfAvailable(document.querySelector('.push-button')) }),
+      // Over the page, below the toolbar, so the Robot page does not shift.
+      page === 'robot' && linkNotice && h('div', { className: 'field-notices', style: { top: 52 } }, h(FieldStatus, { notices: fieldNotices.filter(notice => notice.id === 'robot-link') })),
       page === 'robot'
         ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.

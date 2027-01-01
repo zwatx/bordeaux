@@ -53,7 +53,7 @@ function liveTranslationPriorityProject() {
   const path = project.paths[0];
   path.name = "New path";
   path.headingMode = "targets";
-  path.constraints = defaultPathConstraints(project.robot);
+  path.constraints = { ...defaultPathConstraints(project.robot), followRobotMax: [] };
   path.waypoints = [{
     linked: true, thetaOn: true, theta: 0, stop: false,
     x: 5.025734627553844, y: 7.596827504102406,

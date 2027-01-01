@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { createPathHoverStore } from '../src/renderer/lib/pathHoverStore';
+import { appDefaultLimit } from '../src/core/project/pathLimits';
+import { plainProblem } from '../src/renderer/components/planProblems';
 import { buildTimeline, tAtF } from '../src/renderer/components/pathTimelineModel';
 
 // Exercise the actual component's state/handler wiring without a DOM. Effects flush separately,
@@ -17,7 +19,11 @@ function visit(node) {
 }
 visit(source);
 const bandKey = new Function('projectKey', 'doc', 'return ' + keyExpression);
-function harness({ clock = { request: () => 1, cancel() {} }, Observer = class { observe() {} disconnect() {} } } = {}) {
+/** A planner check that answers at once with `result`, or not at all. */
+function slowCheck(result) {
+  return vi.fn(() => ({ then: done => { if (result) done(result); }, cancel: vi.fn() }));
+}
+function harness({ clock = { request: () => 1, cancel() {} }, Observer = class { observe() {} disconnect() {} }, checkSlowHere = slowCheck({ zone: { f0: .7, f1: .8, maxVel: 1.4 } }) } = {}) {
   const cells = [], effects = [], listeners = new Set();
   let cursor = 0, mountedKey = Symbol('unmounted');
   const preview = { trajectorySamples: [
@@ -45,12 +51,12 @@ function harness({ clock = { request: () => 1, cancel() {} }, Observer = class {
       effects.push(() => { cell.cleanup?.(); cell.cleanup = effect(); });
     }
   };
-  const renderComponent = new Function('React', 'createPathHoverStore', 'document', 'MutationObserver', 'useEditPreview', 'useMemo', 'buildTimeline', 'useRef', 'useState', 'useEffect', 'window', 'h', 'UI', 'PathPanel', 'PathTimeline', 'tAtF', 'PM', component + '; return { PathWorkspace, PathBand };')(
+  const renderComponent = new Function('React', 'createPathHoverStore', 'document', 'MutationObserver', 'useEditPreview', 'useMemo', 'buildTimeline', 'useRef', 'useState', 'useEffect', 'window', 'h', 'UI', 'PathPanel', 'PathTimeline', 'tAtF', 'plainProblem', 'checkSlowHere', 'appDefaultLimit', 'PM', component + '; return { PathWorkspace, PathBand };')(
     { useLayoutEffect: useEffect }, () => createPathHoverStore(clock),
     { querySelector: () => null, body: {} }, Observer,
     () => ({ draft: props.draft ? { ...props.doc, ...props.draft } : null, displayed: { path: props.displayedPath || props.doc, value: props.displayedValue || props.derived }, interactionReady: props.interactionReady !== false }), useMemo, buildTimeline, useRef, useState, useEffect,
     { addEventListener: (_type, fn) => listeners.add(fn), removeEventListener: (_type, fn) => listeners.delete(fn) },
-    (type, properties, ...children) => ({ type, props: properties, children }), { Num: 'number' }, 'panel', 'timeline', tAtF,
+    (type, properties, ...children) => ({ type, props: properties, children }), { Num: 'number' }, 'panel', 'timeline', tAtF, plainProblem, checkSlowHere, appDefaultLimit,
     // The band reads the robot's limit ceilings for its Speed and Acceleration boxes; this robot has none.
     { limitCeilings: () => ({}), MAX_SPEED_LIMIT: 30, MAX_ACCEL_LIMIT: 200 });
   const render = updates => {
@@ -160,10 +166,27 @@ describe('displayed planning problem selection', () => {
   it('selects a new result explicitly, and only its explicit fix adds a zone', () => {
     const { ui } = selected(), issues = problems().slice(1);
     ui.render({ issues }).panel.problems.onSelect(0);
-    const next = ui.render(); expect(next.panel.issue).toBe(issues[0]);
-    next.panel.onFixIssue(next.panel.issue);
-    expect(ui.props.actions.addSlowZone).toHaveBeenCalledExactlyOnceWith(.7, .8, expect.any(Number));
+    expect(ui.render().panel.issue).toBe(issues[0]); ui.flush();
+    expect(ui.props.actions.addSlowZone).not.toHaveBeenCalled();
+    ui.render().panel.onFixIssue();
+    expect(ui.props.actions.addSlowZone).toHaveBeenCalledExactlyOnceWith(.7, .8, 1.4);
     expect(ui.render().panel.issue).toBeNull();
+  });
+  it('offers no slow zone while the planner is checking or once it finds the exit speed is the cause', () => {
+    for (const [result, shown] of [[null, { checking: true }], [{ cause: 'exit' }, { cause: 'exit' }]]) {
+      const checkSlowHere = slowCheck(result), ui = harness({ checkSlowHere }), issues = problems();
+      ui.render({ issues }); ui.flush(); ui.render().panel.problems.onSelect(0);
+      ui.render(); ui.flush();
+      expect(checkSlowHere).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: ui.props.doc, robot: ui.props.robot, issue: issues[0] }));
+      const { panel } = ui.render(); expect(panel.slowHere).toEqual(shown);
+      panel.onFixIssue(panel.issue); expect(ui.props.actions.addSlowZone).not.toHaveBeenCalled();
+    }
+  });
+  it('drops the offer and stops the check when the path starts to change', () => {
+    const checkSlowHere = slowCheck(null), ui = harness({ checkSlowHere });
+    ui.render({ issues: problems() }); ui.flush(); ui.render().panel.problems.onSelect(0); ui.render(); ui.flush();
+    expect(ui.render({ issues: [], timingPending: true }).panel.slowHere).toBeNull(); ui.flush();
+    expect(checkSlowHere.mock.results[0].value.cancel).toHaveBeenCalledOnce();
   });
   it('respects owned Escape and clears on the unhandled Escape or clear button', () => {
     const { ui, issues } = selected();

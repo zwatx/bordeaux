@@ -76,7 +76,7 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
     return undefined;
   }, [sources, robotCode.catalog]);
   const inspection = robotCode.catalog?.labviewDiscovery?.inspection;
-  const codeFact = robotCode.error || robotCode.wrapperError || (inspection?.status === 'stale' || inspection?.status === 'unavailable' ? inspection.reason : '');
+  const codeFact = robotCode.linkError || robotCode.error || robotCode.wrapperError || (inspection?.status === 'stale' || inspection?.status === 'unavailable' ? inspection.reason : '');
   const storageFull = recovery?.status === 'failed' && recovery.code === 'capacity';
   const again = status === 'failed' && attempt > 1;
   // Copy details stays in the menu and confirms in place, so the result is visible and announced.
@@ -177,7 +177,7 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
           || (linked ? [robotCode.name, Number.isFinite(robotCode.commands) && robotCode.commands + ' command' + (robotCode.commands === 1 ? '' : 's')].filter(Boolean).join(' · ') || 'Linked'
           : robotCode.status === 'missing' ? 'Missing' : robotCode.status === 'error' ? 'Couldn’t load' : 'Not linked'))),
       // A problem sits under the code it describes and above its fix (Refresh commands), as save failures do.
-      codeFact && h('div', { className: 'project-menu-fact', role: robotCode.error ? 'alert' : 'status', title: codeFact }, firstFact(codeFact)),
+      codeFact && h('div', { className: 'project-menu-fact', role: robotCode.linkError || robotCode.error ? 'alert' : 'status', title: codeFact }, firstFact(codeFact)),
       robotCode.notice && h('div', { className: 'project-menu-fact', role: 'status' }, robotCode.notice),
       // Other code to link stays beside Change; upkeep of the linked code follows.
       robotCode.suggestion && item('Use ' + robotCode.suggestion.name, actions.useCode, null, { disabled: !!robotCode.operation }),

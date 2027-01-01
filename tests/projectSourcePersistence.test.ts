@@ -124,7 +124,7 @@ describe("captured source persistence authority", () => {
     const commits: string[] = [], current = context(), source = new ProjectSourcePersistence({ getContext: () => current,
       write: (folder, project, target, options) => { const writing = autosaveProjectFolder(folder, project, target, options); admitted.resolve(); return writing; },
       commit: (_capture, _project, target) => { commits.push(target); return { context: current, location: { folderPath: directory, projectPath: target } }; } });
-    const queued = structuredClone(project); queued.paths[0].name = "Queued write"; queued.paths[0].waypoints[0].x += 1;
+    const queued = structuredClone(project); queued.paths[0].name = "Queued write"; queued.paths[0].waypoints[0].x -= 1;
     const pending = source.persist(source.capture(queued, current, 2), { folderPath: directory, projectPath: legacy, legacyFile: legacy, sourceOwner: owner }, 20);
     const failed = expect(pending).rejects.toMatchObject({ code: "PROJECT_SOURCE_TIMED_OUT" });
     await admitted.promise;
