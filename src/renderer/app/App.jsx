@@ -15,7 +15,7 @@ import { headingForTagsBlocker } from "../../core/planners/headingForTagsBlocker
 import { findHeadingsForTags, headingSearchKey } from "../lib/headingSearch";
 import { checkSlowHere } from "../lib/slowHere";
 import { plainProblem } from "../components/planProblems";
-import { shownPathLimits } from "../../core/project/pathLimits";
+import { appDefaultLimit } from "../../core/project/pathLimits";
 import { FIELD_TAGS } from "../lib/tagCoverage";
 import { PathOptimization } from "../assets/path-optimization";
 import { OptimizationPanel } from "../components/OptimizationPanel";
@@ -324,11 +324,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   }
   /** Under the field: the selection's properties beside the speed, time and command timeline. */
   function PathBand({ doc, derived, tl, problems, robot, actions, edit, timingHeld, ...props }) {
-    const ceilings = PM.limitCeilings(robot, doc), c = shownPathLimits(doc.constraints, ceilings);
+    const c = doc.constraints, ceilings = PM.limitCeilings(robot, doc);
     // The boxes hold what the user typed. Planning uses the lower of that and the robot's limit, which the mark states.
     const limits = h('div', { className: 'pt-limits', key: doc.id },
-      h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
-      h(UI.Num, { label: 'Acceleration', value: c.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
+      h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, appDefault: appDefaultLimit(c, 'maxVel'), ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
+      h(UI.Num, { label: 'Acceleration', value: c.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), appDefault: appDefaultLimit(c, 'maxAccel'), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
         onChange: (v) => actions.setConstraint({ maxAccel: v, maxDecel: v }) }));
     return h('section', { className: 'path-band', 'aria-label': 'Path details' },
       h(PathPanel, { ...props, stale: props.stale || timingHeld, doc, derived, tl, robot, actions, problems, issue: problems.issue, issueStale: problems.stale,

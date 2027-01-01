@@ -256,6 +256,20 @@ describe("renderer numeric drafts", () => {
     }
   });
 
+  it("keeps an untouched default stored under the robot's ceiling, and fixes the limit when that ceiling is typed", () => {
+    const visit = (type?: string) => {
+      const harness = numericDraftHarness("Num", { value: 4.2, ceiling: 3.2, appDefault: 4.2 });
+      let input = harness.render();
+      (input.props.onFocus as Function)({ target: { select() {} } }); input = harness.render();
+      if (type) { (input.props.onChange as Function)({ target: { value: type } }); input = harness.render(); }
+      (input.props.onBlur as Function)({ target: { value: input.props.value } });
+      return harness.onChange;
+    };
+    expect(visit()).not.toHaveBeenCalled();
+    expect(visit("3.20")).toHaveBeenCalledExactlyOnceWith(3.2);
+    expect(visit("3")).toHaveBeenCalledExactlyOnceWith(3);
+  });
+
   it("uses angular formatting for a scrub preview and commits the exact preview once", () => {
     const harness = numericDraftHarness("Num", { value: 0.01, step: 0.001, unit: "°/s", format: formatAngularLimit });
     harness.render(); harness.startScrub(); harness.moveScrub(4);

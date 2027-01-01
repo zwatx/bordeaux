@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { planPath } from "../src/core/planners/planPath";
 import { DEFAULT_CONSTRAINTS, blankPath, createStarterProject, newRobot } from "../src/core/project/defaults";
-import { limitsAboveRobot, shownPathLimits } from "../src/core/project/pathLimits";
+import { limitsAboveRobot } from "../src/core/project/pathLimits";
 import { effectivePathConstraints, robotLimitCeilings } from "../src/core/robotLimits";
 import { driveMotorPreset } from "../src/core/motorPresets";
 import { createNamedProjectSelection } from "../src/electron/projectCreation";
@@ -66,10 +66,6 @@ describe("limits nobody has typed", () => {
     project.paths.push(blankPath("New path 2", project.robot));
     const stored = structuredClone(project.paths);
     expect(limitsAboveRobot({ ...project, robot })).toEqual([]);
-    // The boxes show what planning uses.
-    const [first] = project.paths, shown = shownPathLimits(first.constraints, robotLimitCeilings(robot)), planned = effectivePathConstraints(first.constraints, robot);
-    expect(shown.maxVel).toBe(planned.maxVel); expect(shown.maxAngVel).toBe(planned.maxAngVel);
-    expect(shown.maxAccel).toBe(Math.min(planned.maxAccel, planned.maxDecel!)); expect(shown.maxDecel).toBe(shown.maxAccel);
     expect(project.paths).toEqual(stored);
   });
 
@@ -82,7 +78,6 @@ describe("limits nobody has typed", () => {
     const project = createStarterProject(), robot = weakRobot(), maxVel = DEFAULT_CONSTRAINTS.maxVel + 0.3;
     project.paths[0].constraints = { ...project.paths[0].constraints, maxVel };
     expect(limitsAboveRobot({ ...project, robot })).toEqual([{ pathId: project.paths[0].id, key: "maxVel", value: maxVel, ceiling: robotLimitCeilings(robot).maxVel }]);
-    expect(shownPathLimits(project.paths[0].constraints, robotLimitCeilings(robot)).maxVel).toBe(maxVel);
     expect(project.paths[0].constraints.maxVel).toBe(maxVel);
   });
 });
