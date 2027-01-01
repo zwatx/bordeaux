@@ -9,9 +9,7 @@ import { remapTiming, remapWaypointIndices } from "./optimizedTrajectory";
 import { profiledSplineOptimizationSeed } from "./profiledSpline";
 import { solveReachabilityProfile, type ReachabilityViolation } from "./reachability";
 import { applyRotationPriority } from "./rotationPriority";
-import { stable } from "./routeGeometry";
-import { fieldCollisionRange } from "./routeSafety";
-import { ACTIVE_FIELD_REFERENCE } from "../field/rebuilt2026";
+import { fieldCollisionIssues } from "./fieldCollision";
 import { applyStationaryActions, nextMovingSampleIndices } from "./stationaryActions";
 import { orderedWaypointSampleIndices } from "./waypointSamples";
 import {
@@ -62,6 +60,10 @@ export interface PlanIssue {
   measured?: number;
   limit?: number;
   unit?: string;
+  /** Field collisions: what the robot hits, and the placed waypoint (if any) no route can clear. */
+  obstacle?: string;
+  tooTall?: boolean;
+  blockedWaypoint?: number;
   /** A short fact for the field label. */
   message: string;
   /** Original planner text, for diagnostics only. */
@@ -819,27 +821,10 @@ function planPathUnchecked(input: PlannerInput, options: PlanPathOptions): PlanP
   return finish(null, bestEffort, issues);
 }
 
-/**
- * Adds a warning where the robot's footprint overlaps the field along the timed path. Timing and
- * status are unchanged; the curve is the user's to fix, by optimizing again or editing the path.
- * Only the field this check models is checked.
- */
+/** Adds a warning for each obstacle the robot hits along the timed path; the curve is the user's to fix. */
 function withFieldCollision(input: PlannerInput, result: PlanPathResult): PlanPathResult {
-  const samples = result.trajectory?.samples ?? result.bestEffort?.samples;
-  if (!samples?.length || !input.robot || (input.field !== undefined && stable(input.field) !== stable(ACTIVE_FIELD_REFERENCE))) return result;
-  let range: ReturnType<typeof fieldCollisionRange>;
-  try {
-    range = fieldCollisionRange(input.robot, samples);
-  } catch {
-    // A robot the footprint model cannot read is reported by planning itself.
-    return result;
-  }
-  if (!range) return result;
-  return { ...result, issues: sortIssues([...result.issues, {
-    code: "field-collision", severity: "warning", f0: range.f0, f1: range.f1,
-    message: "Robot hits the field",
-    detail: "The robot's footprint overlaps a wall or field element on this stretch. Optimize again or edit the path.",
-  }]) };
+  const hits = fieldCollisionIssues(input, result.trajectory?.samples ?? result.bestEffort?.samples);
+  return hits.length ? { ...result, issues: sortIssues([...result.issues, ...hits]) } : result;
 }
 
 /**
