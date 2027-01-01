@@ -4,6 +4,7 @@ import { waypointHeadingSemantics } from "../../core/math/waypointHeading";
 import { deriveHeadingGeometry } from "../../core/math/pm";
 import { clampWorldPoint, clone } from "../../core/project/defaults";
 import { alignedWaypointHandles } from "../../core/project/waypointHandles";
+import { keepLookAt, pathLookAt } from "./pathLookAt";
 import type { ControlPoint, PathDoc, RotationDirection, Waypoint } from "../../core/types";
 
 type EditablePath = PathDoc & { _selAfter?: number };
@@ -119,7 +120,7 @@ export function removeWaypoint(path: PathDoc, index: number): PathDoc {
 }
 
 export function duplicateWaypoint(path: EditablePath, index: number): EditablePath {
-  const oldCount = path.waypoints.length;
+  const oldCount = path.waypoints.length, aim = pathLookAt(path);
   const src = clone(path.waypoints[index]);
   delete src.headingTransition;
   delete src.positionName;
@@ -131,6 +132,7 @@ export function duplicateWaypoint(path: EditablePath, index: number): EditablePa
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
   const hd = autoHandles(path.waypoints, index + 1); src.prevC = hd.prevC; src.nextC = hd.nextC;
   path.waypoints[0].thetaOn = true; path.waypoints[path.waypoints.length - 1].thetaOn = true;
+  keepLookAt(path, aim);
   path._selAfter = index + 1; return path;
 }
 
@@ -239,6 +241,7 @@ export function reversePath(path: PathDoc): PathDoc {
 
 export function reorderWaypoint(path: EditablePath, from: number, to: number): EditablePath {
   const w = path.waypoints; if (to < 0 || to >= w.length || from === to) return path;
+  const aim = pathLookAt(path);
   const lastWaypoint = w[w.length - 1];
   const endpointJiggle = lastWaypoint.jiggle ? { ...lastWaypoint.jiggle } : null;
   const order = Array.from({ length: w.length }, (_, index) => index);
@@ -254,5 +257,6 @@ export function reorderWaypoint(path: EditablePath, from: number, to: number): E
   delete w[w.length - 1].headingTransition;
   remapWaypointRanges(path, indexMap);
   clearStartTurn(path);
+  keepLookAt(path, aim);
   w[0].thetaOn = true; w[w.length - 1].thetaOn = true; path._selAfter = to; return path;
 }
