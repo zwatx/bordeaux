@@ -547,8 +547,8 @@ it("keeps the linked robot code when a chosen folder has no LabVIEW project, and
   expect(f.sandbox.linkedProjectMatches(renderer.projectRef.current)).toBe(true);
   expect(f.sandbox.currentRobotEditor).toEqual({ labviewProjectPath: "Robot.lvproj" });
   expect(renderer.robotProjectState).toMatchObject({ status: "ready", operation: null, catalog: restored.catalog, bookmarkId: restored.bookmarkId, error: "" });
-  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not changed",
-    detail: "Still linked to Robot. Selected robot project: Choose a folder containing a LabVIEW .lvproj file" });
+  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not changed. Choose a folder containing a LabVIEW .lvproj file",
+    detail: "Still linked to Robot. Choose a folder containing a LabVIEW .lvproj file" });
   // A project that can't be read is refused the same way, and choosing nothing then leaves no message.
   const broken = path.join(wrong, "Broken.lvproj"); await fs.promises.writeFile(broken, "<Project>");
   await choose(broken);
@@ -568,7 +568,7 @@ it("keeps the linked robot code when a recent project is gone, and replaces it w
   await fs.promises.unlink(f.file);
   await renderer.openRecentRobotProject(recent.id);
   expect(f.sandbox.linkedLabviewProjectFile).toBe(file); expect(renderer.robotProjectState).toMatchObject({ status: "ready", catalog: { projectName: "Other" } });
-  expect(robotLinkNotice(renderer.robotProjectState)).toMatchObject({ label: "Robot code not changed" });
+  expect(robotLinkNotice(renderer.robotProjectState)).toMatchObject({ label: expect.stringMatching(/^Robot code not changed\. ./) });
   // The same failure while opening a project is that project's own missing link.
   await renderer.openRecentRobotProject(recent.id, renderer.robotRestoreGeneration.current);
   expect(renderer.robotProjectState).toMatchObject({ status: "error", catalog: null });
@@ -579,5 +579,5 @@ it("says a first choice was not linked without claiming a previous one", async (
   f.sandbox.clearLinkedRobotProject(); renderer.robotProjectState = { status: "unlinked", operation: null, catalog: null, error: "", notice: "" };
   await choose(f.root);
   expect(renderer.robotProjectState).toMatchObject({ status: "unlinked", operation: null, catalog: null });
-  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not linked", detail: "Selected robot project: Choose a folder containing a LabVIEW .lvproj file" });
+  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not linked. Choose a folder containing a LabVIEW .lvproj file", detail: "Choose a folder containing a LabVIEW .lvproj file" });
 });

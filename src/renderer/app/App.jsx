@@ -3403,7 +3403,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       h(DiagnosticBundleDialog, { getProject: materializeProject, targetSelector: '.robot-connection-diagnostics', onOpen: pushController.close, renderKey: pushController.open + ':' + pushController.phase,
         // Its trigger lives in the closed connection dialog; return to what opened that dialog instead.
         onClose: () => pushController.returnFocus() || focusIfAvailable(document.querySelector('.push-menu-trigger')) || focusIfAvailable(document.querySelector('.push-button')) }),
-      page === 'robot' && linkNotice && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: fieldNotices.filter(notice => notice.id === 'robot-link') })),
+      // Over the page, below the toolbar, so the Robot page does not shift.
+      page === 'robot' && linkNotice && h('div', { className: 'field-notices', style: { top: 52 } }, h(FieldStatus, { notices: fieldNotices.filter(notice => notice.id === 'robot-link') })),
       page === 'robot'
         ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.

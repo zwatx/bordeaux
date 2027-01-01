@@ -26,9 +26,10 @@ export function choosingRobotCode<T extends RobotCodeState>(state: T): T {
 export function keepRobotCode<T extends RobotCodeState>(state: T, linkError = ""): T {
   return { ...state, ...state.kept, operation: null, kept: undefined, linkError };
 }
-/** The notice for a choice that was not used, or null. */
+/** The notice for a choice that was not used, or null. Its one visible line already says why. */
 export function robotLinkNotice(state: RobotCodeState): { label: string; detail: string } | null {
   if (!state.linkError) return null;
-  return state.catalog ? { label: "Robot code not changed", detail: `Still linked to ${state.catalog.projectName || "the previous project"}. ${state.linkError}` }
-    : { label: "Robot code not linked", detail: state.linkError };
+  const reason = state.linkError.replace(/^Selected robot project: /, "");
+  return state.catalog ? { label: `Robot code not changed. ${reason}`, detail: `Still linked to ${state.catalog.projectName || "the previous project"}. ${reason}` }
+    : { label: `Robot code not linked. ${reason}`, detail: reason };
 }
