@@ -59,6 +59,8 @@ function geometryRepair(path: PathDoc, finding: PathAnalysisFinding, direction: 
   const index = finding.sample.nearestWaypointIndex;
   if (index <= 0 || index >= repaired.waypoints.length - 1) return null;
   const waypoint = repaired.waypoints[index];
+  // A robot part is on a point here. Moving the robot would take it off, which is the user's call.
+  if (waypoint.place) return null;
   const moved = clampWorldPoint({ x: waypoint.x, y: waypoint.y + direction * Math.min(1.6, FIELD_H * 0.2) });
   const dx = moved.x - waypoint.x;
   const dy = moved.y - waypoint.y;

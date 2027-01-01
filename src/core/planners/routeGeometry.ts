@@ -1,9 +1,11 @@
 import { sample } from "../math/geometry";
 import { clone } from "../project/defaults";
+import { headingIgnoresCurve } from "../project/partPlacement";
 import { normalizeWaypoints } from "../project/normalize";
 import { alignedWaypointHandles } from "../project/waypointHandles";
 import type { ConstraintRange, PathDoc, PlannerInput, RouteGeometry, Waypoint } from "../types";
 import { ACTIVE_FIELD_REFERENCE } from "../field/rebuilt2026";
+import { waypointLabel } from "./placementIssues";
 
 export const MAX_ROUTE_KNOTS = 161;
 /** Samples per segment used to place a zone end by distance when Apply adds or removes waypoints. */
@@ -26,6 +28,10 @@ export function routeUnsupportedReason(input: PlannerInput): string | undefined 
   if (input.path.waypoints.length > MAX_ROUTE_KNOTS) return `Route search supports at most ${MAX_ROUTE_KNOTS} waypoints.`;
   if (task.waypoints.slice(0, -1).some((w) => (w.segType ?? "bezier") !== "bezier")) return "Route search currently supports Bézier segments; straight, arc and clothoid semantics are not converted.";
   if (task.waypoints.some((w) => w.jiggle)) return "Route search does not yet support jiggle actions.";
+  // A part stays on its point only while the heading there does, and a new curve turns a robot that follows it or that
+  // is between two headings. Keeping those would take a search that moves the robot too.
+  const loose = input.path.waypoints.findIndex((waypoint, index) => waypoint.place && !headingIgnoresCurve(input.path, index, input.robot));
+  if (loose >= 0) return `Optimize can't keep the robot part on its point at ${waypointLabel(loose, input.path.waypoints.length)}, because the heading there depends on the curve. Set a heading there first.`;
   return undefined;
 }
 

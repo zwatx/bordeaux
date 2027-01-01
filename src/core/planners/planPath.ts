@@ -10,6 +10,7 @@ import { profiledSplineOptimizationSeed } from "./profiledSpline";
 import { solveReachabilityProfile, type ReachabilityViolation } from "./reachability";
 import { lookAtNotes, type LookAtNote } from "./lookAtNotes";
 import { applyRotationPriority } from "./rotationPriority";
+import { placementMisses } from "./placementIssues";
 import { fieldCollisionIssues } from "./fieldCollision";
 import { applyStationaryActions, nextMovingSampleIndices } from "./stationaryActions";
 import { orderedWaypointSampleIndices } from "./waypointSamples";
@@ -47,6 +48,7 @@ export type PlanIssueCode =
   | "look-at-speed"
   | "jerk"
   | "field-collision"
+  | "robot-part"
   | "optimization-review"
   | "planner";
 
@@ -66,6 +68,8 @@ export interface PlanIssue {
   obstacle?: string;
   tooTall?: boolean;
   blockedWaypoint?: number;
+  /** A robot part off its point: the part's name, absent when this robot doesn't have it. `measured` is how far off. */
+  part?: string;
   /** A short fact for the field label. */
   message: string;
   /** Original planner text, for diagnostics only. */
@@ -565,6 +569,8 @@ function diagnosticIssues(
       });
       continue;
     }
+    // Placement is measured on the plan itself, where its part and distance are known (placementPlanIssues).
+    if (diagnostic.path.endsWith(".place")) continue;
     if (waypoint !== undefined && /\.(turnInPlace|jiggle)$/.test(diagnostic.path)) {
       const jiggle = diagnostic.path.endsWith(".jiggle");
       const f = locator.waypointFraction(waypoint);
@@ -636,6 +642,16 @@ function stationaryHeadingIssues(input: PlannerInput, moving: PlannerResult): Va
     }
   });
   return diagnostics;
+}
+
+/** Parts of the robot that the plan doesn't put on their points. */
+function placementPlanIssues(input: PlannerInput, strict: PlannerResult): PlanIssue[] {
+  const locator = locatorFor(input.path.waypoints.length, strict);
+  return placementMisses(input.path, input.robot, strict).map(({ waypoint, part, missM }) => {
+    const f = locator.waypointFraction(waypoint);
+    return { code: "robot-part", severity: "error", f0: f, f1: f, waypoint, segment: Math.min(waypoint, Math.max(0, input.path.waypoints.length - 2)),
+      ...(part === undefined ? { message: "Robot part is missing" } : { part, measured: missM, unit: "m", message: `${part} misses its point` }) };
+  });
 }
 
 /** Soft reachability, heading and stationary post-passes, then localization. */
@@ -776,6 +792,7 @@ function planPathUnchecked(input: PlannerInput, options: PlanPathOptions): PlanP
   if (strict?.optimization?.fallback && !strict.diagnostics.some((issue) => issue.severity === "error")) {
     issues.push(wholePath("planner-fallback", "Fallback timing, export blocked", strict.optimization.fallbackReason, "warning"));
   }
+  if (strict) issues.push(...placementPlanIssues(plannerInput, strict));
   let analysis: BestEffortAnalysis | null = null;
   try {
     analysis = analyzeBestEffort(plannerInput, strict);

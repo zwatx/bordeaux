@@ -9,6 +9,7 @@ import {
 import { profiledSplinePlanner } from "./profiledSpline";
 import { addJerkDiagnostics } from "./jerkDiagnostics";
 import { addAngularLimitDiagnostics } from "./angularConstraints";
+import { addPlacementDiagnostics } from "./placementIssues";
 import { applyStationaryActions } from "./stationaryActions";
 import { applyRotationPriority, headingTransitionIntervalMask } from "./rotationPriority";
 import { physicalPlannerInput, electricalConfigurationError } from "../robotLimits";
@@ -339,7 +340,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
               }],
             };
           }
-          return addAngularLimitDiagnostics(path, addJerkDiagnostics(path, applyStationaryActions(path, rotated, robot)));
+          return addPlacementDiagnostics(path, robot, addAngularLimitDiagnostics(path, addJerkDiagnostics(path, applyStationaryActions(path, rotated, robot))));
         }
 
         const optimization = rotated.optimization ?? generated.optimization!;
@@ -413,7 +414,7 @@ function validatedPlanner(id: TrajectoryPlannerId): TrajectoryPlanner {
           }
         }
       }
-      return addAngularLimitDiagnostics(path, addJerkDiagnostics(path, applyStationaryActions(path, rotated, robot)));
+      return addPlacementDiagnostics(path, robot, addAngularLimitDiagnostics(path, addJerkDiagnostics(path, applyStationaryActions(path, rotated, robot))));
     },
   };
 }
