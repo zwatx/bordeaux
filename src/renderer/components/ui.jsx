@@ -481,6 +481,7 @@ import { filterPickerItems } from "../lib/pickerSearch";
         },
         cancel: finish });
     };
+    const type = (e) => { cancelEdit.current = false; typed.current = true; setEdit(e.target.value); if (error) setError(''); };
     const shown = atCeiling ? ceiling : value;
     const displayValue = typeof shown === 'number' ? UnitPrefs.fromCanonical(shown, unit, imperialUnit) : shown;
     const disp = scrub != null ? format(UnitPrefs.fromCanonical(scrub, unit, imperialUnit))
@@ -495,7 +496,9 @@ import { filterPickerItems } from "../lib/pickerSearch";
         h('input', {
           id, ref, className: 'numinput', value: disp, inputMode: 'decimal', 'aria-describedby': [unit && id + '-unit', capped && id + '-cap', error && id + '-error'].filter(Boolean).join(' ') || undefined,
           'data-project-draft': projectDraft ? true : undefined, 'aria-invalid': !!error,
-          onChange: (e) => { cancelEdit.current = false; typed.current = true; setEdit(e.target.value); if (error) setError(''); },
+          onChange: type,
+          // React sends no change for text identical to what is shown, such as 3 typed over a shown ceiling of 3.
+          onInput: atCeiling ? type : undefined,
           onFocus: (e) => { cancelEdit.current = false; if (edit == null) typed.current = false; if (edit == null) setEdit(typeof displayValue === 'number' ? String(displayValue) : displayValue); requestAnimationFrame(() => { if (document.activeElement === e.target) e.target.select(); }); },
           // Tab during a scrub leaves the value to the scrub's release or cancellation.
           onBlur: (e) => { if (scrubbing.current) return; const committed = cancelEdit.current || edit == null || commitEdit(e.target.value); cancelEdit.current = false; if (committed) setEdit(null); },

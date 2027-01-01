@@ -270,6 +270,16 @@ describe("renderer numeric drafts", () => {
     expect(visit("3")).toHaveBeenCalledExactlyOnceWith(3);
   });
 
+  it("fixes the limit when the typed text is the same as the shown ceiling, which React reports only as input", () => {
+    const harness = numericDraftHarness("Num", { value: 4.2, ceiling: 3, appDefault: 4.2 });
+    let input = harness.render();
+    (input.props.onFocus as Function)({ target: { select() {} } }); input = harness.render();
+    expect(input.props.value).toBe("3");
+    (input.props.onInput as Function)({ target: { value: "3" } }); input = harness.render();
+    (input.props.onBlur as Function)({ target: { value: input.props.value } });
+    expect(harness.onChange).toHaveBeenCalledExactlyOnceWith(3);
+  });
+
   it("uses angular formatting for a scrub preview and commits the exact preview once", () => {
     const harness = numericDraftHarness("Num", { value: 0.01, step: 0.001, unit: "°/s", format: formatAngularLimit });
     harness.render(); harness.startScrub(); harness.moveScrub(4);
