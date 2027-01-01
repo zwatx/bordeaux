@@ -507,10 +507,10 @@ app.whenReady().then(async () => {
     assert.equal(await enterVelocity(String(maxVelocityBefore)), maxVelocityBefore);
     check('numeric text commits respect bounds and reject nonfinite, malformed, and empty values');
     assert.deepEqual(await evaluate(() => [...document.querySelectorAll('.toolrail-b')].map((button) => button.getAttribute('aria-label'))),
-      ['Select / move', 'Place waypoint', 'Rotation target', 'Place command', 'Zone']);
+      ['Select / move', 'Place waypoint', 'Rotation target', 'Place command', 'Zone', 'Look at a point']);
     await pointerClick('[aria-label="Place waypoint"]');
     await evaluate(() => document.activeElement.blur());
-    for (const code of ['6', 'b']) {
+    for (const code of ['7', 'b']) {
       await key(code);
       assert.equal(await evaluate(() => document.querySelector('.toolrail-b.on').getAttribute('aria-label')), 'Place waypoint');
     }
@@ -1675,7 +1675,7 @@ app.whenReady().then(async () => {
       assert.equal(selected, true);
     };
     await wait(() => evaluate(() => document.querySelector('.field-issue-badge[role="button"]')), 'interactive located problem');
-    for (const toolName of ['Select / move','Place waypoint','Rotation target','Place command','Zone']) {
+    for (const toolName of ['Select / move','Place waypoint','Rotation target','Place command','Zone','Look at a point']) {
       await pointerClick('.toolrail [aria-label="' + toolName + '"]');
       for (const modifiers of [[], ['shift']]) {
         await hitProblemPart('path', modifiers);
@@ -1698,7 +1698,7 @@ app.whenReady().then(async () => {
     assert.equal(await evaluate(() => document.querySelector('.pt-play')?.getAttribute('aria-label')), 'Play trajectory', 'Space does not start playback');
     await key('Escape');
     assert.equal(await evaluate(() => Boolean(document.querySelector('.pp-problem'))), false);
-    assert.equal(await evaluate(() => document.querySelector('.toolrail-b[aria-pressed="true"]')?.getAttribute('aria-label')), 'Zone', 'Owned Escape does not change the tool');
+    assert.equal(await evaluate(() => document.querySelector('.toolrail-b[aria-pressed="true"]')?.getAttribute('aria-label')), 'Look at a point', 'Owned Escape does not change the tool');
     await key('Enter');
     for (const [width,height] of [[1440,900],[1100,720]]) {
       win.setContentSize(width,height); await delay(150);

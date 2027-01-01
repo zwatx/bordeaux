@@ -86,6 +86,8 @@ Trajectories use shared, physics-aware timing. Playback, routines and export all
 
 For swerve paths, drag the start heading arrow or edit **Initial robot facing**. Facing is independent of travel direction. Editing facing while tangent or look-at mode is active switches only the first segment to manual facing. Tank heading follows the tangent.
 
+To keep the robot facing a point, such as a HUB, for the whole path, choose **Look at a point** (`6` or `L`) and click the point on the field. A click anywhere on a HUB picks its center. The point stays on the field: drag it to move it, or Shift-click it to stop looking at it. The path's **Facing** shows the same setting, and choosing another facing there also turns it off. Waypoint headings and rotation targets are kept for then, and waypoints you add later look at the same point. One segment can still have its own facing. If the robot can't turn fast enough, it slows down; if it drives over the point, it turns smoothly past. Problems explains both. A tank drive can't face a point, so it has no such tool.
+
 **Entry speed** and **Exit speed** set the speed along the path at each end, within the trajectory limits. **Stop at entry** or **Stop at exit** on a waypoint sets that boundary speed to zero; remove the stop to keep moving through it.
 
 Rotation targets and waypoint arrival headings turn **Shortest** (the default), **Clockwise** or **Counterclockwise**. To carry a full turn through an intermediate target, choose the same direction on that target and on the end heading. Matching headings with an explicit direction ask for one complete revolution. A moving turn needs distance; use a stopped turn to rotate in place.

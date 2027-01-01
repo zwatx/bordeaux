@@ -73,6 +73,7 @@ jobs:
             checks: |
               scripts/verify-planning-recovery-ui.mjs
               scripts/verify-range-limits-ui.mjs
+              scripts/verify-look-at-ui.mjs
               scripts/verify-timeline-commands-ui.mjs
               scripts/verify-optimizer-ui.mjs
               scripts/verify-heading-search-ui.mjs
@@ -125,6 +126,7 @@ jobs:
       BORDEAUX_SYSTEMCORE_OUTPUT: .ui-artifacts/systemcore
       BORDEAUX_FIELD_LAYERS_UI_OUTPUT: .ui-artifacts/field-layers
       BORDEAUX_FIELD_TOUCH_UI_OUTPUT: .ui-artifacts/field-touch
+      BORDEAUX_LOOK_AT_UI_OUTPUT: .ui-artifacts/look-at
     steps:
       - uses: actions/checkout@v7
         with:

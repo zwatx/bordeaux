@@ -4,6 +4,7 @@ import { waypointHeadingSemantics } from "../../core/math/waypointHeading";
 import { deriveHeadingGeometry } from "../../core/math/pm";
 import { clampWorldPoint, clone } from "../../core/project/defaults";
 import { alignedWaypointHandles } from "../../core/project/waypointHandles";
+import { keepLookAt, pathLookAt } from "./pathLookAt";
 import type { ControlPoint, PathDoc, RotationDirection, Waypoint } from "../../core/types";
 
 type EditablePath = PathDoc & { _selAfter?: number };
@@ -119,18 +120,20 @@ export function removeWaypoint(path: PathDoc, index: number): PathDoc {
 }
 
 export function duplicateWaypoint(path: EditablePath, index: number): EditablePath {
-  const oldCount = path.waypoints.length;
+  const oldCount = path.waypoints.length, aim = pathLookAt(path), oldEnd = path.waypoints[oldCount - 1];
   const src = clone(path.waypoints[index]);
   delete src.headingTransition;
   delete src.positionName;
   delete src.positionLink; // A new, offset waypoint starts independent of the source.
   if (index === oldCount - 1) delete path.waypoints[index].jiggle;
   else delete src.jiggle;
+  if (aim && index === oldCount - 1) delete path.waypoints[index].turnInPlace; // The copy is the end now and has it.
   const next = clampWorldPoint({ x: src.x + 0.4, y: src.y + 0.4 }); src.x = next.x; src.y = next.y;
   path.waypoints.splice(index + 1, 0, src);
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
   const hd = autoHandles(path.waypoints, index + 1); src.prevC = hd.prevC; src.nextC = hd.nextC;
   path.waypoints[0].thetaOn = true; path.waypoints[path.waypoints.length - 1].thetaOn = true;
+  keepLookAt(path, aim, oldEnd);
   path._selAfter = index + 1; return path;
 }
 
@@ -239,6 +242,7 @@ export function reversePath(path: PathDoc): PathDoc {
 
 export function reorderWaypoint(path: EditablePath, from: number, to: number): EditablePath {
   const w = path.waypoints; if (to < 0 || to >= w.length || from === to) return path;
+  const aim = pathLookAt(path);
   const lastWaypoint = w[w.length - 1];
   const endpointJiggle = lastWaypoint.jiggle ? { ...lastWaypoint.jiggle } : null;
   const order = Array.from({ length: w.length }, (_, index) => index);
@@ -253,6 +257,7 @@ export function reorderWaypoint(path: EditablePath, from: number, to: number): E
   delete w[0].headingTransition;
   delete w[w.length - 1].headingTransition;
   remapWaypointRanges(path, indexMap);
+  keepLookAt(path, aim, lastWaypoint);
   clearStartTurn(path);
   w[0].thetaOn = true; w[w.length - 1].thetaOn = true; path._selAfter = to; return path;
 }

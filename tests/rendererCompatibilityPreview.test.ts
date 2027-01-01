@@ -252,7 +252,7 @@ describe("renderer application", () => {
     const app = fs.readFileSync(new URL("../src/renderer/app/App.jsx", import.meta.url), "utf8");
     const panels = fs.readFileSync(new URL("../src/renderer/components/Panels.jsx", import.meta.url), "utf8");
     expect(app).toContain("TOOL_FOR_COMMAND[command]");
-    const tools = { "tool.select": ["1", "v"], "tool.waypoint": ["2", "w"], "tool.rotation": ["3", "r"], "tool.command": ["4", "m"], "tool.zone": ["5", "c"] };
+    const tools = { "tool.select": ["1", "v"], "tool.waypoint": ["2", "w"], "tool.rotation": ["3", "r"], "tool.command": ["4", "m"], "tool.zone": ["5", "c"], "tool.lookAt": ["6", "l"] };
     for (const [command, keys] of Object.entries(tools)) for (const key of keys) {
       const code = /\d/.test(key) ? "Digit" + key : "Key" + key.toUpperCase();
       expect(commandForEvent(DEFAULT_RESOLVED_KEY_RULES, { key, code }, { pathsPage: true }, false)).toBe(command);

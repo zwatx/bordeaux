@@ -8,6 +8,7 @@ import { buildReachabilityInput, insertOptimizationBoundaries } from "./optimiza
 import { remapTiming, remapWaypointIndices } from "./optimizedTrajectory";
 import { profiledSplineOptimizationSeed } from "./profiledSpline";
 import { solveReachabilityProfile, type ReachabilityViolation } from "./reachability";
+import { lookAtNotes, type LookAtNote } from "./lookAtNotes";
 import { applyRotationPriority } from "./rotationPriority";
 import { stable } from "./routeGeometry";
 import { fieldCollisionRange } from "./routeSafety";
@@ -45,6 +46,7 @@ export type PlanIssueCode =
   | "jiggle"
   | "heading"
   | "look-at"
+  | "look-at-speed"
   | "jerk"
   | "field-collision"
   | "optimization-review"
@@ -534,7 +536,6 @@ function diagnosticIssues(
   input: PlannerInput,
   locator: PathLocator,
   localized: readonly PlanIssue[],
-  lookAtFraction: (segment: number) => number | null,
 ): PlanIssue[] {
   const issues: PlanIssue[] = [];
   const waypointCount = input.path.waypoints.length;
@@ -555,16 +556,6 @@ function diagnosticIssues(
     const identity = `${waypoint ?? "path"}:${text}`;
     if (seen.has(identity)) continue;
     seen.add(identity);
-    if (/Tracked field point/.test(text)) {
-      input.path.waypoints.slice(0, -1).forEach((waypointDoc, segment) => {
-        if (waypointDoc.segmentHeadingMode !== "lookAt") return;
-        const f = lookAtFraction(segment);
-        if (f === null) return;
-        add({ code: "look-at", severity: "error", f0: f, f1: f, segment, waypoint: segment, message: "Look-at point is on the path", detail: text });
-      });
-      if (!issues.some((issue) => issue.code === "look-at")) add(wholePath("look-at", "Look-at point is on the path", text));
-      continue;
-    }
     if (/jerk/i.test(text) || /maxJerk|maxAngJerk/.test(diagnostic.path)) {
       add({
         ...wholePath("jerk", /does not yet support/.test(text) ? "Jerk limit not supported" : "Jerk limit exceeded", text),
@@ -705,23 +696,11 @@ function analyzeBestEffort(input: PlannerInput, strict: PlannerResult | null): B
     final = rotated;
   }
 
-  const lookAtFraction = (segment: number): number | null => {
-    const target = path.waypoints[segment]?.segmentLookAt;
-    const indices = seed.waypointSampleIndices;
-    if (!target || !indices) return null;
-    let nearest: { distance: number; f: number } | null = null;
-    for (let index = indices[segment]; index <= indices[segment + 1] && index < seed.samples.length; index += 1) {
-      const point = seed.samples[index];
-      const distance = Math.hypot(point.x - target.x, point.y - target.y);
-      if (!nearest || distance < nearest.distance) nearest = { distance, f: point.f };
-    }
-    return nearest && nearest.distance < 0.05 ? nearest.f : null;
-  };
   const diagnostics = [
     ...rotated.diagnostics, ...final.diagnostics, ...(strict?.diagnostics ?? []),
     ...stationaryHeadingIssues(physicalInput, rotated),
   ];
-  issues.push(...diagnosticIssues(diagnostics, input, locator, issues, lookAtFraction));
+  issues.push(...diagnosticIssues(diagnostics, input, locator, issues));
 
   const bestEffort = usableTiming(final.samples)
     ? bestEffortFrom(final.samples)
@@ -803,7 +782,7 @@ function planPathUnchecked(input: PlannerInput, options: PlanPathOptions): PlanP
   if (analysis) issues.push(...analysis.issues);
   if (!analysis && strict) {
     const locator = locatorFor(input.path.waypoints.length, strict);
-    issues.push(...diagnosticIssues(strict.diagnostics, input, locator, issues, () => null));
+    issues.push(...diagnosticIssues(strict.diagnostics, input, locator, issues));
   }
   // A refused result always says why, even when no stage named a cause.
   if (issues.length === 0) issues.push(wholePath("planner-error", "Planner result not exportable"));
@@ -842,6 +821,24 @@ function withFieldCollision(input: PlannerInput, result: PlanPathResult): PlanPa
   }]) };
 }
 
+/** Warns where the robot drives over a point it faces, or slows down to keep facing it. Timing and status are unchanged. */
+function withLookAtNotes(input: PlannerInput, result: PlanPathResult): PlanPathResult {
+  const samples = result.trajectory?.samples ?? result.bestEffort?.samples;
+  if (!samples?.length || !input.path.waypoints.some((waypoint) => waypoint.segmentHeadingMode === "lookAt")) return result;
+  let notes: LookAtNote[];
+  try {
+    notes = lookAtNotes(canonicalPlanningInput(input).physicalInput.path, samples, input.robot?.drive === "tank");
+  } catch {
+    // Input too malformed to read is reported by planning itself.
+    return result;
+  }
+  return notes.length ? { ...result, issues: sortIssues([...result.issues, ...notes.map(({ kind, f0, f1, segment, speedMps }): PlanIssue => (
+    kind === "over-point"
+      ? { code: "look-at", severity: "warning", f0, f1, segment, message: "Drives over the point it looks at" }
+      : { code: "look-at-speed", severity: "warning", f0, f1, segment, measured: speedMps, unit: "m/s", message: "Slows down to keep looking at the point" }
+  ))]) } : result;
+}
+
 /**
  * Plans a path without ever throwing. Returns the strict planner result when
  * it is exportable; otherwise a display-only best-effort timing (soft
@@ -849,7 +846,7 @@ function withFieldCollision(input: PlannerInput, result: PlanPathResult): PlanPa
  */
 export function planPath(input: PlannerInput, options: PlanPathOptions = {}): PlanPathResult {
   try {
-    const result = withFieldCollision(input, planPathUnchecked(input, options ?? {}));
+    const result = withLookAtNotes(input, withFieldCollision(input, planPathUnchecked(input, options ?? {})));
     if (!input.path.optimizationNeedsReview) return result;
     return { ...result, issues: sortIssues([...result.issues, {
       code: "optimization-review", severity: "warning", f0: 0, f1: 1,

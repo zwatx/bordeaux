@@ -81,13 +81,13 @@ const x1 = () => saved.paths[0].waypoints[1].x;
 // Default keys: every binding runs its command, and every label shows the default key.
 async function defaultChecks(first) {
   // Tools: digits, letters, and a letter with Shift held (always accepted).
-  for (const [code, mods, label] of [['2', [], 'Place waypoint'], ['1', [], 'Select / move'], ['3', [], 'Rotation target'], ['4', [], 'Place command'], ['5', [], 'Zone'],
-    ['w', [], 'Place waypoint'], ['v', [], 'Select / move'], ['r', [], 'Rotation target'], ['m', [], 'Place command'], ['c', [], 'Zone'], ['w', ['shift'], 'Place waypoint']]) {
+  for (const [code, mods, label] of [['2', [], 'Place waypoint'], ['1', [], 'Select / move'], ['3', [], 'Rotation target'], ['4', [], 'Place command'], ['5', [], 'Zone'], ['6', [], 'Look at a point'],
+    ['w', [], 'Place waypoint'], ['v', [], 'Select / move'], ['r', [], 'Rotation target'], ['m', [], 'Place command'], ['c', [], 'Zone'], ['l', [], 'Look at a point'], ['w', ['shift'], 'Place waypoint']]) {
     await key(code, mods);
     assert.equal(await pressed(label), 'true', `${mods.join('+')} ${code} selects ${label}`);
   }
   await key('1');
-  console.log('PASS tool keys 1-5, V W R M C, Shift+W');
+  console.log('PASS tool keys 1-6, V W R M C L, Shift+W');
 
   // Grid, AprilTags, fit and the path list.
   const grid = await layer('grid');
@@ -161,7 +161,7 @@ async function defaultChecks(first) {
 
   // The shortcuts dialog lists every command from the registry, then the fixed keys.
   const expected = [
-    ['Select / move', '1 or V'], ['Place waypoint', '2 or W'], ['Place rotation', '3 or R'], ['Place command', '4 or M'], ['Create zone', '5 or C'],
+    ['Select / move', '1 or V'], ['Place waypoint', '2 or W'], ['Place rotation', '3 or R'], ['Place command', '4 or M'], ['Create zone', '5 or C'], ['Look at a point', '6 or L'],
     ['Fit field', 'F'], ['Toggle grid', 'G'], ['Toggle AprilTags', 'T'], ['Toggle path list', '\\'], ['Next pass through a point', ']'], ['Previous pass through a point', '['],
     ['Play / pause', 'Space'], ['Undo', M('Z')], ['Redo', M('Z', true) + ' or ' + M('Y')],
     ['New project', M('N')], ['Projects', M('O')], ['Open project file', M('O', true)], ['Save project and BDX files', M('S')], ['Save copy', M('S', true)],

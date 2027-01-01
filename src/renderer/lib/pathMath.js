@@ -645,12 +645,6 @@ import { deriveHeadingGeometry } from "../../core/math/pm";
       constraints: doc.constraints,
       plannerId: 'profiledSpline',
     });
-    doc.waypoints.slice(0, -1).forEach((w, segment) => {
-      if (w.segmentHeadingMode !== 'lookAt' || !w.segmentLookAt) return;
-      let nearest = Infinity;
-      for (let i = wpIdx[segment]; i <= wpIdx[segment + 1] && i < pts.length; i++) nearest = Math.min(nearest, Math.hypot(pts[i].x - w.segmentLookAt.x, pts[i].y - w.segmentLookAt.y));
-      if (nearest < 0.05) checks.push({ f: wpFrac[segment], kind: 'lookAt', level: 'error', text: 'Tracked field point lies on the driven segment' });
-    });
     if (invalidJiggle) checks.push({ f: 1, kind: 'jiggle', level: 'error', text: 'Jiggle directions must be unique and stay on the field' });
     if (unsupportedJiggle) checks.push({ f: 1, kind: 'jiggle', level: 'error', text: 'Arbitrary-direction jiggle requires swerve drive' });
     if (prof.headingCatchupFailed) checks.push({ f: 1, kind: 'rotation', level: 'error', text: 'Final heading cannot settle within the trajectory sample limit' });
