@@ -553,18 +553,11 @@ async function connectRobotProject(projectPath: string, runtime: RobotProjectRun
   };
 }
 
-async function replaceRobotProject(projectPath: string, runtime: RobotProjectRuntime) {
-  const context = projectContext();
+/** Links another project. The current link is replaced only once the new one has loaded, so a wrong choice keeps it. */
+function replaceRobotProject(projectPath: string, runtime: RobotProjectRuntime) {
   // Explicit Link/Use/recent authors a new link; existing documents keep their spelling on restore/refresh.
   // On Mac report the VI Server or open-project prerequisite during the link, even if no cache exists yet.
-  const pending = connectRobotProject(projectPath, runtime, undefined, process.platform !== "darwin", true);
-  const generation = robotConnectionGeneration;
-  try {
-    return await pending;
-  } catch (error) {
-    if (generation === robotConnectionGeneration && sameProjectContext(context, projectContext())) clearLinkedRobotProject();
-    throw error;
-  }
+  return connectRobotProject(projectPath, runtime, undefined, process.platform !== "darwin", true);
 }
 
 /** Selected exports into a project participate in the same physical lease and ownership journal as Save. */

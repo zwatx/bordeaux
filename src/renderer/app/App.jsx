@@ -57,7 +57,7 @@ import { focusIfAvailable } from "../lib/focusReturn";
 import { withRefreshFailure } from "../lib/commandIndex";
 import { clearCommandPick, commandPickRequest, retireCommandPick } from "../lib/commandPick";
 import { commitFocusedDraft, enqueuePersistenceAfterPreflight, flushFocusedProjectDraft, hasProjectInputDraft, noteProjectDraftInput, projectFolderName, projectPersistenceStayedCurrent } from "../lib/draftPersistence";
-import { reconcileSavedRobotLink, withRobotLink } from "../lib/projectRobotLink";
+import { choosingRobotCode, keepRobotCode, reconcileSavedRobotLink, robotLinkNotice, withRobotLink } from "../lib/projectRobotLink";
 import { deployTargetEndpoint } from "../lib/systemcoreDeployTarget";
 import { UnitPrefs } from "../lib/unitPreferences";
 import {
@@ -627,29 +627,30 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         setRobotProjectState((current) => ({ ...current, status: 'error', error: 'Robot project linking is available in the Bordeaux desktop app.' }));
         return;
       }
-      const generation = ++robotRestoreGeneration.current, prior = robotProjectState;
-      setRobotProjectState((current) => ({ ...current, status: 'loading', operation: 'scan', error: '', notice: '' }));
+      const generation = ++robotRestoreGeneration.current;
+      setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {
           if (robotRestoreGeneration.current !== generation) return;
           const result = await window.bordeauxAPI.linkRobotProject(sessionContext.current);
           if (robotRestoreGeneration.current !== generation) return;
           if (!result) {
-            setRobotProjectState(prior);
+            setRobotProjectState((current) => keepRobotCode(current));
             return;
           }
           applyRobotProjectConnection(result);
         });
       } catch (error) {
         if (robotRestoreGeneration.current !== generation) return;
-        setRobotProjectState((current) => ({ ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) }));
+        setRobotProjectState((current) => keepRobotCode(current, operationErrorMessage(error)));
       }
-    }, [persistenceQueue, applyRobotProjectConnection, robotProjectState]);
+    }, [persistenceQueue, applyRobotProjectConnection]);
 
     const openRecentRobotProject = useCallback(async (id, expectedGeneration) => {
       if (!window.bordeauxAPI || typeof window.bordeauxAPI.openRecentRobotProject !== 'function') return;
+      // With a generation, this restores the opened project's own saved link; without one, the user chose another.
       const generation = expectedGeneration == null ? ++robotRestoreGeneration.current : expectedGeneration;
-      setRobotProjectState((current) => ({ ...current, status: 'loading', operation: 'scan', error: '', notice: '' }));
+      setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {
           if (robotRestoreGeneration.current !== generation) return;
@@ -659,7 +660,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         });
       } catch (error) {
         if (robotRestoreGeneration.current !== generation) return;
-        setRobotProjectState((current) => ({ ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) }));
+        setRobotProjectState((current) => expectedGeneration == null ? keepRobotCode(current, operationErrorMessage(error))
+          : { ...current, status: 'error', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: operationErrorMessage(error) });
       }
     }, [persistenceQueue, applyRobotProjectConnection]);
 
@@ -2441,7 +2443,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setApplyError('');
       history.clear();
       updateDirty(Boolean(origin));
-      setRobotProjectState((current) => ({ ...current, status: 'unlinked', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: '', notice: '' }));
+      setRobotProjectState((current) => ({ ...current, status: 'unlinked', operation: null, catalog: null, integration: null, bookmarkId: null, suggestion: null, error: '', notice: '', linkError: '' }));
       // The desktop restores robot code per project session; a host without sessions (the SystemCore) has one command list.
       if (window.bordeauxAPI?.restoreProjectRobotCode && (session?.context || !lifecycle)) void restoreRobotCode(session?.context ?? null, robotGeneration);
       else if (next.editor && next.editor.robotProjectBookmarkId) void openRecentRobotProject(next.editor.robotProjectBookmarkId, robotGeneration);
@@ -3342,7 +3344,10 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const routineFlipPlan = routineFlipSource && routineFlipSummary(project, routineFlipSource);
     const bandActions = { ...inspActions, renamePath: (name) => renamePath(activeIdx, name), setRangeEnd, addRangeAt, addSlowZone, moveRangeHandle, addMarkerAt, addWaypoint, escapeSelection, setWaypointPositionLink, openPointLinks };
     const selNode = (page === 'auto' && routineSel) ? AUTO.findNode(routine, routineSel) : null;
+    const linkNotice = robotLinkNotice(robotProjectState);
     const fieldNotices = [
+      linkNotice && { id: 'robot-link', error: true, ...linkNotice,
+        action: { label: 'Dismiss', onClick: () => setRobotProjectState((current) => ({ ...current, linkError: '' })) } },
       bdxNotice && { id: 'bdx-export', label: bdxNotice.kind === 'routine' ? 'Routine exported' : 'BDX exported', detail: bdxNotice.detail, autoDismissMs: 5000, dismissKey: bdxNotice,
         action: { label: 'Dismiss', onClick: () => setBdxNotice((current) => current === bdxNotice ? '' : current) } },
       exportError && { id: 'export', error: true, label: 'Export failed', detail: exportError,
@@ -3387,6 +3392,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       h(DiagnosticBundleDialog, { getProject: materializeProject, targetSelector: '.robot-connection-diagnostics', onOpen: pushController.close, renderKey: pushController.open + ':' + pushController.phase,
         // Its trigger lives in the closed connection dialog; return to what opened that dialog instead.
         onClose: () => pushController.returnFocus() || focusIfAvailable(document.querySelector('.push-menu-trigger')) || focusIfAvailable(document.querySelector('.push-button')) }),
+      page === 'robot' && linkNotice && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: fieldNotices.filter(notice => notice.id === 'robot-link') })),
       page === 'robot'
         ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.
@@ -3404,7 +3410,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
                 h(Panels.ViewControls, { zoomPct, zoomBy, onFit, showGrid, setShowGrid, showTags, setShowTags })),
               // Pending plans are loading; anything else blocking the preview is a fact with its reason, never "Planning…".
               status: h(React.Fragment, null,
-                (bdxNotice || exportError) && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: fieldNotices.filter(notice => ['bdx-export', 'export'].includes(notice.id)) })),
+                (bdxNotice || exportError || linkNotice) && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: fieldNotices.filter(notice => ['bdx-export', 'export', 'robot-link'].includes(notice.id)) })),
                 run.blocked && h('div', { className: 'routine-status ' + (run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'planning' : 'error'), role: run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'status' : 'alert' },
                 h('span', { className: 'routine-status-icon' }, h(UI.Icon, { name: run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'route' : 'info', size: 14 })),
                 h('div', { className: 'routine-status-copy' },

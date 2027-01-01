@@ -7,14 +7,14 @@ import { expect, it, vi } from 'vitest';
 import { ProjectChip } from '../src/renderer/components/ProjectChip';
 import { emptyCatalogFact, withRefreshFailure } from '../src/renderer/lib/commandIndex';
 import { createPersistenceQueue } from '../src/renderer/lib/projectLifecycle';
-import { withRobotLink } from '../src/renderer/lib/projectRobotLink';
+import { choosingRobotCode, keepRobotCode, withRobotLink } from '../src/renderer/lib/projectRobotLink';
 import { createDemoProject } from '../src/core/project/defaults';
 
 const gate = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 function callbacks() {
   const source = fs.readFileSync('src/renderer/app/App.jsx', 'utf8');
   const ast = ts.createSourceFile('App.jsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-  const sandbox = { useCallback: fn => fn, withRobotLink, withRefreshFailure, persistenceQueue: createPersistenceQueue(),
+  const sandbox = { useCallback: fn => fn, withRobotLink, choosingRobotCode, keepRobotCode, withRefreshFailure, persistenceQueue: createPersistenceQueue(),
     robotRestoreGeneration: { current: 0 }, sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
     projectRef: { current: createDemoProject() }, robotProjectState: { status: 'missing', suggestion: { id: 'proposal', name: 'Robot.lvproj' } },
     window: { bordeauxAPI: { linkRobotProject: vi.fn(), openRecentRobotProject: vi.fn(), useSuggestedRobotCode: vi.fn(), refreshRobotProject: vi.fn(), buildRobotCatalog: vi.fn() } },
@@ -58,7 +58,7 @@ it('does not start a queued selection after its document was replaced', async ()
 it('preserves Missing and its suggestion after native picker cancellation', async () => {
   const s = callbacks(), prior = s.robotProjectState;
   s.window.bordeauxAPI.linkRobotProject.mockResolvedValue(null);
-  await s.linkRobotProject(); expect(s.robotProjectState).toEqual(prior);
+  await s.linkRobotProject(); expect(s.robotProjectState).toMatchObject({ ...prior, operation: null, linkError: '' });
 });
 
 // Review N6: catalog work outlives the closed menu, so the chip announces it.
