@@ -300,8 +300,8 @@ describe('production editing planning adapter', () => {
       const pending = h.render(changed); expect(pending.error).toBeNull(); expect(pending.issues).toEqual([]);
       h.restore(); pending.retry(); h.render(); h.reply(); h.render(); h.reply(); const recovered = h.render();
       expect(recovered.ready).toBe(true); expect(recovered.error).toBeNull();
-      // The fixture crosses a field element, which is a warning, not a failure.
-      expect(recovered.issues.map((issue: any) => issue.code)).toEqual(['field-collision']); h.cleanup();
+      // The fixture crosses field elements, which are warnings, not failures.
+      expect(new Set(recovered.issues.map((issue: any) => issue.code + ':' + issue.severity))).toEqual(new Set(['field-collision:warning'])); h.cleanup();
     });
   }
 });

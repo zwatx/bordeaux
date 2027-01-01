@@ -55,6 +55,8 @@ import {
   pathScope, undoScopes, withLibraryFields,
 } from "../lib/undoHistory";
 import { AUTO } from "../lib/routineModel";
+import { collisionFact, collisionsOf, pathExportNotice, routineCollisionIssues } from "../lib/pathExportText";
+import { routinePathIds } from "../../core/routineChildren";
 import { captureArrangement, moveFolder, movePaths } from "../lib/libraryOrder";
 import { focusIfAvailable } from "../lib/focusReturn";
 import { withRefreshFailure } from "../lib/commandIndex";
@@ -148,6 +150,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   // Field selection is near-white: "what you're touching" without competing with alliance colors or the speed ramp.
   const ACCENT = 'oklch(0.95 0.004 106)';
 
+  const NO_COLLISIONS = [];
   const PENDING_PATH_PREVIEW = {
     sample: { pts: [], length: 0 },
     prof: { totalTime: 0 },
@@ -221,7 +224,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   }
   /** One displayed result owns the field, timeline and transient problem selection. */
   function PathWorkspace({ rootRef, children, editStore, previewer, doc, derived, derivedPath, robot, field, plannerId, actions, sel, playbackStore,
-    issues = [], timingPending = false, stale = false, flushDraft, metric }) {
+    issues = [], timingPending = false, stale = false, flushDraft, metric, problemRequest = null }) {
     const { draft, displayed, interactionReady } = useEditPreview({ editStore, previewer, doc, derived, derivedPath, robot, field, plannerId, request: true, timingPending });
     // Authored values follow the live draft; timing follows what the field shows for it.
     const source = draft || doc;
@@ -306,6 +309,13 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (current.timed && !current.tl.empty) playbackStore.seek(tAtF(current.tl, shownIssues[index].f0));
       return true;
     };
+    // "Show path" from a save, export or routine warning opens the path's problem once its own timing has arrived.
+    useEffect(() => {
+      if (!problemRequest || timingPending) return;
+      problemRequest.done();
+      const index = shownIssues.findIndex((item) => item.severity === 'error');
+      if (shownIssues.length) selectIssue(index < 0 ? Math.max(0, shownIssues.findIndex((item) => item.code === 'field-collision')) : index);
+    }, [problemRequest, timingPending, shownIssues]);
     // "Slow here" is offered only after the planner confirms a zone that clears the selected problem. Any change to the
     // path's plan brings a new list, which ends the selection and its check.
     const [slowCheck, setSlowCheck] = useState(null);
@@ -514,6 +524,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     else if (!robotProjectState.operation) robotCatalogFingerprint.current = null;
     const [exportError, setExportError] = useState('');
     const [bdxNotice, setBdxNotice] = useState('');
+    // What the last Save did with the path files. `seen` retires its notice; a left-out path stays on the project chip.
+    const [saveReport, setSaveReport] = useState(null);
+    const [problemRequest, setProblemRequest] = useState(null);
     // A candidate that could not be applied is its own fact, never an export failure.
     const [applyError, setApplyError] = useState('');
     const [projectLocation, setProjectLocation] = useState(null);
@@ -1181,9 +1194,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // Library time is the strict trajectory's; display-only best-effort timing never counts.
     const selectedOutcome = useMemo(() => {
       if (editing.pending) return { status: 'pending' };
-      return editing.ready ? { status: 'ready', seconds: editing.trajectory.totalTimeS, ends: trajectoryEnds(editing.trajectory) }
+      return editing.ready ? { status: 'ready', seconds: editing.trajectory.totalTimeS, ends: trajectoryEnds(editing.trajectory), collisions: collisionsOf(editing.issues) }
         : { status: 'error', message: editingErrorMessage || 'This path has a problem.' };
-    }, [editing.pending, editing.ready, editing.trajectory, editingErrorMessage]);
+    }, [editing.pending, editing.ready, editing.trajectory, editing.issues, editingErrorMessage]);
     useEffect(() => {
       libraryDurations.update(
         { paths: project.paths, robot, field: project.field, plannerId, currentPath: doc, currentKey: planningKey },
@@ -2201,7 +2214,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     useEffect(() => { routinePlaybackStore.reset(); routinePlaybackStore.setTotal(run.total); }, [routinePlaybackStore, run]);
     // Choices belong to one routine in one project.
     useEffect(() => { setRoutineOutcomes({}); setRoutinePasses({}); }, [projectKey, routine.id]);
-    const routineIssues = useMemo(() => (page === 'auto' ? AUTO.analyze(routine, project.paths, robotProjectState.catalog) : []), [page, routine, project.paths, robotProjectState.catalog]);
+    const routineIssues = useMemo(() => (page === 'auto' ? [...AUTO.analyze(routine, project.paths, robotProjectState.catalog), ...routineCollisionIssues(routine, times)] : []),
+      [page, routine, project.paths, robotProjectState.catalog, times]);
     useEffect(() => { if (page !== 'plan') playbackStore.pause(); if (page !== 'auto') routinePlaybackStore.pause(); }, [page, playbackStore, routinePlaybackStore]);
 
     const stepCount = (count, noun = 'step') => count + ' ' + noun + (count === 1 ? '' : 's');
@@ -2330,6 +2344,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       openInEditor: (id) => {
         const idx = project.paths.findIndex((path) => path.id === id); if (idx < 0) return;
         setActive(idx); setPage('plan');
+        if (times[id]?.collisions) requestProblem(id);
       },
       // A pose jump's fix: link the next path's start to the previous path's end, as Paths links points (its start
       // and any points already linked to it move there), named like a new shared point. One project Undo step.
@@ -2440,6 +2455,15 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setComparison(null);
       void optimizer.start(doc.id, deadline);
     };
+    /** "Find a way around" on a field collision: the ordinary search, in the panel that shows its progress and result. */
+    const findWayAround = () => {
+      if (!flushProjectDraft()) return;
+      chooseOptimizationTab('path');
+      setInspectorOpen(false);
+      setOptimizationOpen(true);
+      // A finished search of this same path is offered again rather than repeated.
+      if (!currentSearch?.value?.finalTrajectory) startOptimization('common');
+    };
     /**
      * Applies one result of the last search, 'shape' or 'candidate', by writing its curve into the path as one
      * undoable edit. Waypoints the route adds are flagged so a later Optimize may move or remove them.
@@ -2498,7 +2522,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       playbackStore.reset();
       routinePlaybackStore.reset();
       setExportError('');
-      setBdxNotice('');
+      setBdxNotice(''); setSaveReport(null); setProblemRequest(null);
       setApplyError('');
       history.clear();
       updateDirty(Boolean(origin));
@@ -2786,19 +2810,20 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const sequence = ++exportSequence.current, epoch = documentEpoch.current;
       exportJobs.current.add(sequence);
       setBdxPending(true);
-      const decide = (failure) => {
+      const decide = (failure, report = null) => {
         exportJobs.current.delete(sequence);
         if (epoch !== documentEpoch.current) return;
         setBdxPending(exportJobs.current.size > 0);
         if (sequence < exportShown.current) return;
         exportShown.current = sequence;
         bdxSaveFailure.current = failure;
+        setSaveReport(report);
         const current = saveStateRef.current;
         if (current.status === 'saved' || current.status === 'draft' || (current.status === 'error' && current.retryExport)) {
           setSaveState(failure ? { status: 'error', ...failure, retryExport: true } : { status: 'saved', error: '' });
         }
       };
-      void Promise.resolve(saving).then((result) => decide(result?.exportError ? { error: result.exportError, exportDetails: result.exportDetails || null } : null),
+      void Promise.resolve(saving).then((result) => decide(result?.exportError ? { error: result.exportError, exportDetails: result.exportDetails || null } : null, result?.exportReport),
         (error) => { const cause = operationErrorMessage(error); decide({ error: 'Project saved; BDX files were not updated. ' + cause, exportDetails: { cause, partial: false } }); });
     }, [setSaveState]);
     // Every explicit save (⌘S, native menu, chip, Retry, the Save copy picker fallback) stops here until startup has settled
@@ -2848,6 +2873,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           if (result && result.canceled) { cancelled(); return; }
           if (result?.saved) {
             bdxSaveFailure.current = result.exportError ? { error: result.exportError, exportDetails: result.exportDetails || null } : null;
+            setSaveReport(result.exportReport || null);
             savedSource(result.location, result.canonicalProject);
           }
         } catch (error) {
@@ -3107,6 +3133,20 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
+    const requestProblem = (pathId) => {
+      const request = { pathId, done: () => setProblemRequest((current) => current === request ? null : current) };
+      setProblemRequest(request);
+    };
+    /** Opens a path from a save or export warning, at the problem it names. */
+    const showPathNow = useRef(null);
+    showPathNow.current = (pathId) => {
+      const index = projectRef.current.paths.findIndex((path) => path.id === pathId);
+      if (index < 0 || !flushProjectDraft()) return;
+      // A compared route on the field would stand in for this path's own problems.
+      setComparison(null); setActive(index); setPage('plan');
+      requestProblem(pathId);
+    };
+    const showPath = useCallback((pathId) => showPathNow.current(pathId), []);
     const onExportBdx = useCallback(async (pathId) => {
       if (!flushProjectDraft()) return;
       if (!window.bordeauxAPI?.exportBdx) { setExportError('BDX export is available in the Bordeaux desktop app.'); return; }
@@ -3116,7 +3156,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setRobotProjectState((current) => ({ ...current, operation: 'export' }));
       try {
         const result = await window.bordeauxAPI.exportBdx(materializeProject(), selected);
-        if (result?.exported) setBdxNotice({ detail: 'Saved ' + result.relativePath + ', ' + countOf(result.sampleCount, 'sample') + ', ' + countOf(result.eventCount, 'event') + '. Local export complete; robot code checks compatibility before execution.' });
+        if (result?.showPathId) showPath(result.showPathId);
+        if (result?.exported) setBdxNotice({ collisions: result.collisions, detail: 'Saved ' + result.relativePath + ', ' + countOf(result.sampleCount, 'sample') + ', ' + countOf(result.eventCount, 'event') + '. Local export complete; robot code checks compatibility before execution.' });
       } catch (error) { setExportError(operationErrorMessage(error)); }
       finally { setRobotProjectState((current) => ({ ...current, operation: null })); }
     }, [flushProjectDraft, materializeProject]);
@@ -3130,10 +3171,15 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setRobotProjectState((current) => ({ ...current, operation: 'export' }));
       try {
         const result = await window.bordeauxAPI.exportRoutine(snapshot, snapshot.activeRoutineId);
-        if (result?.exported) setBdxNotice({ kind: 'routine', detail: 'Saved ' + result.relativePath + ', ' + countOf(result.nodeCount, 'step') + ', ' + countOf(result.pathCount, 'embedded path') + '. Local export complete; robot code checks compatibility before execution.' });
-      } catch (error) { setExportError(operationErrorMessage(error)); }
+        if (result?.showPathId) showPath(result.showPathId);
+        if (result?.exported) setBdxNotice({ kind: 'routine', collisions: result.collisions, detail: 'Saved ' + result.relativePath + ', ' + countOf(result.nodeCount, 'step') + ', ' + countOf(result.pathCount, 'embedded path') + '. Local export complete; robot code checks compatibility before execution.' });
+      } catch (error) {
+        const routine = snapshot.routines.find((item) => item.id === snapshot.activeRoutineId);
+        const broken = snapshot.paths.find((path) => routinePathIds(routine).has(path.id) && times[path.id]?.status === 'error');
+        setExportError(broken ? { label: routine.name + ' wasn’t exported. Fix ' + broken.name + ' first', detail: operationErrorMessage(error), pathId: broken.id } : operationErrorMessage(error));
+      }
       finally { setRobotProjectState((current) => ({ ...current, operation: null })); }
-    }, [flushProjectDraft, materializeProject]);
+    }, [flushProjectDraft, materializeProject, showPath, times]);
 
     useEffect(() => {
       // Native menus exist only on the desktop; a web host has none.
@@ -3182,13 +3228,15 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const projectStatus = saveState.status === 'error' && !saveState.retryExport ? 'failed'
       : !projectFolder ? (recoveredFrom ? 'recovered' : 'unsaved') : saveState.status === 'saving' || dirty ? 'saving' : 'saved';
     const retrySave = () => saveState.retryExport || saveState.retrySave ? saveProject(saveState.retrySaveAs === true) : scheduleAutosave(true, { user: true });
+    const savedPaths = useMemo(() => pathExportNotice(saveReport), [saveReport]);
     const projectChip = h(ProjectChip, { key: projectKey, name: projectFolderName(projectLocation) || project.name, folderPath: projectFolder, status: projectStatus,
       writing: saveState.status === 'saving' || saveState.writing === true, saveError: saveState.error, attempt: saveState.attempt,
       sourceChange: saveState.sourceChange, reloadError: saveState.reloadError, reloadKept, notice: actionNotice,
       showFailure: showFailure && showFailure.epoch === documentEpoch.current && showFailure.generation === saveStateEpoch.current ? showFailure : null,
       recovery: recoveryState, recoveredFrom, bdxPending, bdxError: saveState.status === 'error' && saveState.retryExport ? saveState.error : '', bdxDetails: saveState.exportDetails,
+      leftOut: savedPaths?.leftOut ? savedPaths : null,
       robotCode: { ...robotProjectState, name: robotProjectState.catalog?.projectName, commands: robotProjectState.catalog?.commands?.length },
-      actions: { projects: () => showProjects('list'), create: () => showProjects('new'), save: () => requestSaveCopy(false), saveCopy: requestSaveCopy,
+      actions: { showPath, projects: () => showProjects('list'), create: () => showProjects('new'), save: () => requestSaveCopy(false), saveCopy: requestSaveCopy,
         retrySave, linkCode: linkRobotProject, refreshCode: refreshRobotProject, rescanCode: typeof window.bordeauxAPI?.inspectLabviewCommands === 'function' ? () => refreshRobotProject(true) : undefined, useCode: useSuggestedRobotCode, recentCode: openRecentRobotProject,
         // Only a host that can build a catalog (the desktop) offers Build; the robot's browser host can't.
         ...(typeof window.bordeauxAPI?.buildRobotCatalog === 'function' ? { buildCode: buildRobotCatalog } : {}), ...(typeof window.bordeauxAPI?.listProjectRecoveries === 'function' ? { manageRecoveries } : {}),
@@ -3404,13 +3452,21 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const bandActions = { ...inspActions, renamePath: (name) => renamePath(activeIdx, name), setRangeEnd, addRangeAt, addSlowZone, moveRangeHandle, addMarkerAt, addWaypoint, escapeSelection, setWaypointPositionLink, openPointLinks };
     const selNode = (page === 'auto' && routineSel) ? AUTO.findNode(routine, routineSel) : null;
     const linkNotice = robotLinkNotice(robotProjectState);
+    const retireBdxNotice = (shown) => setBdxNotice((current) => current === shown ? '' : current);
+    const retireSaveReport = (shown) => setSaveReport((current) => current === shown ? { ...current, seen: true } : current);
     const fieldNotices = [
       linkNotice && { id: 'robot-link', error: true, ...linkNotice,
         action: { label: 'Dismiss', onClick: () => setRobotProjectState((current) => ({ ...current, linkError: '' })) } },
-      bdxNotice && { id: 'bdx-export', label: bdxNotice.kind === 'routine' ? 'Routine exported' : 'BDX exported', detail: bdxNotice.detail, autoDismissMs: 5000, dismissKey: bdxNotice,
-        action: { label: 'Dismiss', onClick: () => setBdxNotice((current) => current === bdxNotice ? '' : current) } },
-      exportError && { id: 'export', error: true, label: 'Export failed', detail: exportError,
-        action: { label: 'Dismiss', onClick: () => setExportError('') } },
+      savedPaths && !saveReport.seen && { id: 'saved-paths', error: savedPaths.leftOut > 0, label: savedPaths.label, detail: savedPaths.detail, dismissKey: saveReport,
+        ...(savedPaths.leftOut ? {} : { autoDismissMs: 8000, onExpire: () => retireSaveReport(saveReport) }),
+        action: { label: 'Show path', onClick: () => { retireSaveReport(saveReport); showPath(savedPaths.pathId); } } },
+      bdxNotice && { id: 'bdx-export', detail: bdxNotice.detail, dismissKey: bdxNotice, ...(bdxNotice.collisions?.length
+        ? { label: 'Exported. ' + bdxNotice.collisions[0].name + ' ' + collisionFact(bdxNotice.collisions[0].issues), autoDismissMs: 8000, onExpire: () => retireBdxNotice(bdxNotice),
+          action: { label: 'Show path', onClick: () => { retireBdxNotice(bdxNotice); showPath(bdxNotice.collisions[0].id); } } }
+        : { label: bdxNotice.kind === 'routine' ? 'Routine exported' : 'BDX exported', autoDismissMs: 5000, action: { label: 'Dismiss', onClick: () => retireBdxNotice(bdxNotice) } }) },
+      exportError && { id: 'export', error: true, label: exportError.label || 'Export failed', detail: exportError.detail || exportError,
+        action: exportError.pathId ? { label: 'Show path', onClick: () => { setExportError(''); showPath(exportError.pathId); } }
+          : { label: 'Dismiss', onClick: () => setExportError('') } },
       applyError && { id: 'optimization-apply', error: true, label: 'Couldn’t apply optimization', detail: 'The path is unchanged. ' + applyError,
         action: { label: 'Dismiss', onClick: () => setApplyError('') } },
       editingFailure && { id: 'planning', error: true, label: 'Couldn’t time this path', detail: editingFailure.message,
@@ -3419,6 +3475,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         action: { label: 'Undo', onClick: undo } },
     ].filter(Boolean);
 
+    const routineNotices = fieldNotices.filter((notice) => ['robot-link', 'saved-paths', 'bdx-export', 'export'].includes(notice.id));
 
     if (startup === 'pending' || !derivation.value) {
       return h('main', { className: 'editor-startup', 'aria-busy': true, 'aria-label': 'Preparing editor' },
@@ -3472,7 +3529,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
                 h(Panels.ViewControls, { zoomPct, zoomBy, onFit, showGrid, setShowGrid, showTags, setShowTags })),
               // Pending plans are loading; anything else blocking the preview is a fact with its reason, never "Planning…".
               status: h(React.Fragment, null,
-                (bdxNotice || exportError || linkNotice) && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: fieldNotices.filter(notice => ['bdx-export', 'export', 'robot-link'].includes(notice.id)) })),
+                routineNotices.length > 0 && h('div', { className: 'routine-export-notices' }, h(FieldStatus, { notices: routineNotices })),
                 run.blocked && h('div', { className: 'routine-status ' + (run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'planning' : 'error'), role: run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'status' : 'alert' },
                 h('span', { className: 'routine-status-icon' }, h(UI.Icon, { name: run.planningStatus === 'pending' || run.planningStatus === 'idle' ? 'route' : 'info', size: 14 })),
                 h('div', { className: 'routine-status-copy' },
@@ -3487,7 +3544,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
             renderLibrary('paths', null),
             h(PathWorkspace, { key: projectKey + ':' + doc.id, rootRef: workColumn, editStore, previewer: editPreviewer, doc, derived, derivedPath: derivation.path,
               robot, field: planningField, plannerId, actions: bandActions, sel, playbackStore, issues: planIssues, timingPending: !comparing && editing.pending,
-              stale: !derivationCurrent, flushDraft: flushProjectDraft, metric }, (scene) => h(React.Fragment, null,
+              stale: !derivationCurrent, flushDraft: flushProjectDraft, metric,
+              problemRequest: problemRequest?.pathId === doc.id ? problemRequest : null }, (scene) => h(React.Fragment, null,
             // Ready means the current path's timing has arrived; editing never waits for it.
             h('div', { className: 'fieldcol', 'data-planning-ready': derivationCurrent && !derivation.pending },
               h('div', { style: { display: 'contents' }, inert: derivationCurrent ? undefined : '' },
@@ -3536,7 +3594,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
             h(BandDivider, { height: bandHeight, min: BAND_MIN, max: bandMax, onChange: setBandOverride, label: 'Resize timeline' }),
             h(PathBand, { ...scene, robot, sel, project, drive: robot.drive,
               actions: bandActions, edit: { begin: beginEdit, mutate, finish: finishEdit, cancel: cancelEdit, draft: editStore.getSnapshot, flushDraft: flushProjectDraft },
-              playbackStore, stale: !derivationCurrent,
+              playbackStore, stale: !derivationCurrent, onFindRoute: findWayAround,
               metric,
               robotProject: { ...robotProjectState, link: linkRobotProject }, moreOpen: inspectorOpen, lookAtPicking: tool === 'lookAt',
               documentKey: projectKey,
@@ -3545,6 +3603,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
             h('aside', { className: 'rail rail-r' + (inspectorOpen || optimizationOpen ? '' : ' collapsed'), 'aria-label': optimizationOpen ? 'Path optimization' : 'Path inspector' },
               optimizationOpen ? h(OptimizationPanel, {
                 path: doc, paths: project.paths, state: optimizationState, entry: currentSearch, candidate, applied: justApplied,
+                collisions: editing.pending ? NO_COLLISIONS : collisionsOf(editing.issues),
                 baselineTime, pending: normal.status === 'pending', error: normalError, mode: comparisonMode, unitSystem,
                 searchStatus: candidate?.routeSearch?.status, searchReason: candidate?.routeSearch?.reason,
                 recovery: normal.errorKind === 'timeout' ? { label: 'Try again', onClick: normal.retry }

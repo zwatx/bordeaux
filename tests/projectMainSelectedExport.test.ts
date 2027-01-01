@@ -24,21 +24,24 @@ async function fixture() {
   const context = { windowEpoch: "window", documentSessionId: "document", targetGeneration: 1 };
   const source = new ProjectSourcePersistence({ getContext: () => context, commit: () => ({ context, location: { folderPath: folder, projectPath: projectWorkspacePath(folder) } }) });
   let target = path.join(folder, "Paths", "Selected.bdx"), review: () => Promise<void> = async () => {};
+  let hits: string[] = [], choose = (_box: { title: string; buttons: string[] }) => 1;
+  const boxes: Array<{ title: string; detail: string; buttons: string[] }> = [];
   let handler!: (_event: unknown, project: unknown, id: string) => Promise<unknown>;
   // Execute the actual IPC listener and writer routing; only native dialogs and compiler bytes are supplied.
   const sandbox = { fs: { promises: fs }, path, robotExportTargetSnapshot, projectCommandIds, usedCommandEvidence, refreshLinkedCommands: async () => null, smokeDirectory: null, mainWindow: {}, projectSources: source,
     projectWorkspacePath, projectFolderIdentity, writeBufferAtomically, writeProjectFolderBdx,
     captureLinkedProject: () => ({ isCurrent: () => true, bindingOptions: () => ({ projectFile: null }) }),
     prepareBdxBindings: async () => ({ definitionJson: "fixture" }),
-    buildBdxOffThread: async () => ({ fileName: "Selected.bdx", bytes: Buffer.from("explicit"), sha256: "fixture", pathCount: 1, eventCount: 0, sampleCount: 2 }),
-    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: target }), showMessageBox: async () => { await review(); return { response: 1 }; } },
+    exportCollisions: () => hits.map((message) => ({ message })),
+    buildBdxOffThread: async () => ({ name: "Selected",  fileName: "Selected.bdx", bytes: Buffer.from("explicit"), sha256: "fixture", pathCount: 1, eventCount: 0, sampleCount: 2 }),
+    dialog: { showSaveDialog: async () => ({ canceled: false, filePath: target }), showMessageBox: async (_window: unknown, box: { title: string; detail: string; buttons: string[] }) => { boxes.push(box); await review(); return { response: choose(box) }; } },
     handle: (_channel: string, listener: typeof handler) => { handler = listener; } };
   const text = await fs.readFile(path.resolve("src/electron/main.ts"), "utf8"), ast = ts.createSourceFile("main.ts", text, ts.ScriptTarget.Latest, true);
   const statements = ast.statements.filter(node => ts.isFunctionDeclaration(node)
-    ? node.name?.text === "writeSelectedProjectBdx"
+    ? ["writeSelectedProjectBdx", "reviewCollisions"].includes(node.name?.text ?? "")
     : ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(ast) === "handle" && node.expression.arguments[0]?.getText(ast) === '"project:exportBdx"');
   vm.runInNewContext(ts.transpileModule(statements.map(node => node.getText(ast)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, sandbox);
-  return { folder, project, source, export: () => handler(null, project, project.paths[0].id), setTarget: (value: string) => { target = value; }, setReview: (value: typeof review) => { review = value; } };
+  return { boxes, collide: (messages: string[], answer: typeof choose) => { hits = messages; choose = answer; }, folder, project, source, export: () => handler(null, project, project.paths[0].id), setTarget: (value: string) => { target = value; }, setReview: (value: typeof review) => { review = value; } };
 }
 
 it.each(["existing", "new"])("selected Export into a %s managed output preserves siblings and permits subsequent ordinary Save", async kind => {
@@ -70,4 +73,19 @@ it("selected Export respects the project's physical export lease", async () => {
   finally { release(); }
   expect(await fs.readFile(path.join(f.folder, "Paths", "Selected.bdx"), "utf8")).toBe("old");
   expect(await f.source.isBusy(f.folder)).toBe(false);
+});
+
+it("names what a path hits before exporting it, and exports only when the user says so", async () => {
+  const f = await fixture(), target = path.join(f.folder, "Paths", "Selected.bdx"), written = () => fs.readFile(target, "utf8");
+  const press = (label: string) => (box: { title: string; buttons: string[] }) => box.buttons.indexOf(box.title === "Robot hits the field" ? label : "Replace");
+  f.collide(["Robot hits the blue HUB"], press("Show path"));
+  expect(await f.export()).toEqual({ canceled: true, showPathId: f.project.paths[0].id });
+  f.collide(["Robot hits the blue HUB"], press("Cancel"));
+  expect(await f.export()).toEqual({ canceled: true });
+  expect(await written()).toBe("old");
+  expect(f.boxes.map((box) => box.title)).toEqual(["Robot hits the field", "Robot hits the field"]);
+  expect(f.boxes[0].detail).toContain("Selected: Robot hits the blue HUB.");
+  f.collide(["Robot hits the blue HUB"], press("Export anyway"));
+  expect(await f.export()).toMatchObject({ exported: true, collisions: [{ name: "Selected", issues: [{ message: "Robot hits the blue HUB" }] }] });
+  expect(await written()).toBe("explicit");
 });

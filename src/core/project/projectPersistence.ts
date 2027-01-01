@@ -1,3 +1,4 @@
+import type { PathExportReport } from "../export/pathExports";
 import type { BordeauxProject } from "../types";
 import type { OpenedProject, ProjectLocation, RecentProjectEntry, ProjectCopyRequest } from "./desktopProjects";
 import type { ProjectCheckpointUpdate, ProjectDurabilityContext, StoredProjectRecoveryReceipt } from "./projectDurability";
@@ -62,6 +63,8 @@ export interface ProjectRecoveryDiscardConfirmation { token: string; id: string;
 export interface ProjectRecoveryListing { entries: ProjectRecoverySummary[]; limited: boolean; capacity?: { recordCount: number; recordLimit: number; bytes: number; byteLimit: number; full: boolean }; error?: { code: "storage-unavailable"; fact: string } }
 export interface RestoredProjectRecovery extends OpenedProject { session: ProjectSession; recoveredFrom: ProjectRecoveredFrom; dirty: true }
 export type ProjectCheckpointSaveResult = { canceled: true } | { saved: true; location: ProjectLocation; canonicalProject?: BordeauxProject; bdxCount?: number; exportError?: string;
+  /** Which paths exported and which were left out. Absent when the export didn't run to the end. */
+  exportReport?: PathExportReport;
   exportDetails?: { cause: string; partial: boolean; code?: "busy" | "limit" | "timed-out" | "changed" | "failed"; blockingExportId?: string } };
 export interface ProjectTransitionToken { id: string; windowEpoch: string }
 export interface ProjectStartupRequest { context: ProjectDurabilityContext; transition: ProjectTransitionToken }

@@ -1,20 +1,8 @@
-import { routineChildLists } from "../../core/routineChildren";
+import { routinePathIds } from "../../core/routineChildren";
 
 function pathInput(path) {
   if (!path) return null;
   return Object.fromEntries(Object.entries(path).filter(([key]) => key !== 'folderId' && !key.startsWith('_')));
-}
-
-function referencedPaths(nodes, ids = new Set()) {
-  const pending = [nodes || []]; let count = 0;
-  while (pending.length && count < 100000) {
-    for (const node of pending.pop()) {
-      count++;
-      if (node.type === 'path') ids.add(node.ref);
-      for (const list of routineChildLists(node)) pending.push(list.nodes);
-    }
-  }
-  return ids;
 }
 
 // Used only to invalidate a verified compiled comparison, never to claim robot equality.
@@ -23,7 +11,7 @@ export function deploymentInputKey(project, kind, id, catalogKey) {
   const context = { robot, field: project.field, catalogKey };
   if (kind === 'path') return JSON.stringify({ ...context, path: pathInput(project.paths.find((path) => path.id === id)) });
   const routine = project.routines.find((item) => item.id === id);
-  const ids = referencedPaths(routine?.nodes);
+  const ids = routinePathIds(routine);
   let expanded;
   do {
     expanded = false;

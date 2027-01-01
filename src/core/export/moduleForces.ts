@@ -5,6 +5,13 @@ import { evaluateDrivetrainForces } from "../planners/drivetrainProjection";
 /** BDX wire order differs from the planner's LF/RF/LB/RB contact order. */
 export type ModuleForcesN = [lf: number, lb: number, rf: number, rb: number];
 
+/** Every path file carries wheel forces, so none can be written until the robot's drivetrain is complete. */
+export function assertForceModel(robot: RobotConfig): void {
+  if (robot.drive !== "swerve" || !robotHardLimits(robot)) {
+    throw new Error("BDX force export requires a complete, valid swerve drivetrain model (mass, moment of inertia, module geometry and drive limits). Configure the robot and re-export.");
+  }
+}
+
 /**
  * Feedforward for the final timestamped export, without retiming it. Linear and
  * angular acceleration are right-hand derivatives of stored velocities. The
@@ -16,9 +23,7 @@ export function buildModuleForces(
   travelHeadings: readonly number[],
   signedCurvaturesInvM: readonly number[],
 ): ModuleForcesN[] {
-  if (robot.drive !== "swerve" || !robotHardLimits(robot)) {
-    throw new Error("BDX force export requires a complete, valid swerve drivetrain model (mass, moment of inertia, module geometry and drive limits). Configure the robot and re-export.");
-  }
+  assertForceModel(robot);
   if (samples.length < 2 || samples.length !== travelHeadings.length || samples.length !== signedCurvaturesInvM.length) throw new Error("BDX force samples/travel headings/curvatures are invalid");
   // Skip equal-time knots in linear time, using the same outgoing derivative for
   // equivalent duplicate samples. Never divide by a zero timestamp difference.

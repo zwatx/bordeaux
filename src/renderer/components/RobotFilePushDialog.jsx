@@ -6,6 +6,7 @@ import { UnitPrefs } from '../lib/unitPreferences';
 import { ROBOT_TARGETS, allowsCustomPassword } from '../../core/robotTargets';
 import { isCommandsFile } from '../../core/export/commandsFile';
 import { isRobotFileName } from '../../core/project/robotFile';
+import { collisionFact } from '../lib/pathExportText';
 import { RobotPathField } from './RobotPathField';
 
 const h = React.createElement;
@@ -379,6 +380,8 @@ export function RobotFilePushDialog({ controller: c }) {
       !failed && alert,
       !failed && c.preview.routineRuntimeVersion === 3 && h('p', { key: 'runtime', className: 'rfp-note' },
         'Before uploading, confirm the robot has runtime version 3, the matching Bordeaux Routine Capabilities.json, and the command wrappers required by this routine.'),
+      !failed && c.preview.collisions?.length > 0 && h('p', { key: 'collisions', className: 'rfp-note rfp-warning', role: 'status' },
+        c.preview.collisions.map((path) => path.name + ' ' + collisionFact(path.issues) + '.').join(' ') + ' The robot will drive into the field if it runs.'),
       !failed && h('p', { key: 'note', className: 'rfp-note' }, 'Replaces only these files. Uploading does not run anything.')];
     // Upload is never focused automatically: a held Enter from Push or Trust must not confirm a review.
     actions = failed

@@ -1,4 +1,5 @@
 import { AUTO } from "./routineModel";
+import { collisionFact } from "./pathExportText";
 
 const plural = (count, singular) => count + ' ' + singular + (count === 1 ? '' : 's');
 /** How the library's routine time counts branches and repeats, said once in each row's tooltip. */
@@ -14,7 +15,7 @@ export const ROUTINE_SUMMARY_SCOPE = 'Preview time with the first route of each 
  * timed, 'unavailable' when one cannot be timed or the routine cannot be traced, else 'ready'.
  *
  * Problems are what the flow marks: the routine's own issues (AUTO.analyze: missing paths, unchosen or unknown
- * commands, incomplete stops and the like), paths without a time, and pose jumps on the default trace. `severity` is
+ * commands, incomplete stops and the like), paths without a time or that hit the field, and pose jumps on the default trace. `severity` is
  * 'bad' when any is an error, 'warn' for warnings and pose jumps, else null.
  */
 export function routineSummary(routine, paths, times, robot, catalog) {
@@ -47,6 +48,7 @@ export function routineSummary(routine, paths, times, robot, catalog) {
       continue;
     }
     const time = times?.[path.id];
+    if (time?.collisions?.length) flag(path.name + ' ' + collisionFact(time.collisions), 'warn');
     if (time?.status === 'ready' && time.ends) {
       const sample = (pose, t) => ({ t, x: pose.x, y: pose.y, headingRad: pose.heading, velocityMps: 0, s: 0, f: 0 });
       values[key] = { finalTrajectory: { totalTimeS: time.seconds, samples: [sample(time.ends.start, 0), sample(time.ends.end, time.seconds)] } };

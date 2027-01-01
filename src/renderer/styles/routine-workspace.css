@@ -79,10 +79,11 @@
 /* Pose jumps by size: a small one is a quiet gray dot, a large one a red dot with a ring. */
 .rt-step-flag[data-jump="small"]{background:var(--txt-3)}
 .rt-step-flag[data-jump="large"]{width:8px;height:8px;background:var(--bad);box-shadow:0 0 0 2px var(--bad-soft)}
-/* Explanations are tooltips and screen-reader text; errors and a collapsed group's contents stay visible. */
+/* Explanations are tooltips and screen-reader text; errors, what a path hits and a collapsed group's contents stay visible. */
 .rt-step-meta,.rt-close.quiet{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .rt-step-meta.motion,.rt-collapse.on~.rt-step-body .rt-step-meta{position:static;order:2;width:auto;height:auto;margin-left:auto;clip-path:none;min-width:0;white-space:normal;overflow-wrap:anywhere;color:var(--txt-3);font-size:11px;line-height:17px}
-.rt-step-meta.bad{position:static;order:3;flex-basis:100%;width:auto;height:auto;clip-path:none;white-space:normal;color:var(--bad-txt);font-size:11px;line-height:15px;overflow-wrap:anywhere}
+.rt-step-meta:is(.bad,.hits){position:static;order:3;flex-basis:100%;width:auto;height:auto;clip-path:none;white-space:normal;color:var(--bad-txt);font-size:11px;line-height:15px;overflow-wrap:anywhere}
+.rt-step-meta.hits{color:var(--warn-txt)}
 .rt-motion-failure{margin:0 0 6px calc(36px + var(--depth) * 12px);padding:3px 8px 3px 10px;border-left:1px solid var(--line-2);color:var(--txt-3);font-size:11px}
 .rt-motion-failure>strong{margin-left:6px;color:var(--txt-2);font-weight:500}
 .rt-step-dur{color:var(--txt-2);font:11px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}

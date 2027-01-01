@@ -783,7 +783,7 @@ app.whenReady().then(async () => {
     await switchPath(fixture.paths[6].name);
     await restPointer();
     const trenchNormal = await snapshot();
-    const clearNote = 'Your path hits the field. New route clears it. Current path timing is shown for comparison only.';
+    const clearNote = /^Apply (adds \d+ waypoints? and )?reshapes the curve\. Your waypoints, headings and stops stay\. Undo brings the old curve back\.$/;
     let clearRoute;
     for (const [width, height] of [[1440, 900], [1100, 720]]) {
       window.setContentSize(width, height);
@@ -802,11 +802,11 @@ app.whenReady().then(async () => {
       }));
       // The same-shape search cannot leave the drawn curve far enough to clear the field, and says so without "faster".
       assert.deepEqual(message.rows, ['Preview current path trajectory', 'Preview same shape trajectory, no path found', 'Preview new route trajectory']);
-      const slower = /^Fixes your path, (\d+\.\d\d) s slower$/.exec(message.status);
-      assert.ok(slower, `The headline says the route fixes the path and what it costs: ${message.status}`);
+      const slower = /^Clears the .+, (\d+\.\d\d) s slower$/.exec(message.status);
+      assert.ok(slower, `The headline names what the route clears and what it costs: ${message.status}`);
       assert.ok(Math.abs(Number(slower[1]) - (message.times[2] - message.times[0])) < 0.011, `The slower figure matches the listed times: ${JSON.stringify(message)}`);
       assert.equal(message.gain, false, 'A slower fix is not coloured as a gain');
-      assert.equal(message.note, clearNote);
+      assert.match(message.note, clearNote);
       assert.ok(message.noteInside, 'The reason is fully visible');
       assert.equal(message.apply, 'Apply new route');
       // Tab from Normal passes the greyed Same shape row and lands on the route; Enter previews it.
@@ -919,12 +919,12 @@ app.whenReady().then(async () => {
     await ready();
     await waitFor(() => evaluate(() => document.querySelector('.problems-trigger')?.textContent.startsWith('Problems')), 'the field collision problem');
     await click('.problems-trigger');
-    await waitFor(() => evaluate(() => [...document.querySelectorAll('.problems-menu [role="menuitemradio"]')].some((row) => row.textContent.includes('Robot hits the field'))), 'the collision in the problems menu');
+    await waitFor(() => evaluate(() => [...document.querySelectorAll('.problems-menu [role="menuitemradio"]')].some((row) => row.textContent.includes('Robot doesn’t fit under the'))), 'the collision in the problems menu');
     await focusEditor();
     window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
     window.webContents.sendInputEvent({ type: 'char', keyCode: '\r' });
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
-    await waitFor(() => evaluate(() => document.querySelector('.pp-problem')?.innerText.includes('Optimize again or edit the path so the robot clears it.')), 'the way forward beside the problem');
+    await waitFor(() => evaluate(() => document.querySelector('.pp-problem')?.innerText.includes('Go around it, or check the robot’s height.')), 'the way forward beside the problem');
     assert.ok(Number((await snapshot()).time) > 0, 'A colliding curve keeps its timing and playback');
     await capture('optimizer-collision.png');
     await captureMinimum('optimizer-collision-1100x720.png');

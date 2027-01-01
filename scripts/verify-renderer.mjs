@@ -95,7 +95,9 @@ import path from "node:path";
 // against the robot measure 1,068,647 B (2026-12-31); 1045 KiB keeps about 1.4 KiB of headroom.
 // Looking at a point for a whole path (the tool, its point on the field, the path's Facing and its notes) measures
 // 1,076,772 B against 1,068,647 B before it (2026-12-31); 1053 KiB keeps about 1.5 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1053 * 1024;
+// Naming what a path hits in Paths, routines, Save and export, Find a way around, and the list of paths a save left out
+// measure 1,087,930 B against 1,076,772 B before them (2026-12-31); 1064 KiB keeps about 1.6 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1064 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
