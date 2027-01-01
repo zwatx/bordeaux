@@ -42,6 +42,16 @@ describe("Slow here", () => {
     expect(input.path.startVel).toBe(4);
   });
 
+  it("names only the exit speed when matching the entry speed is enough, though there is no room to stop", () => {
+    // Half a meter of straight line: 3 m/s can't reach 4 m/s, and can't stop either.
+    const { robot, field, paths: [base] } = createDemoProject();
+    const waypoints = buildWaypoints([{ x: 7.37, y: 1.53, segType: "line" }, { x: 6.87, y: 1.53 }]);
+    const input = { path: { ...base, waypoints, startVel: 3, goalVel: 4 }, robot, field }, [issue] = planPath(input).issues;
+    expect(planPath({ ...input, path: { ...input.path, goalVel: 3 } }).issues).toEqual([]);
+    expect(planPath({ ...input, path: { ...input.path, goalVel: 0 } }).issues).not.toEqual([]);
+    expect(findSlowZone(input, issue)).toEqual({ cause: "exit" });
+  });
+
   it("offers only a zone that clears the problem and brings no new one", () => {
     const { input, issue, issues } = problem([], FIXABLE);
     const result = findSlowZone(input, issue);

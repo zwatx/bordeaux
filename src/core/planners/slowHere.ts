@@ -36,8 +36,10 @@ export function findSlowZone(input: PlannerInput, issue: PlanIssue): SlowHereRes
     if (f0 <= AT_END && entry > maxVel || f1 >= 1 - AT_END && exit > maxVel) break;
     if (clears({ ranges: [...(path.ranges ?? []), { f0, f1, anchor: "param", maxVel, name: "Slow" }] })) return { zone: { f0, f1, maxVel } };
   }
-  if (exit > 0 && clears({ goalVel: 0 })) return { cause: "exit" };
-  if (entry > 0 && clears({ startVel: 0 })) return { cause: "entry" };
+  // Matching the other end first: stopping from a fast entry can need more room than the path has.
+  const lower = (speed: number, other: number) => [...new Set([other, 0])].filter((candidate) => candidate < speed);
+  if (lower(exit, entry).some((goalVel) => clears({ goalVel }))) return { cause: "exit" };
+  if (lower(entry, exit).some((startVel) => clears({ startVel }))) return { cause: "entry" };
   if (entry > 0 && exit > 0 && clears({ startVel: 0, goalVel: 0 })) return { cause: "both" };
   return { cause: null };
 }
