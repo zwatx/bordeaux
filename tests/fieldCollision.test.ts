@@ -40,8 +40,8 @@ describe("field collisions name what the robot hits", () => {
 
   it("says a TRENCH is too low rather than solid", () => {
     expect(drive([1.5, 3.39], [5.5, 3.39]).hits).toEqual([]);
-    expect(drive([1.5, 3.39], [5.5, 3.39], { ...robot, heightM: 0.9 }).hits).toMatchObject([{ tooTall: true, message: "Robot is too tall for the blue TRENCH" }]);
-    expect(drive([1.5, 3.39], [5.5, 3.39], { ...robot, heightM: undefined }).hits).toMatchObject([{ message: "Robot may be too tall for the blue TRENCH" }]);
+    expect(drive([1.5, 3.39], [5.5, 3.39], { ...robot, heightM: 0.9 }).hits).toMatchObject([{ tooTall: true, message: "Robot doesn’t fit under the blue TRENCH" }]);
+    expect(drive([1.5, 3.39], [5.5, 3.39], { ...robot, heightM: undefined }).hits).toMatchObject([{ message: "Robot may not fit under the blue TRENCH" }]);
   });
 
   it("marks the placed waypoint that no route can clear, whichever way the robot faces", () => {

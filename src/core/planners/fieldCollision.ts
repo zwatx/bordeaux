@@ -17,7 +17,7 @@ export function fieldCollisionIssues(input: Pick<PlannerInput, "path" | "robot" 
       code: "field-collision", severity: "warning", f0, f1, obstacle,
       ...(tooTall ? { tooTall } : {}), ...(blockedWaypoint === undefined ? {} : { blockedWaypoint }),
       message: !tooTall ? `Robot hits the ${obstacle}`
-        : robot.heightM === undefined ? `Robot may be too tall for the ${obstacle}` : `Robot is too tall for the ${obstacle}`,
+        : robot.heightM === undefined ? `Robot may not fit under the ${obstacle}` : `Robot doesn’t fit under the ${obstacle}`,
     }));
   } catch {
     // A robot the footprint model cannot read is reported by planning itself.
