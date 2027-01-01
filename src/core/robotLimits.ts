@@ -328,39 +328,30 @@ const loadTransferEnvelopeCache = new WeakMap<object, {
 
 /** Fraction of a robot's hard limits used as the starting default for new paths. */
 export const DEFAULT_LIMIT_SCALE = 0.8;
-/** Starting angular speed cap (deg/s) for new paths when the robot can spin faster. */
-export const DEFAULT_ANGULAR_SPEED_CAP_DEGPS = 360;
-/** Starting angular acceleration cap (deg/s²) for new paths when the robot can accelerate faster. */
-export const DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2 = 540;
-/** Fallback linear defaults (matching DEFAULT_CONSTRAINTS) for a robot without a drivetrain model. */
+/** Fallback defaults (matching DEFAULT_CONSTRAINTS) for a robot without a drivetrain model. */
 const BARE_ROBOT_DEFAULT_VEL_MPS = 4.2;
 const BARE_ROBOT_DEFAULT_ACCEL_MPS2 = 6.5;
+const BARE_ROBOT_DEFAULT_ANG_VEL_DEGPS = 540;
+const BARE_ROBOT_DEFAULT_ANG_ACCEL_DEGPS2 = 720;
 
-// Start new paths with 20% headroom below the robot envelope and conservative turning caps
-// so fresh paths track reliably on real hardware. Existing numeric constraints stay authored
-// caps, and Max / Max all still reach 100% of the physical envelope.
+// Start new paths at 80% of the robot envelope so fresh paths track reliably on real hardware.
+// Existing numeric constraints stay authored caps, and Max / Max all still reach 100% of the physical envelope.
 export function robotDefaultConstraints(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
   const limits = robotHardLimits(robot);
   if (!limits) {
     const maxVel = Number.isFinite(robot.maxSpeed) && robot.maxSpeed > 0
       ? robot.maxSpeed * DEFAULT_LIMIT_SCALE
       : constraints.maxVel;
-    return {
-      ...constraints,
-      maxVel,
-      maxAngVel: Math.min(constraints.maxAngVel, DEFAULT_ANGULAR_SPEED_CAP_DEGPS),
-      maxAngAccel: Math.min(constraints.maxAngAccel, DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2),
-      maxAngDecel: Math.min(constraints.maxAngDecel ?? constraints.maxAngAccel, DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2),
-    };
+    return { ...constraints, maxVel };
   }
-  const maxAngAccel = Math.min(limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2);
+  const maxAngAccel = limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE;
   return {
     ...constraints,
     maxVel: limits.maxSpeedMps * DEFAULT_LIMIT_SCALE,
     maxAccel: limits.maxAccelMps2 * DEFAULT_LIMIT_SCALE,
     maxDecel: limits.maxDecelMps2 * DEFAULT_LIMIT_SCALE,
     maxCentripetalAccel: limits.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE,
-    maxAngVel: Math.min(limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_SPEED_CAP_DEGPS),
+    maxAngVel: limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE,
     maxAngAccel,
     maxAngDecel: maxAngAccel,
   };
@@ -403,8 +394,8 @@ export function followRobotLimits(constraints: PathConstraints, ceilings: LimitC
 }
 
 /**
- * The path limits with each limit in `followRobotDefault` resolved to `robot`'s safer defaults (80% linear headroom
- * and conservative angular caps). Without a drivetrain model, linear defaults match `defaultPathConstraints(robot)`.
+ * The path limits with each limit in `followRobotDefault` resolved to `robot`'s safer defaults (80% of the robot's
+ * hard limits). Without a drivetrain model, defaults match `defaultPathConstraints(robot)`.
  */
 export function followRobotDefaultLimits(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
   const followed = constraints.followRobotDefault;
@@ -430,12 +421,12 @@ export function followRobotDefaultLimits(constraints: PathConstraints, robot: Ro
       else delete next.maxCentripetalAccel;
     } else if (key === "maxAngVel") {
       next.maxAngVel = limits
-        ? Math.min(limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_SPEED_CAP_DEGPS)
-        : DEFAULT_ANGULAR_SPEED_CAP_DEGPS;
+        ? limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE
+        : BARE_ROBOT_DEFAULT_ANG_VEL_DEGPS;
     } else if (key === "maxAngAccel") {
       const angAccel = limits
-        ? Math.min(limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2)
-        : DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2;
+        ? limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE
+        : BARE_ROBOT_DEFAULT_ANG_ACCEL_DEGPS2;
       next.maxAngAccel = angAccel;
       next.maxAngDecel = angAccel;
     }

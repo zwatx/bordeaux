@@ -16,8 +16,6 @@ import {
 import { normalizeProject } from "../src/core/project/normalize";
 import { limitsAboveRobot } from "../src/core/project/pathLimits";
 import {
-  DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2,
-  DEFAULT_ANGULAR_SPEED_CAP_DEGPS,
   DEFAULT_LIMIT_SCALE,
   FOLLOWABLE_LIMITS,
   effectivePathConstraints,
@@ -121,16 +119,18 @@ describe("saved-path stability", () => {
 });
 
 describe("safer default limits for new paths and Max all", () => {
-  it("applies 80% linear headroom and 360/540 angular caps to new paths and starter projects", () => {
+  it("applies 80% of all robot limits to new paths and starter projects without extra turning caps", () => {
     const starter = createStarterProject();
     const starterHard = robotHardLimits(starter.robot)!;
     expect(starter.paths[0].constraints.maxVel).toBeCloseTo(starterHard.maxSpeedMps * DEFAULT_LIMIT_SCALE, 9);
     expect(starter.paths[0].constraints.maxAccel).toBeCloseTo(starterHard.maxAccelMps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(starter.paths[0].constraints.maxDecel).toBeCloseTo(starterHard.maxDecelMps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(starter.paths[0].constraints.maxCentripetalAccel).toBeCloseTo(starterHard.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE, 9);
-    expect(starter.paths[0].constraints.maxAngVel).toBe(DEFAULT_ANGULAR_SPEED_CAP_DEGPS);
-    expect(starter.paths[0].constraints.maxAngAccel).toBe(DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2);
-    expect(starter.paths[0].constraints.maxAngDecel).toBe(DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2);
+    expect(starter.paths[0].constraints.maxAngVel).toBeCloseTo(starterHard.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, 9);
+    expect(starter.paths[0].constraints.maxAngAccel).toBeCloseTo(starterHard.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(starter.paths[0].constraints.maxAngDecel).toBeCloseTo(starterHard.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(starter.paths[0].constraints.maxAngVel).toBeGreaterThan(360);
+    expect(starter.paths[0].constraints.maxAngAccel).toBeGreaterThan(540);
 
     const blank = blankProject();
     expect(blank.paths[0].constraints).toEqual(defaultPathConstraints(newRobot()));
@@ -138,20 +138,23 @@ describe("safer default limits for new paths and Max all", () => {
     // createDemoProject stays the bare fixture.
     expect(createDemoProject().paths[0].constraints).toEqual(DEFAULT_CONSTRAINTS);
 
-    // Slow robot where 80% of hard angular speed is below 360 deg/s scales below the cap.
+    // Slower drivetrains also scale angular defaults directly to 80% of their hard limits.
     const slowRobot = electricalSwerveRobot({ gearRatio: 14 });
     const slowHard = robotHardLimits(slowRobot)!;
-    expect(slowHard.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE).toBeLessThan(DEFAULT_ANGULAR_SPEED_CAP_DEGPS);
     const slowDefaults = defaultPathConstraints(slowRobot);
     expect(slowDefaults.maxAngVel).toBeCloseTo(slowHard.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, 9);
+    expect(slowDefaults.maxAngAccel).toBeCloseTo(slowHard.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(slowDefaults.maxAngDecel).toBeCloseTo(slowHard.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
 
-    // Bare robot (no driveModel) scales speed by 80% and caps angular defaults to 360 / 540.
+    // Bare robot (no driveModel) scales speed by 80% and keeps DEFAULT_CONSTRAINTS for non-drivetrain limits.
     const bare = { ...defaultRobot(), maxSpeed: 4.0 };
     const bareDefaults = defaultPathConstraints(bare);
     expect(bareDefaults.maxVel).toBeCloseTo(3.2, 9);
-    expect(bareDefaults.maxAngVel).toBe(DEFAULT_ANGULAR_SPEED_CAP_DEGPS);
-    expect(bareDefaults.maxAngAccel).toBe(DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2);
-    expect(bareDefaults.maxAngDecel).toBe(DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2);
+    expect(bareDefaults.maxAccel).toBe(DEFAULT_CONSTRAINTS.maxAccel);
+    expect(bareDefaults.maxDecel).toBe(DEFAULT_CONSTRAINTS.maxDecel);
+    expect(bareDefaults.maxAngVel).toBe(DEFAULT_CONSTRAINTS.maxAngVel);
+    expect(bareDefaults.maxAngAccel).toBe(DEFAULT_CONSTRAINTS.maxAngAccel);
+    expect(bareDefaults.maxAngDecel).toBe(DEFAULT_CONSTRAINTS.maxAngDecel);
   });
 
   it("keeps typed limits up to 100% of the robot envelope", () => {
@@ -164,9 +167,9 @@ describe("safer default limits for new paths and Max all", () => {
       maxAccel: hard.maxAccelMps2 * 0.95,
       maxDecel: hard.maxDecelMps2 * 0.95,
       maxCentripetalAccel: hard.maxCornerAccelMps2 * 0.95,
-      maxAngVel: 450,
-      maxAngAccel: 650,
-      maxAngDecel: 650,
+      maxAngVel: hard.maxAngularSpeedDegps * 0.95,
+      maxAngAccel: hard.maxAngularAccelDegps2 * 0.95,
+      maxAngDecel: hard.maxAngularAccelDegps2 * 0.95,
     };
     expect(effectivePathConstraints(typed, robot)).toEqual(typed);
     expect(RendererPM.effectiveConstraints(typed, robot)).toEqual(typed);
@@ -278,6 +281,7 @@ describe("safer default limits for new paths and Max all", () => {
 
   it("updates both angular acceleration and deceleration when editing the paired Max alpha limit", () => {
     const robot = newRobot();
+    const hard = robotHardLimits(robot)!;
     const base = blankPath("Turn", robot);
     base.waypoints = buildWaypoints([
       { x: -1.5, y: -2.0, theta: 0, thetaOn: true, stop: true, segType: "bezier" },
@@ -285,16 +289,26 @@ describe("safer default limits for new paths and Max all", () => {
     ]);
     const defaultPlan = getPlanner("profiledSpline").generate({ path: base, robot });
 
-    const raised: PathDoc = {
+    const onlyAccelRaised: PathDoc = {
       ...base,
       constraints: {
         ...base.constraints,
-        maxAngAccel: 1800,
-        maxAngDecel: 1800,
+        maxAngAccel: hard.maxAngularAccelDegps2,
         followRobotDefault: (base.constraints.followRobotDefault ?? []).filter((k) => k !== "maxAngAccel"),
       },
     };
-    const raisedPlan = getPlanner("profiledSpline").generate({ path: raised, robot });
-    expect(raisedPlan.totalTimeS).toBeLessThan(defaultPlan.totalTimeS - 0.15);
+    const pairedRaised: PathDoc = {
+      ...base,
+      constraints: {
+        ...base.constraints,
+        maxAngAccel: hard.maxAngularAccelDegps2,
+        maxAngDecel: hard.maxAngularAccelDegps2,
+        followRobotDefault: (base.constraints.followRobotDefault ?? []).filter((k) => k !== "maxAngAccel"),
+      },
+    };
+    const onlyAccelPlan = getPlanner("profiledSpline").generate({ path: onlyAccelRaised, robot });
+    const pairedPlan = getPlanner("profiledSpline").generate({ path: pairedRaised, robot });
+    expect(pairedPlan.totalTimeS).toBeLessThan(onlyAccelPlan.totalTimeS);
+    expect(onlyAccelPlan.totalTimeS).toBeLessThan(defaultPlan.totalTimeS);
   });
 });

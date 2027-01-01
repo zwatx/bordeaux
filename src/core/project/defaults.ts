@@ -62,9 +62,9 @@ export function buildWaypoints(raw: RawWaypoint[]): Waypoint[] {
 }
 
 /**
- * Limits for a new path. Limits taken from a robot follow its safer defaults (80% linear headroom and conservative
- * angular caps) until someone types a number or toggles Max, so choosing another motor never leaves untouched limits
- * above what the robot can do. Without a robot they are the app's defaults; see `appDefaultLimit`.
+ * Limits for a new path. Limits taken from a robot follow its safer defaults (80% of the robot's limits) until someone
+ * types a number or toggles Max, so choosing another motor never leaves untouched limits above what the robot can do.
+ * Without a robot they are the app's defaults; see `appDefaultLimit`.
  */
 export function defaultPathConstraints(robot?: RobotConfig): PathConstraints {
   const constraints = { ...DEFAULT_CONSTRAINTS };

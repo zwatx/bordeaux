@@ -2,8 +2,6 @@ import { describe, expect, it } from "vitest";
 import { getPlanner } from "../src/core/planners";
 import { blankPath, buildWaypoints, createDemoProject, DEFAULT_CONSTRAINTS } from "../src/core/project/defaults";
 import {
-  DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2,
-  DEFAULT_ANGULAR_SPEED_CAP_DEGPS,
   DEFAULT_LIMIT_SCALE,
   effectivePathConstraints,
   robotHardLimits,
@@ -75,8 +73,8 @@ describe("robot hard limits", () => {
     expect(path.constraints.maxDecel).toBeCloseTo(hardLimits.maxDecelMps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(path.constraints.maxCentripetalAccel).toBeCloseTo(hardLimits.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(path.constraints.maxAccel).toBeGreaterThan(DEFAULT_CONSTRAINTS.maxAccel);
-    expect(path.constraints.maxAngVel).toBeCloseTo(Math.min(hardLimits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_SPEED_CAP_DEGPS), 9);
-    expect(path.constraints.maxAngAccel).toBeCloseTo(Math.min(hardLimits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, DEFAULT_ANGULAR_ACCEL_CAP_DEGPS2), 9);
+    expect(path.constraints.maxAngVel).toBeCloseTo(hardLimits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxAngAccel).toBeCloseTo(hardLimits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(path.constraints.maxAngDecel).toBeCloseTo(path.constraints.maxAngAccel, 9);
     expect(effectivePathConstraints(path.constraints, project.robot)).toEqual(path.constraints);
 

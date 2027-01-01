@@ -654,7 +654,7 @@ describe("ConstraintsBody paired angular acceleration", () => {
       },
     );
     const tree = editors.ConstraintsBody({
-      c: { maxVel: 3.8, maxAccel: 8, maxDecel: 8, maxAngVel: 360, maxAngAccel: 540, maxAngDecel: 540, maxJerk: 0, maxAngJerk: 0 },
+      c: { maxVel: 3.8, maxAccel: 8, maxDecel: 8, maxAngVel: 480, maxAngAccel: 720, maxAngDecel: 720, maxJerk: 0, maxAngJerk: 0 },
       setC,
       moreLimits: true,
       setMoreLimits: () => undefined,

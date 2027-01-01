@@ -628,9 +628,9 @@ export interface PathConstraints {
    */
   followRobotMax?: FollowableLimit[];
   /**
-   * Untouched limits on a new path that follow the robot's safer defaults (80% linear headroom and conservative
-   * angular caps) until the user types a number or toggles an individual limit off Max. `followRobotMax` takes
-   * precedence when a key is in both, so turning Max all off restores the current robot's safer defaults.
+   * Untouched limits on a new path that follow the robot's safer defaults (80% of the robot's limits) until the user
+   * types a number or toggles an individual limit off Max. `followRobotMax` takes precedence when a key is in both, so
+   * turning Max all off restores the current robot's safer defaults.
    */
   followRobotDefault?: FollowableLimit[];
 }
