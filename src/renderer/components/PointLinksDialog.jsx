@@ -75,6 +75,7 @@ export function PointLinksDialog({ project, request, onApply, onClose }) {
   const target = filtered.find(item => item.value === choice);
   const targetPath = target && pathOf(target.pathId), targetPoint = targetPath?.waypoints[target.index];
   const moving = members.length + 1;
+  const outcome = React.useMemo(() => target ? PathLinks.linkOutcome(project, path.id, index, target.pathId, target.index) : {}, [project, path, index, target?.pathId, target?.index]); // eslint-disable-line react-hooks/exhaustive-deps
   const active = rows.includes(cursor) ? cursor : target ? choice : rows[0];
 
   React.useEffect(() => { ref.current.showModal(); search.current?.focus(); }, []);
@@ -99,7 +100,7 @@ export function PointLinksDialog({ project, request, onApply, onClose }) {
     pendingFocus.current = toRow ? pathKey(from) : 'search';
     setScope(null); setQuery(''); setChoice(null); setCursor(toRow ? pathKey(from) : null);
   };
-  const apply = () => { if (point && targetPoint && onApply(path.id, index, target) === 'applied') onClose(); };
+  const apply = () => { if (point && targetPoint && !outcome.refusal && onApply(path.id, index, target) === 'applied') onClose(); };
   const unlink = () => {
     if (onApply(path.id, index, null) !== 'applied') return;
     setChoice(null);
@@ -168,6 +169,9 @@ export function PointLinksDialog({ project, request, onApply, onClose }) {
   let review;
   if (notice) review = h('span', { className: 'pl-review-lead' }, notice);
   else if (!targetPoint) review = h('span', { className: 'pl-review-idle' }, !choices.length ? '' : showingPaths ? 'Choose a path, then the point to link to.' : 'Choose a point to see what moves.');
+  else if (outcome.refusal) review = h(React.Fragment, null,
+    h('span', { className: 'pl-review-lead' }, 'These points can’t be linked'),
+    h('span', { className: 'pl-review-detail' }, outcome.refusal));
   else {
     const where = position(targetPath, target.index) + ' · ' + targetPath.name;
     // Only a named shared position is worth naming again; an unnamed one is just its point.
@@ -176,7 +180,10 @@ export function PointLinksDialog({ project, request, onApply, onClose }) {
     review = h(React.Fragment, null,
       h('span', { className: 'pl-review-lead' }, h('span', null, members.length ? pointsOf(moving) + ' move' : position(path, index) + ' moves'), h(Move, { from: point, to: targetPoint }), h('span', null, 'to'), h('span', { className: 'num' }, location(targetPoint))),
       h('span', { className: 'pl-review-destination', title: destination }, destination),
-      h('span', { className: 'pl-review-detail' }, 'The destination stays where it is. Heading, speed and tangents stay local.'));
+      h('span', { className: 'pl-review-detail' }, 'The destination stays where it is. '
+        + (outcome.point ? 'The robot moves there, so ' + outcome.part + '’s point moves to ' + location(outcome.point) + '. '
+          : outcome.part ? 'The robot is there with ' + outcome.part + ' on its point, and ' + (members.length ? 'these points follow' : 'this point follows') + ' it. ' : '')
+        + 'Heading, speed and tangents stay local.'));
   }
 
   return h('dialog', { ref, className: 'pj-sheet point-links', 'aria-labelledby': 'point-links-title', 'aria-describedby': 'point-links-source',
@@ -206,5 +213,5 @@ export function PointLinksDialog({ project, request, onApply, onClose }) {
         scoped ? [h('kbd', { key: 'b' }, '←'), ' paths'] : [h('kbd', { key: 'b' }, 'Esc'), ' close']),
       h('span', { className: 'pj-foot-actions' },
         h('button', { type: 'button', className: 'qbtn quiet', onClick: onClose }, 'Cancel'),
-        h('button', { ref: commit, type: 'button', className: 'qbtn primary', disabled: !point || !targetPoint, onClick: apply }, members.length ? 'Link ' + pointsOf(moving) : 'Link point'))));
+        h('button', { ref: commit, type: 'button', className: 'qbtn primary', disabled: !point || !targetPoint || Boolean(outcome.refusal), onClick: apply }, members.length ? 'Link ' + pointsOf(moving) : 'Link point'))));
 }

@@ -103,7 +103,8 @@ function VisibleFieldStatus({ notices }) {
     onBlurCapture: (event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setInteraction((current) => ({ ...current, focus: false }));
     } },
-    h('details', { onToggle: (event) => {
+    // A notice about a change that wasn't made opens by itself: why, and what to do instead, is the point of it.
+    h('details', { open: primary.open, onToggle: (event) => {
       const expanded = event.currentTarget.open;
       setInteraction((current) => ({ ...current, expanded }));
     } },

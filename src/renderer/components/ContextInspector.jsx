@@ -802,6 +802,7 @@ import { appDefaultLimit } from "../../core/project/pathLimits";
       const alignedTangents = !isAnchor && !w.stop && tangentHandleUse(wps, i, 'prevC').direction && tangentHandleUse(wps, i, 'nextC').direction;
       const headingDirection = h(TurnDirection, { value: w.rotationDirection, values: AUTHORED_DIRECTION, label: 'Turn into heading', ariaLabel: 'Turn direction into heading',
         onChange: (rotationDirection) => actions.setWp(i, { rotationDirection }) });
+      const linkedPart = !w.place && props.project ? PathLinks.linkedPart(props.project, doc.id, i) : null;
       title = waypointLabel(i);
       kind = kindLine(isStart ? 'Start waypoint' : isEnd ? 'End waypoint' : w.optimizerAdded ? 'Added by Optimize' : 'Waypoint', waypointTime(i));
       remove = h(DeleteAction, { label: 'Delete waypoint', onClick: () => actions.delWp(i) });
@@ -815,7 +816,9 @@ import { appDefaultLimit } from "../../core/project/pathLimits";
             h(PartOnPoint, { id: 'inspector-waypoint-part', waypoint: w, choices: parts, onChange: (part) => actions.setWpPart(i, part) })),
           parts.missing ? h('div', { className: 'hint' }, h(Icon, { name: 'info', size: 14 }), 'This robot doesn’t have that part. Choose another, or add a part on the Robot page and choose it here.')
             : w.place && h('div', { className: 'seg-hint' }, 'Robot center: ' + UnitPrefs.format(w.x, 'm', 2) + ', ' + UnitPrefs.format(w.y, 'm', 2) + '. It moves when the heading or the part changes.'
-              + (w.turnInPlace ? ' The part is on the point before the turn in place, which swings it away.' : ''))),
+              + (w.turnInPlace ? ' The part is on the point before the turn in place, which swings it away.' : '')
+              + (props.project && PathLinks.positionMembers(props.project, doc.id, i).length ? ' Waypoints linked here move with it.' : ''))),
+        linkedPart && h('div', { className: 'seg-hint' }, 'Linked to ' + linkedPart.waypoint + ', which has ' + linkedPart.part + ' on its point. The robot is in the same place here. Moving this waypoint moves that point too.'),
         w.optimizerAdded && h('div', { className: 'hint optimizer-added-hint' }, h(Icon, { name: 'info', size: 14 }),
           'Optimize again may move or remove this waypoint. Edit it to keep it.'),
         props.project && props.setWaypointPositionLink && h(SharedWaypointPosition, { project: props.project, doc, index: i, onOpen: props.openPointLinks, onLink: props.setWaypointPositionLink, onName: (at, name) => actions.setWp(at, { positionName: name }) }),
