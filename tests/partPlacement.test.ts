@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { buildBdxExport } from "../src/core/export/bdx";
 import { decodeBdx } from "../src/core/export/bdxReader";
 import { buildPathExports, settlePathExports } from "../src/core/export/pathExports";
+import { FIELD_X_MAX } from "../src/core/math/fieldBounds";
 import { getPlanner } from "../src/core/planners";
 import { PLACEMENT_TOLERANCE_M, placementErrors } from "../src/core/planners/placementIssues";
 import { pathPlanningKey } from "../src/core/planners/planningKey";
@@ -117,6 +118,25 @@ describe("where the robot goes", () => {
     expect(encodeProjectFile(decodeProjectValue(JSON.parse(encodeProjectFile(stored).contents)).project).contents).toBe(encodeProjectFile(stored).contents);
     const end = path.waypoints[2], facing = Math.atan2(target.y - end.y, target.x - end.x) + (backward ? Math.PI : 0);
     expect(distance(partOnField(end, facing, CLAW.centerM), end.place!.point)).toBeLessThan(1e-6);
+  });
+
+  it("keeps a robot that already faces a target between its center and the part", () => {
+    const claw = { ...CLAW, centerM: { x: 0.8, y: 0 } }, reaching = { ...robot, parts: [claw] };
+    const path = drive((value) => value.waypoints.forEach((waypoint) => { waypoint.segmentHeadingMode = "lookAt"; waypoint.segmentLookAt = { x: 7.8, y: 1.3 }; }));
+    Object.assign(path.waypoints[2], { x: 7.2, y: 1.3, place: { part: claw.id, point: { x: 8, y: 1.3 } } });
+    expect(placeWaypoints(path, reaching)).toBe(path);
+  });
+
+  it("stays put over saves when looking at the part's own point beside the field's edge", () => {
+    const length = (x: number) => ({ ...robot, parts: [{ ...CLAW, centerM: { x, y: 0 } }] }), point = { x: 8, y: 1.3 };
+    const path = drive((value) => value.waypoints.forEach((waypoint) => { waypoint.segmentHeadingMode = "lookAt"; waypoint.segmentLookAt = point; }));
+    Object.assign(path.waypoints[2], { x: 8.2, y: 1.45, place: { part: CLAW.id, point } });
+    const longer = placeWaypoints(placeWaypoints(path, length(0.25)), length(0.5)), end = longer.waypoints[2];
+    expect(distance(end, point)).toBeCloseTo(0.5, 9);
+    expect(end.x).toBe(FIELD_X_MAX);
+    const saved = encodeProjectFile({ ...project(longer), robot: length(0.5) }), reopened = decodeProjectValue(JSON.parse(saved.contents)).project;
+    expect(reopened.paths[0].waypoints[2]).toMatchObject({ x: end.x, y: end.y });
+    expect(encodeProjectFile(reopened).contents).toBe(saved.contents);
   });
 
   it("leaves the robot alone, and says so, when no heading both faces the target and reaches the point", () => {

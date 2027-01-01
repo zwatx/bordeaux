@@ -1,4 +1,4 @@
-import { clampWorldPoint } from "../math/fieldBounds";
+import { clampWorldPoint, FIELD_X_MAX, FIELD_X_MIN, FIELD_Y_MAX, FIELD_Y_MIN } from "../math/fieldBounds";
 import { wrapRadians } from "../math/angles";
 import { deriveHeadingGeometry } from "../math/pm";
 import { waypointHeadingSemantics } from "../math/waypointHeading";
@@ -41,20 +41,43 @@ export function headingIgnoresCurve(path: PathDoc, index: number, robot: Pick<Ro
 }
 
 /**
- * The heading, radians, that keeps a part on `point` while the robot's front (its back when driving backward) faces
- * `target`. Null when no heading does: the part is further to the side than the target is from the point, or the target
- * is between the part and the robot's center.
+ * Where the robot's center can be with a part on `point` while its front (its back when driving backward) faces
+ * `target`. Two places when the target is between the center and the part, since the part can also be on the near side.
+ * None when the part is further to the side than the target is from the point, or can only be reached facing away.
  */
-function facingHeading(point: ControlPoint, target: ControlPoint, part: ControlPoint, center: ControlPoint, backward: boolean): number | null {
+function facingCenters(point: ControlPoint, target: ControlPoint, part: ControlPoint, center: ControlPoint, backward: boolean): ControlPoint[] {
   const away = { x: target.x - point.x, y: target.y - point.y }, side = backward ? -1 : 1;
+  if (Math.hypot(away.x, away.y) < 1e-9) return Math.abs(part.y) < 1e-5 && side * part.x > 1e-6 ? centersAround(point, Math.abs(part.x), center) : [];
   const ahead2 = away.x ** 2 + away.y ** 2 - part.y ** 2;
-  if (ahead2 < -1e-9) return null;
+  if (ahead2 < -1e-9) return [];
   const ahead = Math.sqrt(Math.max(0, ahead2));
-  if (ahead + side * part.x <= 1e-6) return null;
-  // A part on the target itself faces it from anywhere, so the robot stays on the side it is on.
-  if (Math.hypot(away.x, away.y) < 1e-9) return Math.atan2(target.y - center.y, target.x - center.x) + (backward ? Math.PI : 0);
-  return Math.atan2(away.y, away.x) - Math.atan2(-part.y, side * ahead);
+  return [side * ahead, -side * ahead].filter((forward) => side * (part.x + forward) > 1e-6).map((forward) => {
+    const offset = partOnField({ x: 0, y: 0 }, Math.atan2(away.y, away.x) - Math.atan2(-part.y, forward), part);
+    return { x: point.x - offset.x, y: point.y - offset.y };
+  });
 }
+
+/**
+ * A part on the target itself faces it from anywhere around it, so the robot stays on the side it is on. Where that is
+ * off the field, it can be wherever the circle around the point crosses the field's edge.
+ */
+function centersAround(point: ControlPoint, radius: number, center: ControlPoint): ControlPoint[] {
+  const from = Math.atan2(center.y - point.y, center.x - point.x);
+  const nearest = { x: point.x + radius * Math.cos(from), y: point.y + radius * Math.sin(from) };
+  if (onField(nearest)) return [nearest];
+  const across = (distance: number) => { const along = Math.sqrt(radius ** 2 - distance ** 2); return [along, -along]; };
+  const crossings = [
+    ...[FIELD_X_MIN, FIELD_X_MAX].flatMap((x) => across(x - point.x).map((along) => ({ x, y: point.y + along }))),
+    ...[FIELD_Y_MIN, FIELD_Y_MAX].flatMap((y) => across(y - point.y).map((along) => ({ x: point.x + along, y }))),
+  ].filter(onField);
+  return crossings.length ? crossings : [nearest];
+}
+
+const between = (from: ControlPoint, to: ControlPoint) => Math.hypot(to.x - from.x, to.y - from.y);
+/** How far a point is outside the field. */
+const outside = (point: ControlPoint) => between(point, clampWorldPoint(point));
+/** False for a point that isn't a number, which a circle that never reaches an edge gives. */
+const onField = (point: ControlPoint) => outside(point) === 0;
 
 /** The heading the robot arrives at each listed waypoint with, radians, including the half turn of driving backward. */
 function arrivalHeadings(path: PathDoc, robot: RobotConfig, indices: readonly number[]): number[] {
@@ -97,11 +120,10 @@ export function placeWaypoints(path: PathDoc, robot: RobotConfig): PathDoc {
   const indices = path.waypoints.flatMap((waypoint, index) => waypoint.place && parts.has(waypoint.place.part) && finitePoint(waypoint.place.point)
     && Number.isFinite(waypoint.theta) ? [index] : []);
 
-  const goal = (index: number, heading: number) => {
+  const centerAt = (index: number, heading: number) => {
     const { part, point } = path.waypoints[index].place!, offset = partOnField({ x: 0, y: 0 }, heading, parts.get(part)!);
-    return clampWorldPoint({ x: point.x - offset.x, y: point.y - offset.y });
+    return { x: point.x - offset.x, y: point.y - offset.y };
   };
-  const distance = (waypoint: Waypoint, to: ControlPoint) => Math.hypot(to.x - waypoint.x, to.y - waypoint.y);
 
   const waypoints = path.waypoints.slice(), onCurve: number[] = [];
   try {
@@ -109,11 +131,12 @@ export function placeWaypoints(path: PathDoc, robot: RobotConfig): PathDoc {
       const waypoint = waypoints[index], law = arrivalLaw(path, index, robot);
       const target = law.startsWith("lookAt:") ? path.waypoints[Math.max(0, index - 1)].segmentLookAt : undefined;
       if (!headingIgnoresCurve(path, index, robot) || (law.startsWith("lookAt:") && !target)) { onCurve.push(index); continue; }
-      const heading = target ? facingHeading(waypoint.place!.point, target, parts.get(waypoint.place!.part)!, waypoint, path.driveBackward === true)
-        : arrivalHeadings(path, robot, [index])[0];
-      if (heading === null) continue;
-      const to = goal(index, heading);
-      if (distance(waypoint, to) > SETTLED_M) waypoints[index] = moved(waypoint, to.x, to.y);
+      const centers = target ? facingCenters(waypoint.place!.point, target, parts.get(waypoint.place!.part)!, waypoint, path.driveBackward === true)
+        : [centerAt(index, arrivalHeadings(path, robot, [index])[0])];
+      if (!centers.length) continue;
+      // The one on the field, and of two the one the robot is already closer to, so it never jumps across the target.
+      const to = clampWorldPoint(centers.reduce((best, center) => (outside(center) - outside(best) || between(waypoint, center) - between(waypoint, best)) < 0 ? center : best));
+      if (between(waypoint, to) > SETTLED_M) waypoints[index] = moved(waypoint, to.x, to.y);
     }
   } catch { return path; }
   const settled = waypoints.some((waypoint, index) => waypoint !== path.waypoints[index]) ? { ...path, waypoints } : path;
@@ -122,8 +145,8 @@ export function placeWaypoints(path: PathDoc, robot: RobotConfig): PathDoc {
   let current = settled, bestError = Infinity, step = 1;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     let goals: ControlPoint[];
-    try { goals = arrivalHeadings(current, robot, onCurve).map((heading, at) => goal(onCurve[at], heading)); } catch { return settled; }
-    const error = Math.max(...onCurve.map((index, at) => distance(current.waypoints[index], goals[at])));
+    try { goals = arrivalHeadings(current, robot, onCurve).map((heading, at) => clampWorldPoint(centerAt(onCurve[at], heading))); } catch { return settled; }
+    const error = Math.max(...onCurve.map((index, at) => between(current.waypoints[index], goals[at])));
     if (error <= SETTLED_M) return current;
     if (!Number.isFinite(error)) return settled;
     // Not closing in: the heading swings further than the position moves. Smaller steps settle it.
