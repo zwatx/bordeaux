@@ -811,7 +811,7 @@ import { appDefaultLimit } from "../../core/project/pathLimits";
           h('div', { className: 'inrow' },
             h('span', { className: 'inrow-l' }, 'On this point', h('small', null, 'The part of the robot that lands here')),
             h(PartOnPoint, { id: 'inspector-waypoint-part', waypoint: w, choices: parts, onChange: (part) => actions.setWpPart(i, part) })),
-          parts.missing ? h('div', { className: 'hint' }, h(Icon, { name: 'info', size: 14 }), 'This robot doesn’t have that part. Choose another, or add it on the Robot page.')
+          parts.missing ? h('div', { className: 'hint' }, h(Icon, { name: 'info', size: 14 }), 'This robot doesn’t have that part. Choose another, or add a part on the Robot page and choose it here.')
             : w.place && h('div', { className: 'seg-hint' }, 'Robot center: ' + UnitPrefs.format(w.x, 'm', 2) + ', ' + UnitPrefs.format(w.y, 'm', 2) + '. It moves when the heading or the part changes.'
               + (w.turnInPlace ? ' The part is on the point before the turn in place, which swings it away.' : ''))),
         w.optimizerAdded && h('div', { className: 'hint optimizer-added-hint' }, h(Icon, { name: 'info', size: 14 }),

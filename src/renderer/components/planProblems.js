@@ -46,7 +46,7 @@ function collisionAdvice(issue, waypointCount) {
 }
 
 const partAdvice = (issue) => issue.part ? 'Move the point, or change the heading there.'
-  : 'Select the waypoint and choose another part under On this point, or add the part on the Robot page.';
+  : 'Select the waypoint and choose another part under On this point, or add a part on the Robot page first.';
 
 function limitedBy(constraint = '') {
   if (constraint === 'linear-acceleration') return 'Acceleration';
