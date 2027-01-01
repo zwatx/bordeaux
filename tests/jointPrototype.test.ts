@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blankPath, newRobot } from "../src/core/project/defaults";
+import { robotHardLimits } from "../src/core/robotLimits";
 import { planPath } from "../src/core/planners/planPath";
 import { optimizeRouteFinal } from "../src/core/planners/routeFinal";
 import { solveJointTrajectoryPrototype, type JointTrajectorySample } from "../src/core/planners/jointPrototype";
@@ -214,25 +215,155 @@ describe("joint trajectory optimizer prototype (opt-in)", () => {
     expect(bdxMode.totalTimeS).toBeLessThan(normal.totalTimeS * 0.94);
     const check = maxDiscreteResiduals(bdxMode.samples, robot, 9.80665);
     expect(check.maxWheelSpeed).toBeLessThanOrEqual(robot.maxSpeed * 0.995);
-    // Verify rigid-body CG load transfer keeps all 4 wheels grounded (no phantom suction load)
+    // Verify rigid-body CG load transfer keeps all 4 wheels grounded at BOTH endpoints and midpoint
+    // (no phantom suction load anywhere on [h0, h1])
     const dm = robot.driveModel!;
     const halfL = dm.wheelbaseM! / 2;
     const halfW = dm.trackwidthM! / 2;
     const cgH = 0.25;
     const staticN = (dm.massKg! * 9.80665) / 4;
+    let worstLoadFrac = 1;
     for (let i = 0; i < bdxMode.samples.length - 1; i += 1) {
       const a = bdxMode.samples[i];
       const b = bdxMode.samples[i + 1];
       const dt = b.t - a.t;
       const ax = (b.vx - a.vx) / dt;
       const ay = (b.vy - a.vy) / dt;
-      const hMid = 0.5 * (a.h + b.h);
-      const axR = Math.cos(hMid) * ax + Math.sin(hMid) * ay;
-      const ayR = -Math.sin(hMid) * ax + Math.cos(hMid) * ay;
-      const minLoadFrac = 1 - (cgH * dm.massKg! * Math.abs(axR)) / (4 * halfL * staticN)
-        - (cgH * dm.massKg! * Math.abs(ayR)) / (4 * halfW * staticN);
-      expect(minLoadFrac).toBeGreaterThanOrEqual(-0.01);
+      for (const h of [a.h, 0.5 * (a.h + b.h), b.h]) {
+        const axR = Math.cos(h) * ax + Math.sin(h) * ay;
+        const ayR = -Math.sin(h) * ax + Math.cos(h) * ay;
+        const minLoadFrac = 1 - (cgH * dm.massKg! * Math.abs(axR)) / (4 * halfL * staticN)
+          - (cgH * dm.massKg! * Math.abs(ayR)) / (4 * halfW * staticN);
+        worstLoadFrac = Math.min(worstLoadFrac, minLoadFrac);
+      }
     }
+    expect(worstLoadFrac).toBeGreaterThan(0.01);
+  });
+
+  it("enforces endpoint non-lift and 0.85-derated angular acceleration on swivels in bordeaux mode", () => {
+    const robot = newRobot();
+    const hl = robotHardLimits(robot)!;
+    const part = { x: 0.45, y: 0 };
+    const note = { x: 0.2, y: 0.4 };
+    const hi = -30 * DEG;
+    const ho = 105 * DEG;
+    const A = { x: note.x - Math.cos(hi) * part.x, y: note.y - Math.sin(hi) * part.x };
+    const B = { x: note.x - Math.cos(ho) * part.x, y: note.y - Math.sin(ho) * part.x };
+    const path = makeWaypointsPath(robot, [
+      { x: -1.7, y: -1.2, theta: -30, thetaOn: true, stop: true },
+      { x: A.x, y: A.y, theta: -30, thetaOn: true, stop: false },
+      { x: B.x, y: B.y, theta: 105, thetaOn: true, stop: false },
+      { x: -1.4, y: 2.0, theta: 105, thetaOn: true, stop: true },
+    ]);
+    const res = solveJointTrajectoryPrototype({
+      robot,
+      path,
+      options: {
+        physicsMode: "bordeaux",
+        intervalsPerSegment: [20, 16, 20],
+        pointConstraints: [{ fromWaypoint: 1, toWaypoint: 2, robotPointM: part, fieldPointM: note, maxDistanceM: 0.05 }],
+      },
+    });
+    expect(res.ok).toBe(true);
+    const dm = robot.driveModel!;
+    const halfL = dm.wheelbaseM! / 2;
+    const halfW = dm.trackwidthM! / 2;
+    const staticN = (dm.massKg! * 9.80665) / 4;
+    const alphaDeratedLim = hl.maxAngularAccelDegps2 * DEG * 0.85;
+    let worstLoadFrac = 1;
+    let maxAlpha = 0;
+    for (let i = 0; i < res.samples.length - 1; i += 1) {
+      const a = res.samples[i];
+      const b = res.samples[i + 1];
+      const dt = b.t - a.t;
+      const ax = (b.vx - a.vx) / dt;
+      const ay = (b.vy - a.vy) / dt;
+      maxAlpha = Math.max(maxAlpha, Math.abs((b.omega - a.omega) / dt));
+      for (const h of [a.h, 0.5 * (a.h + b.h), b.h]) {
+        const axR = Math.cos(h) * ax + Math.sin(h) * ay;
+        const ayR = -Math.sin(h) * ax + Math.cos(h) * ay;
+        const minLoadFrac = 1 - (0.25 * dm.massKg! * Math.abs(axR)) / (4 * halfL * staticN)
+          - (0.25 * dm.massKg! * Math.abs(ayR)) / (4 * halfW * staticN);
+        worstLoadFrac = Math.min(worstLoadFrac, minLoadFrac);
+      }
+    }
+    expect(worstLoadFrac).toBeGreaterThan(0.01);
+    expect(maxAlpha).toBeLessThanOrEqual(alphaDeratedLim * 1.02 + 0.05);
+  });
+
+  it("enforces per-module electrical rolling power limits on REV NEO Vortex 80A", () => {
+    const base = newRobot();
+    const vortex: RobotConfig = {
+      ...base,
+      maxSpeed: (6784 / 60) * Math.PI * 0.1016 / 6.75,
+      driveModel: {
+        ...base.driveModel!,
+        motorId: "rev-vortex",
+        motorFreeRpm: 6784,
+        motorMaxTorqueNm: 3.6,
+        motorStallCurrentA: 211,
+        motorFreeCurrentA: 3.6,
+        driveCurrentLimitA: 80,
+      },
+    };
+    const hl = robotHardLimits(vortex)!;
+    expect(hl.electrical).not.toBeNull();
+    const path = makeWaypointsPath(vortex, [
+      { x: -1.8, y: -0.6, theta: 0, thetaOn: true, stop: true },
+      { x: 0.3, y: 0.7, theta: 75, thetaOn: true, stop: false },
+      { x: 2.0, y: -0.4, theta: 150, thetaOn: true, stop: true },
+    ]);
+    const normal = planPath({ path, robot: vortex }).trajectory!;
+    const res = solveJointTrajectoryPrototype({
+      robot: vortex,
+      path,
+      options: { physicsMode: "bordeaux", intervalsPerSegment: 20, warmStartFromPath: true },
+    });
+    expect(res.ok).toBe(true);
+    expect(res.totalTimeS).toBeLessThan(normal.totalTimeS);
+
+    // Independently check the necessary per-module mechanical power inequality at BOTH endpoints
+    // of every interval: P_req = m*a.v + I*alpha*omega <= sum_m min(mu*N_m, fMotorCap, fStall*(1 - s_m/vFree)) * s_m
+    const dm = vortex.driveModel!;
+    const mass = dm.massKg!;
+    const moi = dm.moiKgM2!;
+    const halfL = dm.wheelbaseM! / 2;
+    const halfW = dm.trackwidthM! / 2;
+    const mods: Array<[number, number]> = [[halfL, halfW], [halfL, -halfW], [-halfL, halfW], [-halfL, -halfW]];
+    const staticN = (mass * 9.80665) / 4;
+    const fStallLine = (hl.motorAccelMps2 * mass) / 4;
+    const fMotorCap = (hl.motorCapAccelMps2 * mass) / 4;
+    let maxPowerRatio = 0;
+    for (let i = 0; i < res.samples.length - 1; i += 1) {
+      const a = res.samples[i];
+      const b = res.samples[i + 1];
+      const dt = b.t - a.t;
+      const ax = (b.vx - a.vx) / dt;
+      const ay = (b.vy - a.vy) / dt;
+      const alpha = (b.omega - a.omega) / dt;
+      for (const st of [a, b]) {
+        const pReq = mass * (ax * st.vx + ay * st.vy) + moi * alpha * st.omega;
+        if (pReq <= 1e-3) continue;
+        const co = Math.cos(st.h);
+        const sn = Math.sin(st.h);
+        const axR = co * ax + sn * ay;
+        const ayR = -sn * ax + co * ay;
+        const vxR = co * st.vx + sn * st.vy;
+        const vyR = -sn * st.vx + co * st.vy;
+        let pMax = 0;
+        for (const [mx, my] of mods) {
+          const loadFrac = 1 - (0.25 * mass * (mx > 0 ? 1 : -1) * axR) / (4 * halfL * staticN)
+            - (0.25 * mass * (my > 0 ? 1 : -1) * ayR) / (4 * halfW * staticN);
+          expect(loadFrac).toBeGreaterThan(0.01);
+          const fTrac = dm.wheelFrictionCoefficient! * staticN * loadFrac;
+          const sMod = Math.hypot(vxR - st.omega * my, vyR + st.omega * mx);
+          const fMot = Math.min(fMotorCap, fStallLine * Math.max(0, 1 - sMod / hl.maxSpeedMps));
+          pMax += Math.min(fTrac, fMot) * sMod;
+        }
+        maxPowerRatio = Math.max(maxPowerRatio, pReq / Math.max(1e-9, pMax));
+      }
+    }
+    expect(maxPowerRatio).toBeLessThanOrEqual(1.0);
   });
 
   it("refuses unsupported drivetrains and invalid pointConstraints cleanly", () => {

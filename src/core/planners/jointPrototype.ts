@@ -7,6 +7,7 @@ const DEG = Math.PI / 180;
 const CHOREO_GRAVITY_MPS2 = 9.8;
 const BORDEAUX_SPEED_SAFETY = 0.99;
 const BORDEAUX_DRIVETRAIN_SAFETY = 0.95;
+const BORDEAUX_ANGULAR_ACCEL_SAFETY = 0.85;
 
 export type JointPhysicsMode = "matched-choreo" | "bordeaux";
 
@@ -25,7 +26,8 @@ export interface JointPointConstraint {
 export interface JointPrototypeOptions {
   /**
    * "matched-choreo": flat-load 4-module force/speed physics matching Choreo/TrajoptLib (g=9.8, no CG transfer or safety factors).
-   * "bordeaux": Bordeaux rigid-body CG load transfer, safety factors (0.99 speed / 0.95 force), and DC motor back-EMF line.
+   * "bordeaux": Bordeaux endpoint-safe CG load transfer (no wheel lift at h0/hMid/h1), safety factors
+   * (0.99 speed / 0.95 force / 0.85 angular accel), DC motor back-EMF, and per-module rolling-direction electrical limits.
    */
   physicsMode?: JointPhysicsMode;
   /** Intervals per waypoint segment (single integer or array matching waypointCount - 1). Defaults to 20. */
@@ -508,16 +510,28 @@ export function solveJointTrajectoryPrototype(input: {
 
   const rawFreeSpeed = isBordeaux && hardLimits ? Math.min(input.robot.maxSpeed, hardLimits.maxSpeedMps) : input.robot.maxSpeed;
   const vMax = rawFreeSpeed * speedSafety;
+  const hasLoadTransfer = isBordeaux && cgH > 0;
+  const hasElectrical = isBordeaux && Boolean(hardLimits?.electrical);
   const fMotorRaw = isBordeaux && hardLimits
     ? (Math.min(hardLimits.motorCapAccelMps2, hardLimits.brakingCapAccelMps2) * mass) / 4
     : (dm.motorMaxTorqueNm * dm.gearRatio) / (dm.wheelDiameterM * 0.5);
   const fMotorCap = fMotorRaw * forceSafety * hullSafety;
+  const fStallLine = (isBordeaux && hardLimits
+    ? (hardLimits.motorAccelMps2 * mass) / 4
+    : (dm.motorMaxTorqueNm * dm.gearRatio) / (dm.wheelDiameterM * 0.5)) * forceSafety * hullSafety;
+  const fMotorCapElec = (isBordeaux && hardLimits
+    ? (hardLimits.motorCapAccelMps2 * mass) / 4
+    : fMotorRaw) * forceSafety * hullSafety;
+  const fBrakeCapElec = (isBordeaux && hardLimits
+    ? (hardLimits.brakingCapAccelMps2 * mass) / 4
+    : fMotorRaw) * forceSafety * hullSafety;
   const fTractionBase = ((dm.wheelFrictionCoefficient * mass * gAcc) / 4) * forceSafety;
   const fTrac0 = fTractionBase * hullSafety;
   const fMaxBase = Math.min(fMotorCap, fTrac0);
   const invFMax2Base = 1 / (fMaxBase * fMaxBase);
   const invFTrac02 = 1 / (fTrac0 * fTrac0);
   const invFMotor2 = 1 / (fMotorCap * fMotorCap);
+  const invFMotorCapElec2 = 1 / (fMotorCapElec * fMotorCapElec);
   const aMotorChassis = (isBordeaux && hardLimits ? hardLimits.motorAccelMps2 : (4 * fMotorRaw) / mass) * forceSafety * hullSafety;
   const staticN = (mass * gAcc) / 4;
   const cxM = modRobot.map(([mx]) => (isBordeaux && cgH > 0 ? (cgH / (4 * halfL * staticN)) * (mx > 0 ? 1 : -1) : 0));
@@ -527,13 +541,24 @@ export function solveJointTrajectoryPrototype(input: {
   const nFlat = new Float64Array(40);
   for (let i = 0; i < 40; i += 1) nFlat[i] = nFlatUnit[i] * fMaxBase;
 
-  // Respect authored path constraints not bound to followRobotMax
+  // Respect authored path constraints not bound to followRobotMax; in Bordeaux mode,
+  // also enforce Bordeaux's robot-following angular speed (0.99) and angular acceleration (0.85) ceilings.
   const c = input.path.constraints;
   const follow = new Set(c.followRobotMax ?? []);
   const vLim = !follow.has("maxVel") && c.maxVel > 0 ? Math.min(vMax, c.maxVel) : null;
   const aLim = !follow.has("maxAccel") && c.maxAccel > 0 ? c.maxAccel : null;
-  const wLim = !follow.has("maxAngVel") && c.maxAngVel > 0 ? c.maxAngVel * DEG : null;
-  const alphaLim = !follow.has("maxAngAccel") && c.maxAngAccel > 0 ? c.maxAngAccel * DEG : null;
+  const effAngVelDeg = follow.has("maxAngVel")
+    ? (hardLimits?.maxAngularSpeedDegps ?? c.maxAngVel)
+    : Math.min(c.maxAngVel > 0 ? c.maxAngVel : Infinity, hardLimits?.maxAngularSpeedDegps ?? Infinity);
+  const wLim = isBordeaux
+    ? (Number.isFinite(effAngVelDeg) && effAngVelDeg > 0 ? effAngVelDeg * DEG * BORDEAUX_SPEED_SAFETY : null)
+    : (!follow.has("maxAngVel") && c.maxAngVel > 0 ? c.maxAngVel * DEG : null);
+  const effAngAccDeg = follow.has("maxAngAccel")
+    ? (hardLimits?.maxAngularAccelDegps2 ?? c.maxAngAccel)
+    : Math.min(c.maxAngAccel > 0 ? c.maxAngAccel : Infinity, hardLimits?.maxAngularAccelDegps2 ?? Infinity);
+  const alphaLim = isBordeaux
+    ? (Number.isFinite(effAngAccDeg) && effAngAccDeg > 0 ? effAngAccDeg * DEG * BORDEAUX_ANGULAR_ACCEL_SAFETY : null)
+    : (!follow.has("maxAngAccel") && c.maxAngAccel > 0 ? c.maxAngAccel * DEG : null);
 
   const wpNode: number[] = [0];
   for (let s = 0; s < segCount; s += 1) wpNode.push(wpNode[s] + intervals[s]);
@@ -690,13 +715,14 @@ export function solveJointTrajectoryPrototype(input: {
     }
   }
 
-  const hasLoadTransfer = isBordeaux && cgH > 0;
   const lamEq = new Float64Array(3 * N);
   const offMod = 0;
   const offForce = offMod + 4 * nNodes;
-  const offMotorCap = offForce + 4 * N;
-  const offLift = offMotorCap + (isBordeaux ? 4 * N : 0);
-  const offEmf = offLift + (hasLoadTransfer ? 4 * N : 0);
+  const offForce1 = offForce + (hasLoadTransfer ? 4 * N : 0);
+  const offMotorCap = offForce1 + 4 * N;
+  const offLift = offMotorCap + (isBordeaux && !hasElectrical ? (hasLoadTransfer ? 8 * N : 4 * N) : 0);
+  const offElec = offLift + (hasLoadTransfer ? 12 * N : 0);
+  const offEmf = offElec + (hasElectrical ? 24 * N : 0);
   const offVLim = offEmf + (isBordeaux ? N : 0);
   const offALim = offVLim + (vLim ? nNodes : 0);
   const offWLim = offALim + (aLim ? N : 0);
@@ -718,6 +744,8 @@ export function solveJointTrajectoryPrototype(input: {
   const savedGz = new Float64Array(5 * N);
 
   const Jw = new Float64Array(27);
+  const Jw0 = new Float64Array(27);
+  const Jw1 = new Float64Array(27);
   const Huu = new Float64Array(81);
   const Hzu = new Float64Array(45);
   const Hzz = new Float64Array(25);
@@ -731,6 +759,8 @@ export function solveJointTrajectoryPrototype(input: {
   const vTmp = new Float64Array(45);
   const uIdx = new Int32Array(8);
   const fVec = new Float64Array(8);
+  const fVec0 = new Float64Array(8);
+  const fVec1 = new Float64Array(8);
 
   const addGradHess = (
     idxs: readonly number[],
@@ -885,6 +915,25 @@ export function solveJointTrajectoryPrototype(input: {
           + nFlat[np] * z0 + nFlat[np + 1] * z1 + nFlat[np + 2] * z2 + nFlat[np + 3] * z3 + nFlat[np + 4] * z4;
       }
 
+      const needEndpoints = hasLoadTransfer || hasElectrical;
+      let c0 = 0, s0 = 0, c1 = 0, s1 = 0, FxR0 = 0, FyR0 = 0, FxR1 = 0, FyR1 = 0;
+      if (needEndpoints) {
+        c0 = Math.cos(h0); s0 = Math.sin(h0);
+        c1 = Math.cos(h1); s1 = Math.sin(h1);
+        FxR0 = mass * (c0 * ax + s0 * ay);
+        FyR0 = mass * (-s0 * ax + c0 * ay);
+        FxR1 = mass * (c1 * ax + s1 * ay);
+        FyR1 = mass * (-s1 * ax + c1 * ay);
+        for (let r = 0; r < 8; r += 1) {
+          const bp = r * 3;
+          const np = r * 5;
+          const nTerm = nFlat[np] * z0 + nFlat[np + 1] * z1 + nFlat[np + 2] * z2 + nFlat[np + 3] * z3 + nFlat[np + 4] * z4;
+          const tauTerm = bpFlat[bp + 2] * tau + nTerm;
+          fVec0[r] = bpFlat[bp] * FxR0 + bpFlat[bp + 1] * FyR0 + tauTerm;
+          fVec1[r] = bpFlat[bp] * FxR1 + bpFlat[bp + 1] * FyR1 + tauTerm;
+        }
+      }
+
       let anyActive = false;
       if (assemble) {
         Huu.fill(0);
@@ -903,6 +952,16 @@ export function solveJointTrajectoryPrototype(input: {
         Jw[0] = 0.5 * FyR;  Jw[1] = -mcDt; Jw[2] = -msDt; Jw[3] = 0;    Jw[4] = 0.5 * FyR;  Jw[5] = mcDt;  Jw[6] = msDt;  Jw[7] = 0;   Jw[8] = -FxR * invTs;
         Jw[9] = -0.5 * FxR; Jw[10] = msDt; Jw[11] = -mcDt; Jw[12] = 0;   Jw[13] = -0.5 * FxR; Jw[14] = -msDt; Jw[15] = mcDt; Jw[16] = 0;  Jw[17] = -FyR * invTs;
         Jw[18] = 0;         Jw[19] = 0;    Jw[20] = 0;    Jw[21] = -iDt; Jw[22] = 0;         Jw[23] = 0;    Jw[24] = 0;    Jw[25] = iDt; Jw[26] = -tau * invTs;
+        if (needEndpoints) {
+          const mc0Dt = mass * c0 * invDt, ms0Dt = mass * s0 * invDt;
+          Jw0[0] = FyR0;  Jw0[1] = -mc0Dt; Jw0[2] = -ms0Dt; Jw0[3] = 0;    Jw0[4] = 0;    Jw0[5] = mc0Dt;  Jw0[6] = ms0Dt;  Jw0[7] = 0;   Jw0[8] = -FxR0 * invTs;
+          Jw0[9] = -FxR0; Jw0[10] = ms0Dt; Jw0[11] = -mc0Dt; Jw0[12] = 0;   Jw0[13] = 0;   Jw0[14] = -ms0Dt; Jw0[15] = mc0Dt; Jw0[16] = 0;  Jw0[17] = -FyR0 * invTs;
+          Jw0[18] = 0;    Jw0[19] = 0;     Jw0[20] = 0;     Jw0[21] = -iDt; Jw0[22] = 0;   Jw0[23] = 0;     Jw0[24] = 0;     Jw0[25] = iDt; Jw0[26] = -tau * invTs;
+          const mc1Dt = mass * c1 * invDt, ms1Dt = mass * s1 * invDt;
+          Jw1[0] = 0;     Jw1[1] = -mc1Dt; Jw1[2] = -ms1Dt; Jw1[3] = 0;    Jw1[4] = FyR1;  Jw1[5] = mc1Dt;  Jw1[6] = ms1Dt;  Jw1[7] = 0;   Jw1[8] = -FxR1 * invTs;
+          Jw1[9] = 0;     Jw1[10] = ms1Dt; Jw1[11] = -mc1Dt; Jw1[12] = 0;   Jw1[13] = -FxR1; Jw1[14] = -ms1Dt; Jw1[15] = mc1Dt; Jw1[16] = 0;  Jw1[17] = -FyR1 * invTs;
+          Jw1[18] = 0;    Jw1[19] = 0;     Jw1[20] = 0;     Jw1[21] = -iDt; Jw1[22] = 0;    Jw1[23] = 0;     Jw1[24] = 0;     Jw1[25] = iDt; Jw1[26] = -tau * invTs;
+        }
       }
 
       const accumulateModuleCircle = (
@@ -914,6 +973,7 @@ export function solveJointTrajectoryPrototype(input: {
         dqFy: number,
         d1: number,
         d2: number,
+        JwCur: Float64Array,
       ) => {
         const dfx = 2 * fx * invF2;
         const dfy = 2 * fy * invF2;
@@ -922,11 +982,11 @@ export function solveJointTrajectoryPrototype(input: {
         const b00 = bpFlat[r0 * 3], b01 = bpFlat[r0 * 3 + 1], b02 = bpFlat[r0 * 3 + 2];
         const b10 = bpFlat[r1 * 3], b11 = bpFlat[r1 * 3 + 1], b12 = bpFlat[r1 * 3 + 2];
         for (let a = 0; a < 9; a += 1) {
-          const fxA = b00 * Jw[a] + b01 * Jw[9 + a] + b02 * Jw[18 + a];
-          const fyA = b10 * Jw[a] + b11 * Jw[9 + a] + b12 * Jw[18 + a];
+          const fxA = b00 * JwCur[a] + b01 * JwCur[9 + a] + b02 * JwCur[18 + a];
+          const fyA = b10 * JwCur[a] + b11 * JwCur[9 + a] + b12 * JwCur[18 + a];
           uFx[a] = fxA;
           uFy[a] = fyA;
-          guM[a] = dfx * fxA + dfy * fyA + dqFx * Jw[a] + dqFy * Jw[9 + a];
+          guM[a] = dfx * fxA + dfy * fyA + dqFx * JwCur[a] + dqFy * JwCur[9 + a];
         }
         for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
 
@@ -958,53 +1018,261 @@ export function solveJointTrajectoryPrototype(input: {
         }
       };
 
-      const fBase = offForce + 4 * k;
-      for (let m = 0; m < 4; m += 1) {
-        const fx = fVec[2 * m];
-        const fy = fVec[2 * m + 1];
-        const invF2 = isBordeaux ? invFTrac02 : invFMax2Base;
-        const qRaw = isBordeaux ? 1.0 - cxM[m] * FxR - cyM[m] * FyR : 1.0;
-        const qEff = qRaw > 0.05 ? qRaw : 0.05;
-        const g = (fx * fx + fy * fy) * invF2 - qEff * qEff;
-        if (g > maxIneq) maxIneq = g;
-        const act = evalIneq(g, muIneq[fBase + m]);
-        obj += tmpVal;
-        if (act) {
-          anyActive = true;
-          if (assemble) {
-            const dqFx = isBordeaux && qRaw > 0.05 ? 2 * qEff * cxM[m] : 0;
-            const dqFy = isBordeaux && qRaw > 0.05 ? 2 * qEff * cyM[m] : 0;
-            accumulateModuleCircle(m, fx, fy, invF2, dqFx, dqFy, tmpD1, tmpD2);
+      const accumulateLift = (m: number, d1: number, d2: number, JwCur: Float64Array) => {
+        for (let a = 0; a < 9; a += 1) {
+          guM[a] = cxM[m] * JwCur[a] + cyM[m] * JwCur[9 + a];
+        }
+        for (let a = 0; a < 9; a += 1) {
+          const va = guM[a];
+          gu[a] += d1 * va;
+          const rva = d2 * va;
+          for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
+        }
+      };
+
+      const accumulateRolling = (
+        m: number,
+        eOff: number,
+        cE: number,
+        sE: number,
+        vxR: number,
+        vyR: number,
+        dfx: number,
+        dfy: number,
+        dmvx: number,
+        dmvy: number,
+        d1: number,
+        d2: number,
+        JwCur: Float64Array,
+      ) => {
+        const r0 = 2 * m;
+        const r1 = r0 + 1;
+        const b00 = bpFlat[r0 * 3], b01 = bpFlat[r0 * 3 + 1], b02 = bpFlat[r0 * 3 + 2];
+        const b10 = bpFlat[r1 * 3], b11 = bpFlat[r1 * 3 + 1], b12 = bpFlat[r1 * 3 + 2];
+        for (let a = 0; a < 9; a += 1) {
+          const fxA = b00 * JwCur[a] + b01 * JwCur[9 + a] + b02 * JwCur[18 + a];
+          const fyA = b10 * JwCur[a] + b11 * JwCur[9 + a] + b12 * JwCur[18 + a];
+          guM[a] = dfx * fxA + dfy * fyA;
+        }
+        guM[eOff + 0] += dmvx * vyR - dmvy * vxR;
+        guM[eOff + 1] += dmvx * cE - dmvy * sE;
+        guM[eOff + 2] += dmvx * sE + dmvy * cE;
+        guM[eOff + 3] += -dmvx * modRobot[m][1] + dmvy * modRobot[m][0];
+        for (let p = 0; p < 5; p += 1) gzM[p] = dfx * nFlat[r0 * 5 + p] + dfy * nFlat[r1 * 5 + p];
+
+        for (let a = 0; a < 9; a += 1) {
+          const va = guM[a];
+          gu[a] += d1 * va;
+          const rva = d2 * va;
+          for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
+        }
+        for (let p = 0; p < 5; p += 1) {
+          const vp = gzM[p];
+          gz[p] += d1 * vp;
+          const rvp = d2 * vp;
+          for (let a = 0; a < 9; a += 1) Hzu[p * 9 + a] += rvp * guM[a];
+          for (let q = 0; q <= p; q += 1) {
+            const h = rvp * gzM[q];
+            Hzz[p * 5 + q] += h;
+            if (q !== p) Hzz[q * 5 + p] += h;
           }
         }
-        if (isBordeaux) {
-          const gm = (fx * fx + fy * fy) * invFMotor2 - 1.0;
-          if (gm > maxIneq) maxIneq = gm;
-          const actM = evalIneq(gm, muIneq[offMotorCap + 4 * k + m]);
+      };
+
+      const fBase = offForce + 4 * k;
+      for (let m = 0; m < 4; m += 1) {
+        if (hasLoadTransfer) {
+          // Enforce traction circles at BOTH interval endpoint headings h0 and h1 (which by convexity
+          // also bounds hMid within ~0.3%, well inside Bordeaux's 0.95 drivetrain safety factor)
+          // and wheel non-lift at hMid, h0, and h1 with no artificial load floor.
+          const fx0 = fVec0[2 * m], fy0 = fVec0[2 * m + 1];
+          const qRaw0 = 1.0 - cxM[m] * FxR0 - cyM[m] * FyR0;
+          const qEff0 = qRaw0 > 0 ? qRaw0 : 0;
+          const g0 = (fx0 * fx0 + fy0 * fy0) * invFTrac02 - qEff0 * qEff0;
+          if (g0 > maxIneq) maxIneq = g0;
+          const act0 = evalIneq(g0, muIneq[fBase + m]);
           obj += tmpVal;
-          if (actM) {
+          if (act0) {
             anyActive = true;
-            if (assemble) accumulateModuleCircle(m, fx, fy, invFMotor2, 0, 0, tmpD1, tmpD2);
+            if (assemble) {
+              accumulateModuleCircle(
+                m, fx0, fy0, invFTrac02,
+                qRaw0 > 0 ? 2 * qEff0 * cxM[m] : 0,
+                qRaw0 > 0 ? 2 * qEff0 * cyM[m] : 0,
+                tmpD1, tmpD2, Jw0,
+              );
+            }
           }
+          const fx1 = fVec1[2 * m], fy1 = fVec1[2 * m + 1];
+          const qRaw1 = 1.0 - cxM[m] * FxR1 - cyM[m] * FyR1;
+          const qEff1 = qRaw1 > 0 ? qRaw1 : 0;
+          const g1 = (fx1 * fx1 + fy1 * fy1) * invFTrac02 - qEff1 * qEff1;
+          if (g1 > maxIneq) maxIneq = g1;
+          const act1 = evalIneq(g1, muIneq[offForce1 + 4 * k + m]);
+          obj += tmpVal;
+          if (act1) {
+            anyActive = true;
+            if (assemble) {
+              accumulateModuleCircle(
+                m, fx1, fy1, invFTrac02,
+                qRaw1 > 0 ? 2 * qEff1 * cxM[m] : 0,
+                qRaw1 > 0 ? 2 * qEff1 * cyM[m] : 0,
+                tmpD1, tmpD2, Jw1,
+              );
+            }
+          }
+
+          const liftBase = offLift + 12 * k + 3 * m;
+          const gLiftMid = cxM[m] * FxR + cyM[m] * FyR - 0.97;
+          if (gLiftMid > maxIneq) maxIneq = gLiftMid;
+          if (evalIneq(gLiftMid, muIneq[liftBase])) {
+            anyActive = true;
+            if (assemble) accumulateLift(m, tmpD1, tmpD2, Jw);
+          }
+          obj += tmpVal;
+          const gLift0 = cxM[m] * FxR0 + cyM[m] * FyR0 - 0.97;
+          if (gLift0 > maxIneq) maxIneq = gLift0;
+          if (evalIneq(gLift0, muIneq[liftBase + 1])) {
+            anyActive = true;
+            if (assemble) accumulateLift(m, tmpD1, tmpD2, Jw0);
+          }
+          obj += tmpVal;
+          const gLift1 = cxM[m] * FxR1 + cyM[m] * FyR1 - 0.97;
+          if (gLift1 > maxIneq) maxIneq = gLift1;
+          if (evalIneq(gLift1, muIneq[liftBase + 2])) {
+            anyActive = true;
+            if (assemble) accumulateLift(m, tmpD1, tmpD2, Jw1);
+          }
+          obj += tmpVal;
+        } else {
+          const fx = fVec[2 * m];
+          const fy = fVec[2 * m + 1];
+          const invF2 = isBordeaux ? invFTrac02 : invFMax2Base;
+          const g = (fx * fx + fy * fy) * invF2 - 1.0;
+          if (g > maxIneq) maxIneq = g;
+          const act = evalIneq(g, muIneq[fBase + m]);
+          obj += tmpVal;
+          if (act) {
+            anyActive = true;
+            if (assemble) accumulateModuleCircle(m, fx, fy, invF2, 0, 0, tmpD1, tmpD2, Jw);
+          }
+        }
+        if (isBordeaux && !hasElectrical) {
           if (hasLoadTransfer) {
-            const gLift = cxM[m] * FxR + cyM[m] * FyR - 0.98;
-            if (gLift > maxIneq) maxIneq = gLift;
-            const actL = evalIneq(gLift, muIneq[offLift + 4 * k + m]);
+            const mOff = offMotorCap + 8 * k + 2 * m;
+            const gm0 = (fVec0[2 * m] ** 2 + fVec0[2 * m + 1] ** 2) * invFMotor2 - 1.0;
+            if (gm0 > maxIneq) maxIneq = gm0;
+            if (evalIneq(gm0, muIneq[mOff])) {
+              anyActive = true;
+              if (assemble) accumulateModuleCircle(m, fVec0[2 * m], fVec0[2 * m + 1], invFMotor2, 0, 0, tmpD1, tmpD2, Jw0);
+            }
             obj += tmpVal;
-            if (actL) {
+            const gm1 = (fVec1[2 * m] ** 2 + fVec1[2 * m + 1] ** 2) * invFMotor2 - 1.0;
+            if (gm1 > maxIneq) maxIneq = gm1;
+            if (evalIneq(gm1, muIneq[mOff + 1])) {
+              anyActive = true;
+              if (assemble) accumulateModuleCircle(m, fVec1[2 * m], fVec1[2 * m + 1], invFMotor2, 0, 0, tmpD1, tmpD2, Jw1);
+            }
+            obj += tmpVal;
+          } else {
+            const fx = fVec[2 * m], fy = fVec[2 * m + 1];
+            const gm = (fx * fx + fy * fy) * invFMotor2 - 1.0;
+            if (gm > maxIneq) maxIneq = gm;
+            if (evalIneq(gm, muIneq[offMotorCap + 4 * k + m])) {
+              anyActive = true;
+              if (assemble) accumulateModuleCircle(m, fx, fy, invFMotor2, 0, 0, tmpD1, tmpD2, Jw);
+            }
+            obj += tmpVal;
+          }
+        }
+      }
+
+      if (hasElectrical) {
+        const isStop0 = Boolean(fixed[b0 + 3] && fixed[b0 + 4] && fixed[b0 + 5]);
+        const isStop1 = Boolean(fixed[b1 + 3] && fixed[b1 + 4] && fixed[b1 + 5]);
+        const vxR0 = c0 * vx0 + s0 * vy0, vyR0 = -s0 * vx0 + c0 * vy0;
+        const vxR1 = c1 * vx1 + s1 * vy1, vyR1 = -s1 * vx1 + c1 * vy1;
+        for (let e = 0; e < 2; e += 1) {
+          const isStopE = e === 0 ? isStop0 : isStop1;
+          const eOff = e === 0 ? 0 : 4;
+          const cE = e === 0 ? c0 : c1;
+          const sE = e === 0 ? s0 : s1;
+          const vxRE = e === 0 ? vxR0 : vxR1;
+          const vyRE = e === 0 ? vyR0 : vyR1;
+          const wE = e === 0 ? w0 : w1;
+          const fE = e === 0 ? fVec0 : fVec1;
+          const JwE = e === 0 ? Jw0 : Jw1;
+          for (let m = 0; m < 4; m += 1) {
+            const elecBase = offElec + 24 * k + 12 * e + 3 * m;
+            const fx = fE[2 * m], fy = fE[2 * m + 1];
+            if (isStopE) {
+              // At rest, drive motor supplies full contact force magnitude (drivetrainProjection.ts)
+              const gs = (fx * fx + fy * fy) * invFMotorCapElec2 - 1.0;
+              if (gs > maxIneq) maxIneq = gs;
+              if (evalIneq(gs, muIneq[elecBase + 1])) {
+                anyActive = true;
+                if (assemble) accumulateModuleCircle(m, fx, fy, invFMotorCapElec2, 0, 0, tmpD1, tmpD2, JwE);
+              }
+              obj += tmpVal;
+              continue;
+            }
+            const mvx = vxRE - wE * modRobot[m][1];
+            const mvy = vyRE + wE * modRobot[m][0];
+            const sp = Math.sqrt(mvx * mvx + mvy * mvy + 4e-4);
+            const dx = mvx / sp;
+            const dy = mvy / sp;
+            const fRoll = fx * dx + fy * dy;
+            const dfRollDmvx = (fx - fRoll * dx) / sp;
+            const dfRollDmvy = (fy - fRoll * dy) / sp;
+
+            // 1. Per-module rolling-direction back-EMF motoring line
+            const gEmfM = fRoll / fStallLine + sp / rawFreeSpeed - 1.0;
+            if (gEmfM > maxIneq) maxIneq = gEmfM;
+            if (evalIneq(gEmfM, muIneq[elecBase])) {
               anyActive = true;
               if (assemble) {
-                for (let a = 0; a < 9; a += 1) {
-                  guM[a] = cxM[m] * Jw[a] + cyM[m] * Jw[9 + a];
-                }
-                for (let a = 0; a < 9; a += 1) {
-                  const va = guM[a];
-                  gu[a] += tmpD1 * va;
-                  const rva = tmpD2 * va;
-                  for (let b = 0; b <= a; b += 1) Huu[a * 9 + b] += rva * guM[b];
-                }
+                accumulateRolling(
+                  m, eOff, cE, sE, vxRE, vyRE,
+                  dx / fStallLine, dy / fStallLine,
+                  dfRollDmvx / fStallLine + dx / rawFreeSpeed,
+                  dfRollDmvy / fStallLine + dy / rawFreeSpeed,
+                  tmpD1, tmpD2, JwE,
+                );
               }
             }
+            obj += tmpVal;
+
+            // 2. Per-module rolling-direction motoring current cap
+            const gMCap = fRoll / fMotorCapElec - 1.0;
+            if (gMCap > maxIneq) maxIneq = gMCap;
+            if (evalIneq(gMCap, muIneq[elecBase + 1])) {
+              anyActive = true;
+              if (assemble) {
+                accumulateRolling(
+                  m, eOff, cE, sE, vxRE, vyRE,
+                  dx / fMotorCapElec, dy / fMotorCapElec,
+                  dfRollDmvx / fMotorCapElec, dfRollDmvy / fMotorCapElec,
+                  tmpD1, tmpD2, JwE,
+                );
+              }
+            }
+            obj += tmpVal;
+
+            // 3. Per-module rolling-direction braking current cap
+            const gBCap = -fRoll / fBrakeCapElec - 1.0;
+            if (gBCap > maxIneq) maxIneq = gBCap;
+            if (evalIneq(gBCap, muIneq[elecBase + 2])) {
+              anyActive = true;
+              if (assemble) {
+                accumulateRolling(
+                  m, eOff, cE, sE, vxRE, vyRE,
+                  -dx / fBrakeCapElec, -dy / fBrakeCapElec,
+                  -dfRollDmvx / fBrakeCapElec, -dfRollDmvy / fBrakeCapElec,
+                  tmpD1, tmpD2, JwE,
+                );
+              }
+            }
+            obj += tmpVal;
           }
         }
       }
@@ -1221,27 +1489,80 @@ export function solveJointTrajectoryPrototype(input: {
       const ax = (curX[b1 + 3] - curX[b0 + 3]) * invDt;
       const ay = (curX[b1 + 4] - curX[b0 + 4]) * invDt;
       const alpha = (curX[b1 + 5] - curX[b0 + 5]) * invDt;
-      const hMid = 0.5 * (curX[b0 + 2] + curX[b1 + 2]);
+      const h0 = curX[b0 + 2], h1 = curX[b1 + 2];
+      const hMid = 0.5 * (h0 + h1);
       const co = Math.cos(hMid), sn = Math.sin(hMid);
       const FxR = mass * (co * ax + sn * ay);
       const FyR = mass * (-sn * ax + co * ay);
       const tau = moi * alpha;
       const zOff = 5 * k;
       const z0 = curZ[zOff], z1 = curZ[zOff + 1], z2 = curZ[zOff + 2], z3 = curZ[zOff + 3], z4 = curZ[zOff + 4];
+      const needEndpoints = hasLoadTransfer || hasElectrical;
+      const c0 = needEndpoints ? Math.cos(h0) : 0;
+      const s0 = needEndpoints ? Math.sin(h0) : 0;
+      const c1 = needEndpoints ? Math.cos(h1) : 0;
+      const s1 = needEndpoints ? Math.sin(h1) : 0;
+      const FxR0 = needEndpoints ? mass * (c0 * ax + s0 * ay) : 0;
+      const FyR0 = needEndpoints ? mass * (-s0 * ax + c0 * ay) : 0;
+      const FxR1 = needEndpoints ? mass * (c1 * ax + s1 * ay) : 0;
+      const FyR1 = needEndpoints ? mass * (-s1 * ax + c1 * ay) : 0;
       for (let m = 0; m < 4; m += 1) {
         const r0 = 2 * m, r1 = r0 + 1;
-        const fx = bpFlat[r0 * 3] * FxR + bpFlat[r0 * 3 + 1] * FyR + bpFlat[r0 * 3 + 2] * tau
-          + nFlat[r0 * 5] * z0 + nFlat[r0 * 5 + 1] * z1 + nFlat[r0 * 5 + 2] * z2 + nFlat[r0 * 5 + 3] * z3 + nFlat[r0 * 5 + 4] * z4;
-        const fy = bpFlat[r1 * 3] * FxR + bpFlat[r1 * 3 + 1] * FyR + bpFlat[r1 * 3 + 2] * tau
-          + nFlat[r1 * 5] * z0 + nFlat[r1 * 5 + 1] * z1 + nFlat[r1 * 5 + 2] * z2 + nFlat[r1 * 5 + 3] * z3 + nFlat[r1 * 5 + 4] * z4;
-        const invF2 = isBordeaux ? invFTrac02 : invFMax2Base;
-        const qRaw = isBordeaux ? 1.0 - cxM[m] * FxR - cyM[m] * FyR : 1.0;
-        const qEff = qRaw > 0.05 ? qRaw : 0.05;
-        muIneq[offForce + 4 * k + m] = updMu(muIneq[offForce + 4 * k + m], (fx * fx + fy * fy) * invF2 - qEff * qEff, muFloor);
-        if (isBordeaux) {
-          muIneq[offMotorCap + 4 * k + m] = updMu(muIneq[offMotorCap + 4 * k + m], (fx * fx + fy * fy) * invFMotor2 - 1.0, muFloor);
+        const nTerm0 = nFlat[r0 * 5] * z0 + nFlat[r0 * 5 + 1] * z1 + nFlat[r0 * 5 + 2] * z2 + nFlat[r0 * 5 + 3] * z3 + nFlat[r0 * 5 + 4] * z4;
+        const nTerm1 = nFlat[r1 * 5] * z0 + nFlat[r1 * 5 + 1] * z1 + nFlat[r1 * 5 + 2] * z2 + nFlat[r1 * 5 + 3] * z3 + nFlat[r1 * 5 + 4] * z4;
+        const fx = bpFlat[r0 * 3] * FxR + bpFlat[r0 * 3 + 1] * FyR + bpFlat[r0 * 3 + 2] * tau + nTerm0;
+        const fy = bpFlat[r1 * 3] * FxR + bpFlat[r1 * 3 + 1] * FyR + bpFlat[r1 * 3 + 2] * tau + nTerm1;
+        const fx0 = needEndpoints ? bpFlat[r0 * 3] * FxR0 + bpFlat[r0 * 3 + 1] * FyR0 + bpFlat[r0 * 3 + 2] * tau + nTerm0 : 0;
+        const fy0 = needEndpoints ? bpFlat[r1 * 3] * FxR0 + bpFlat[r1 * 3 + 1] * FyR0 + bpFlat[r1 * 3 + 2] * tau + nTerm1 : 0;
+        const fx1 = needEndpoints ? bpFlat[r0 * 3] * FxR1 + bpFlat[r0 * 3 + 1] * FyR1 + bpFlat[r0 * 3 + 2] * tau + nTerm0 : 0;
+        const fy1 = needEndpoints ? bpFlat[r1 * 3] * FxR1 + bpFlat[r1 * 3 + 1] * FyR1 + bpFlat[r1 * 3 + 2] * tau + nTerm1 : 0;
+        if (hasLoadTransfer) {
+          const qRaw0 = 1.0 - cxM[m] * FxR0 - cyM[m] * FyR0;
+          const qEff0 = qRaw0 > 0 ? qRaw0 : 0;
+          muIneq[offForce + 4 * k + m] = updMu(muIneq[offForce + 4 * k + m], (fx0 * fx0 + fy0 * fy0) * invFTrac02 - qEff0 * qEff0, muFloor);
+          const qRaw1 = 1.0 - cxM[m] * FxR1 - cyM[m] * FyR1;
+          const qEff1 = qRaw1 > 0 ? qRaw1 : 0;
+          muIneq[offForce1 + 4 * k + m] = updMu(muIneq[offForce1 + 4 * k + m], (fx1 * fx1 + fy1 * fy1) * invFTrac02 - qEff1 * qEff1, muFloor);
+          const liftBase = offLift + 12 * k + 3 * m;
+          muIneq[liftBase] = updMu(muIneq[liftBase], cxM[m] * FxR + cyM[m] * FyR - 0.97, muFloor);
+          muIneq[liftBase + 1] = updMu(muIneq[liftBase + 1], cxM[m] * FxR0 + cyM[m] * FyR0 - 0.97, muFloor);
+          muIneq[liftBase + 2] = updMu(muIneq[liftBase + 2], cxM[m] * FxR1 + cyM[m] * FyR1 - 0.97, muFloor);
+        } else {
+          const invF2 = isBordeaux ? invFTrac02 : invFMax2Base;
+          muIneq[offForce + 4 * k + m] = updMu(muIneq[offForce + 4 * k + m], (fx * fx + fy * fy) * invF2 - 1.0, muFloor);
+        }
+        if (isBordeaux && !hasElectrical) {
           if (hasLoadTransfer) {
-            muIneq[offLift + 4 * k + m] = updMu(muIneq[offLift + 4 * k + m], cxM[m] * FxR + cyM[m] * FyR - 0.98, muFloor);
+            const mOff = offMotorCap + 8 * k + 2 * m;
+            muIneq[mOff] = updMu(muIneq[mOff], (fx0 * fx0 + fy0 * fy0) * invFMotor2 - 1.0, muFloor);
+            muIneq[mOff + 1] = updMu(muIneq[mOff + 1], (fx1 * fx1 + fy1 * fy1) * invFMotor2 - 1.0, muFloor);
+          } else {
+            muIneq[offMotorCap + 4 * k + m] = updMu(muIneq[offMotorCap + 4 * k + m], (fx * fx + fy * fy) * invFMotor2 - 1.0, muFloor);
+          }
+        }
+        if (hasElectrical) {
+          const isStop0 = Boolean(fixed[b0 + 3] && fixed[b0 + 4] && fixed[b0 + 5]);
+          const isStop1 = Boolean(fixed[b1 + 3] && fixed[b1 + 4] && fixed[b1 + 5]);
+          const vxR0 = c0 * curX[b0 + 3] + s0 * curX[b0 + 4], vyR0 = -s0 * curX[b0 + 3] + c0 * curX[b0 + 4];
+          const vxR1 = c1 * curX[b1 + 3] + s1 * curX[b1 + 4], vyR1 = -s1 * curX[b1 + 3] + c1 * curX[b1 + 4];
+          for (let e = 0; e < 2; e += 1) {
+            const elecBase = offElec + 24 * k + 12 * e + 3 * m;
+            const fxE = e === 0 ? fx0 : fx1;
+            const fyE = e === 0 ? fy0 : fy1;
+            if (e === 0 ? isStop0 : isStop1) {
+              muIneq[elecBase + 1] = updMu(muIneq[elecBase + 1], (fxE * fxE + fyE * fyE) * invFMotorCapElec2 - 1.0, muFloor);
+              continue;
+            }
+            const vxRE = e === 0 ? vxR0 : vxR1;
+            const vyRE = e === 0 ? vyR0 : vyR1;
+            const wE = e === 0 ? curX[b0 + 5] : curX[b1 + 5];
+            const mvx = vxRE - wE * modRobot[m][1];
+            const mvy = vyRE + wE * modRobot[m][0];
+            const sp = Math.sqrt(mvx * mvx + mvy * mvy + 4e-4);
+            const fRoll = (fxE * mvx + fyE * mvy) / sp;
+            muIneq[elecBase] = updMu(muIneq[elecBase], fRoll / fStallLine + sp / rawFreeSpeed - 1.0, muFloor);
+            muIneq[elecBase + 1] = updMu(muIneq[elecBase + 1], fRoll / fMotorCapElec - 1.0, muFloor);
+            muIneq[elecBase + 2] = updMu(muIneq[elecBase + 2], -fRoll / fBrakeCapElec - 1.0, muFloor);
           }
         }
       }
