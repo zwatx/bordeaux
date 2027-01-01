@@ -1,7 +1,7 @@
 /** Field items a finger may grab although it lands beside them. Paths, footprints and labels keep their exact hit areas. */
-export const TOUCH_HANDLE_ROLES = new Set(["wp", "ct", "head", "rt", "rth", "em", "rs", "re", "look", "issue"]);
+export const TOUCH_HANDLE_ROLES = new Set(["wp", "ct", "head", "rt", "rth", "em", "rs", "re", "look", "aim", "issue"]);
 /** Items a long press (which a touchscreen Mac sends as a right-button press) may drag. The heading control keeps its menu. */
-export const SECONDARY_DRAG_ROLES = new Set(["wp", "ct", "rt", "rth", "em", "rs", "re", "look"]);
+export const SECONDARY_DRAG_ROLES = new Set(["wp", "ct", "rt", "rth", "em", "rs", "re", "look", "aim"]);
 /** Items a dragging finger on a touchscreen Mac (which arrives as scrolling) moves. Anywhere else the finger pans. */
 export const FINGER_DRAG_ROLES = new Set([...SECONDARY_DRAG_ROLES, "head"]);
 
@@ -11,7 +11,7 @@ export const TOUCH_SLOP_PX = 6;
 const HANDLE_MAX_PX = 48;
 
 /** Handles drawn centred on the point they move, so a grab can keep its offset from that centre. */
-export const CENTRED_HANDLE_ROLES = new Set(["wp", "ct", "rs", "re", "look"]);
+export const CENTRED_HANDLE_ROLES = new Set(["wp", "ct", "rs", "re", "look", "aim"]);
 
 /** True for a box small enough to be a point-like handle rather than a path stroke, footprint or arm. */
 export const isHandleSized = (box: { width: number; height: number }) => box.width <= HANDLE_MAX_PX && box.height <= HANDLE_MAX_PX;

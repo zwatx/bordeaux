@@ -202,10 +202,10 @@ describe("private single-pass corridor timing estimate", () => {
     const solve = vi.spyOn(reachability, "solveReachabilityProfile"); unranked(estimateCorridorCandidate(input));
     expect(solve).toHaveBeenCalledOnce(); expect(solve.mock.results[0].value.status).not.toBe("optimal");
   });
-  it("returns unranked on a real seed diagnostic or thrown computation rather than hiding it", () => {
-    const input = straight(); input.path.waypoints[0].segmentHeadingMode = "lookAt"; input.path.waypoints[0].segmentLookAt = { x: 4, y: 2 };
-    const raw = vi.spyOn(seed, "profiledSplineOptimizationSeed"); unranked(estimateCorridorCandidate(input));
-    expect(raw.mock.results[0].value.diagnostics.some((issue: any) => issue.severity === "error")).toBe(true);
+  it("returns unranked on a seed diagnostic or thrown computation rather than hiding it", () => {
+    const raw = seed.profiledSplineOptimizationSeed(straight());
+    vi.spyOn(seed, "profiledSplineOptimizationSeed").mockReturnValueOnce({ ...raw, diagnostics: [{ severity: "error", message: "Seed failed", path: "path" }] });
+    expect(unranked(estimateCorridorCandidate(straight())).reason).toBe("Seed failed");
     vi.spyOn(PM, "derivePath").mockImplementationOnce(() => { throw new Error("Geometry failed"); });
     expect(unranked(estimateCorridorCandidate(straight())).reason).toContain("Geometry failed");
   });

@@ -41,7 +41,7 @@ export function pathExportFailure(project: BordeauxProject, path: PathDoc, error
   const message = error instanceof Error ? error.message : String(error), prefix = `${path.name}: `;
   const { status, issues } = planPath({ path, robot: project.robot, field: project.field });
   const issue = issues.find((item) => item.severity === "error") ?? issues.find((item) => item.code === "optimization-review")
-    ?? (status === "ok" ? undefined : issues.find((item) => item.code !== "field-collision"));
+    ?? (status === "ok" ? undefined : issues.find((item) => !["field-collision", "look-at", "look-at-speed"].includes(item.code)));
   return { reason: message.startsWith(prefix) ? message.slice(prefix.length) : message, ...(issue ? { issue } : {}) };
 }
 

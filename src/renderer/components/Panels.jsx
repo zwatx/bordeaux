@@ -85,10 +85,11 @@ import { deletionInput } from "./DeletionNotice";
     { id: 'rotation', icon: 'rotation', label: 'Rotation target', command: 'tool.rotation' },
     { id: 'marker', icon: 'flag2', label: 'Place command', command: 'tool.command' },
     { id: 'range', icon: 'gauge', label: 'Zone', command: 'tool.zone' },
+    { id: 'lookAt', icon: 'target', label: 'Look at a point', command: 'tool.lookAt' },
   ];
-  function ToolRail({ tool, setTool }) {
+  function ToolRail({ tool, setTool, canLookAt = true }) {
     useKeyRules();
-    return h('div', { className: 'toolrail' }, TOOLS.map((t) =>
+    return h('div', { className: 'toolrail' }, TOOLS.filter((t) => t.id !== 'lookAt' || canLookAt).map((t) =>
       h('button', { key: t.id, className: 'toolrail-b' + (tool === t.id ? ' on' : ''), type: 'button', 'aria-label': t.label, 'aria-pressed': tool === t.id, title: withKey(t.label, t.command), onClick: () => setTool(t.id) },
         h(Icon, { name: t.icon, size: 18 }), h('span', { className: 'toolrail-k' }, keyLabel(t.command)))));
   }

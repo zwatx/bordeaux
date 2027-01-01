@@ -1,6 +1,7 @@
 import { sample as sampleGeometry, pointAtFraction } from '../../core/math/geometry';
 import { turnBetween } from '../../core/math/turnRate';
 import { buildAnchors, headingAt } from '../../core/math/headingAnchors';
+import { faceLookAtPoint } from '../../core/planners/headingTransitions';
 import { directedHeadingSampleFractions, insertHeadingTargetSamples, effectiveRanges, featureFraction } from '../../core/math/pathRanges';
 
 // Authored facing only. Tracking limits, heading transitions and stationary
@@ -28,13 +29,19 @@ function authoredHeadings(path, waypoints, sampled, wpFrac, robot) {
     while (segment < modes.length - 1 && i >= sampled.wpIdx[segment + 1]) segment++;
     const mode = modes[segment] || headingMode;
     if (mode === 'tangent') return point.heading || 0;
-    if (mode === 'lookAt') {
-      const target = waypoints[segment]?.segmentLookAt;
-      const dx = target?.x - point.x, dy = target?.y - point.y;
-      return Number.isFinite(dx) && Number.isFinite(dy) && Math.hypot(dx, dy) > 1e-6 ? Math.atan2(dy, dx) : point.heading || 0;
-    }
+    if (mode === 'lookAt') return point.heading || 0; // Replaced below.
     return headingAt(point.s / (sampled.length || 1), mode === 'targets' ? targetAnchors : manualAnchors);
   });
+  const finitePoint = (p) => Number.isFinite(p?.x) && Number.isFinite(p?.y);
+  const samePoint = (a, b) => finitePoint(a) && a.x === b?.x && a.y === b?.y;
+  for (let first = 0; first < modes.length; first++) {
+    const target = waypoints[first]?.segmentLookAt;
+    if (modes[first] !== 'lookAt' || !finitePoint(target)) continue;
+    let next = first + 1;
+    while (next < modes.length && modes[next] === 'lookAt' && samePoint(target, waypoints[next]?.segmentLookAt)) next++;
+    faceLookAtPoint(head, sampled.pts, sampled.wpIdx[first], next < modes.length ? sampled.wpIdx[next] - 1 : head.length - 1, target);
+    first = next - 1;
+  }
   const allTangent = modes.length ? modes.every(mode => mode === 'tangent') : headingMode === 'tangent';
   const mode = allTangent ? 'tank' : 'swerve';
   return { head, mode, headingMode, anchors: mode === 'tank' ? [] : buildAnchors(sampled.pts.map((point, i) => ({ f: point.s / (sampled.length || 1), rad: head[i] }))) };

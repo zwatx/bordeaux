@@ -56,6 +56,11 @@ export function createLibraryDurations(planner) {
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot: () => snapshot,
+    /** Where this exact version of a path ends, once planned. */
+    plannedEnd(path) {
+      const entry = entries.get(path.id);
+      return entry?.path === path && entry.result.status === 'ready' ? entry.result.ends?.end : undefined;
+    },
     /** `currentKey` is the caller's pathPlanningKey for `currentPath` in this context. */
     update(input, { id, ...selected }) {
       const context = planningContext(input.robot, input.field, input.plannerId);

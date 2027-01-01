@@ -53,6 +53,15 @@ describe('library trajectory durations', () => {
     expect(jobs).toHaveLength(2);
   });
 
+  it('gives the planned end only for the exact version of the path that was planned', () => {
+    const { controller } = setup();
+    const { paths, robot, field } = library(2), plannerId = 'profiledSpline', end = { x: 1, y: 2, heading: 3 };
+    controller.update({ paths, robot, field, plannerId }, { id: 'a', status: 'ready', seconds: 3, ends: { start: end, end } });
+    expect(controller.plannedEnd(paths[0])).toEqual(end);
+    expect(controller.plannedEnd(paths[1])).toBeUndefined();
+    expect(controller.plannedEnd({ ...paths[0], headingMode: 'manual' })).toBeUndefined();
+  });
+
   it('forwards the project field to final planning', () => {
     const { controller, jobs } = setup();
     const { paths, robot, field } = library(2);
