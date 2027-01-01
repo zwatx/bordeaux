@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { fieldCollisions } from "../src/core/planners/routeSafety";
 import { planPath } from "../src/core/planners/planPath";
 import { fieldCollisionIssues } from "../src/core/planners/fieldCollision";
 import { ACTIVE_FIELD_REFERENCE } from "../src/core/field/rebuilt2026";
@@ -50,6 +51,10 @@ describe("field collisions name what the robot hits", () => {
     const corner = drive([1.5, 1.5], [2.6, 0], { ...robot, l: 1.2 });
     expect(corner.hits).toMatchObject([{ obstacle: "blue HUB" }]);
     expect(corner.hits[0].blockedWaypoint).toBeUndefined();
+    // A waypoint an earlier search added between the ends may move, so it never blocks a new search.
+    const samples = drive([1.5, 0], [5.5, 0]).plan.trajectory!.samples, ends = [{ x: 1.5, y: 0 }, { x: 3.6, y: 0 }, { x: 5.5, y: 0 }];
+    expect(fieldCollisions(robot, samples, ends)).toMatchObject([{ blockedWaypoint: 1 }]);
+    expect(fieldCollisions(robot, samples, ends.map((point, index) => index === 1 ? { ...point, optimizerAdded: true as const } : point))[0].blockedWaypoint).toBeUndefined();
   });
 
   it("checks only the field it models, and never throws for an unreadable robot", () => {

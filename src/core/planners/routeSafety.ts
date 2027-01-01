@@ -91,7 +91,7 @@ function coveredRadius(vertices: readonly ControlPoint[]): number {
  * depth, or a trench it is too tall for), in path order. Empty when every sample is clear. Checks the
  * planned samples only; route qualification also checks between them.
  */
-export function fieldCollisions(robot: RobotConfig, samples: readonly TrajectorySample[], waypoints: readonly ControlPoint[] = []): FieldCollision[] {
+export function fieldCollisions(robot: RobotConfig, samples: readonly TrajectorySample[], waypoints: ReadonlyArray<ControlPoint & { optimizerAdded?: true }> = []): FieldCollision[] {
   const model = routeFieldModel(robot);
   const hits = new Map<string, FieldCollision>();
   const add = (obstacle: string, f: number, tooTall?: boolean) => {
@@ -107,6 +107,8 @@ export function fieldCollisions(robot: RobotConfig, samples: readonly Trajectory
   }
   const covered = hits.size ? coveredRadius(model.vertices) : 0;
   if (covered > EPS) waypoints.forEach((point, index) => {
+    // A search may move or drop the waypoints an earlier one added between the ends.
+    if (point.optimizerAdded && index > 0 && index < waypoints.length - 1) return;
     const at = box([point]);
     const block = (name: string) => { const hit = hits.get(name); if (hit) hit.blockedWaypoint ??= index; };
     if (Math.min(point.x - FIELD_X_MIN, FIELD_X_MAX - point.x, point.y - FIELD_Y_MIN, FIELD_Y_MAX - point.y) < covered) block(FIELD_WALL);
