@@ -2,7 +2,8 @@ import { PM } from "../math/pm";
 import type { ControlPoint, PlannerInput, RouteGeometry } from "../types";
 import { curveDeviation } from "./corridorFinal";
 import { materialGainS } from "./limits";
-import { routeTask } from "./routeGeometry";
+import { pointConstraintGeometryExcess } from "./pointConstraints";
+import { routeTaskWithConstraints } from "./routeGeometry";
 
 /** One Bézier handle whose length the descent may change. Its direction never changes. */
 interface Handle {
@@ -65,8 +66,9 @@ export function* drawnShapeDescent(
   batchCurves: number,
 ): Generator<RouteGeometry[], RouteGeometry[], number[]> {
   const source = input.path;
+  const constraints = input.pointConstraints;
   // Every waypoint is a knot, so the waypoints below line up with the knots.
-  const drawn = routeTask(source).seed;
+  const drawn = routeTaskWithConstraints(source, constraints).seed;
   const distance = (a: ControlPoint, b: ControlPoint) => Math.hypot(a.x - b.x, a.y - b.y);
   const handles: Handle[] = [];
   const drawnLengths: number[] = [];
@@ -92,13 +94,21 @@ export function* drawnShapeDescent(
     return { ...drawn, knots };
   };
   const reference = PM.sample(source.waypoints, DEVIATION_RESOLUTION).pts;
+  const pointMarginM = constraints && constraints.length > 0
+    && pointConstraintGeometryExcess(source, input.robot, constraints, 0.0006) <= 0
+    ? 0.0006
+    : 0;
   // Sampling reads only positions, handles and smoothing, so the limit check needs no planning path.
   const withinLimit = (lengths: readonly number[]) => {
     const knots = shaped(lengths).knots;
     const waypoints = source.waypoints.map((waypoint, index) => (
       { ...waypoint, linked: knots[index].smooth ?? true, corner: undefined, prevC: knots[index].prevC, nextC: knots[index].nextC }
     ));
-    return curveDeviation(reference, PM.sample(waypoints, DEVIATION_RESOLUTION).pts) <= limitM;
+    if (curveDeviation(reference, PM.sample(waypoints, DEVIATION_RESOLUTION).pts) > limitM) return false;
+    if (constraints && constraints.length > 0) {
+      return pointConstraintGeometryExcess({ ...source, waypoints }, input.robot, constraints, pointMarginM) <= 0;
+    }
+    return true;
   };
   /** `lengths` with the handles of one segment moved `steps` length steps in the direction of their move. */
   const moved = (lengths: readonly number[], indices: readonly number[], move: readonly [number, number], steps: number) => {

@@ -3,6 +3,7 @@ import type { PlannerInput, PlannerOptimizationDiagnostics, PlannerResult, Route
 import type { CorridorSearchStatistics } from "./corridorFinal";
 import { drawnShapeDescent } from "./drawnShapeDescent";
 import { materialGainS } from "./limits";
+import { constrainedRouteDescent } from "./pointConstraints";
 import {
   evaluateRouteCandidate,
   NOT_FASTER,
@@ -13,7 +14,7 @@ import {
   type RouteSeedOutcome,
 } from "./routeCandidateEvaluation";
 import { routeCandidates } from "./routeCandidates";
-import { routeTask, routeUnsupportedReason, stable } from "./routeGeometry";
+import { routeTaskWithConstraints, routeUnsupportedReason, stable } from "./routeGeometry";
 
 export interface RouteFinalOptions {
   budgetTier?: "common" | "stress" | "hard";
@@ -126,6 +127,21 @@ function routeSearchState(input: PlannerInput, options: RouteFinalOptions) {
       enough: () => stop() || performance.now() - start >= budget / 2,
       giveUp: () => Boolean(options.isCancelled?.()) || performance.now() - start >= hardBudget,
     },
+    /** Pacing for constrained-geometry descent, reserving time for final qualification. */
+    constrainedPace: (() => {
+      const qualifyReserveMs = Math.min(3000, Math.max(400, budget * 0.25));
+      const hardReserveMs = Math.min(1800, Math.max(250, hardBudget * 0.15));
+      return {
+        enough: () => Boolean(options.isCancelled?.()) || performance.now() - start >= Math.max(50, budget - qualifyReserveMs),
+        giveUp: () => Boolean(options.isCancelled?.()) || performance.now() - start >= Math.max(50, hardBudget - hardReserveMs),
+        remainingMs: () => Math.max(0, (budget - qualifyReserveMs) - (performance.now() - start)),
+        markBudgetHit: () => {
+          if (options.isCancelled?.()) termination = "cancelled";
+          else if (evaluations >= maximum) termination = "work-budget";
+          else termination ??= "time-budget";
+        },
+      };
+    })(),
     /**
      * True when no evaluation may start. Unlike `stop` it keeps no margin for a further candidate,
      * so the curves a descent was run to find are still planned when the descent ran long.
@@ -196,10 +212,33 @@ export function optimizeRouteFinal(input: PlannerInput, options: RouteFinalOptio
   const unsupported = routeUnsupportedReason(input);
   if (unsupported) return search.unsupported(unsupported);
   const evaluate = (geometry: RouteGeometry) => {
-    if (!search.take(geometry)) return;
+    if (!search.take(geometry)) return false;
     const began = performance.now();
-    search.recordCandidate(evaluateRouteCandidate(search.source, geometry, search.limits()), performance.now() - began);
+    const outcome = evaluateRouteCandidate(search.source, geometry, search.limits());
+    search.recordCandidate(outcome, performance.now() - began);
+    return outcome.status === "valid";
   };
+
+  if (input.pointConstraints && input.pointConstraints.length > 0) {
+    if (search.stop()) return search.finish();
+    search.recordSeed(qualifyRouteSeed(search.source));
+    if (search.spent()) {
+      search.constrainedPace.markBudgetHit();
+      return search.finish();
+    }
+    const descent = constrainedRouteDescent(search.source, search.constrainedPace, SEQUENTIAL_DESCENT_BATCH);
+    let step = descent.next();
+    while (!step.done) step = descent.next(step.value.map((geometry) => probeRouteCandidate(search.source, geometry)));
+    for (const geometry of step.value) {
+      if (search.spent()) {
+        search.constrainedPace.markBudgetHit();
+        break;
+      }
+      if (evaluate(geometry)) break;
+    }
+    return search.finish();
+  }
+
   // Reserve the first evaluation for canonical rescue. Even pathological seed
   // timing cannot consume the budget before a seed-independent route is tried.
   // Its checkpoint honestly says unknown until actual Normal is qualified.
@@ -242,6 +281,31 @@ export async function optimizeRouteFinalParallel(
     const outcome = await evaluator.evaluate(search.source, geometry, search.limits());
     return { outcome, elapsedMs: performance.now() - began };
   };
+
+  if (input.pointConstraints && input.pointConstraints.length > 0) {
+    if (search.stop()) return search.finish();
+    const seed = evaluator.qualifySeed(search.source);
+    if (options.maximumEvaluations !== undefined && options.maximumEvaluations <= 1) {
+      search.recordSeed(await seed);
+      search.constrainedPace.markBudgetHit();
+      return search.finish();
+    }
+    const descent = constrainedRouteDescent(search.source, search.constrainedPace, evaluator.parallelism * 4);
+    let step = descent.next();
+    while (!step.done) step = descent.next(await Promise.all(step.value.map((geometry) => evaluator.probe(search.source, geometry))));
+    search.recordSeed(await seed);
+    for (const geometry of step.value) {
+      if (search.spent()) {
+        search.constrainedPace.markBudgetHit();
+        break;
+      }
+      if (!search.take(geometry)) continue;
+      const result = await evaluate(geometry);
+      search.recordCandidate(result.outcome, result.elapsedMs);
+      if (result.outcome.status === "valid") break;
+    }
+    return search.finish();
+  }
 
   const started: ReturnType<typeof evaluate>[] = [];
   let exhausted = false;
@@ -317,7 +381,7 @@ export function optimizeDrawnShapeFinal(input: PlannerInput, limitM: number, opt
     search.recordCandidate(outcome, performance.now() - began);
     return outcome.status === "valid";
   };
-  if (!search.stop()) evaluate(routeTask(search.source.path).seed);
+  if (!search.stop()) evaluate(routeTaskWithConstraints(search.source.path, search.source.pointConstraints).seed);
   if (!search.stop()) search.recordSeed(qualifyRouteSeed(search.source));
   const descent = drawnShapeDescent(search.source, limitM, search.descentPace, SEQUENTIAL_DESCENT_BATCH);
   let step = descent.next();
@@ -350,7 +414,7 @@ export async function optimizeDrawnShapeFinalParallel(
     return { outcome, elapsedMs: performance.now() - began };
   };
   if (search.stop()) return search.finish();
-  const drawn = routeTask(search.source.path).seed;
+  const drawn = routeTaskWithConstraints(search.source.path, search.source.pointConstraints).seed;
   search.take(drawn);
   const drawnCurve = evaluate(drawn);
   const seed = evaluator.qualifySeed(search.source);

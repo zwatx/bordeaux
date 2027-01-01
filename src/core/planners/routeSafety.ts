@@ -41,8 +41,13 @@ function clearBox(bounds: Box, model: RouteFieldModel): boolean {
 }
 const mid = (a: ControlPoint, b: ControlPoint): ControlPoint => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
+/** True when the robot's bounding circle at `point` clears walls and all obstacles. */
+export function pointBoxClear(point: ControlPoint, model: RouteFieldModel): boolean {
+  return clearBox({ xMin: point.x, xMax: point.x, yMin: point.y, yMax: point.y }, model);
+}
+
 /** Signed clearance of the footprint at one pose: negative inside a wall, field element or closed barrier. */
-function poseClearance(pose: FootprintPose, model: RouteFieldModel): number {
+export function poseClearance(pose: FootprintPose, model: RouteFieldModel): number {
   const polygon = transformFootprint(model.vertices, pose);
   return Math.min(footprintBoundsClearance(polygon, FIELD_W, FIELD_H), ...model.obstacles.map((o) =>
     convexPolygonClearance(polygon, boundsPolygon({ min: { x: o.xMin, y: o.yMin }, max: { x: o.xMax, y: o.yMax } }))));

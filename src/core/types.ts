@@ -600,9 +600,41 @@ export interface PathDoc {
 export interface RouteGeometry {
   version: 1;
   /** Geometry-owned curvature smoothing, independent of later seed editing modes. */
-  knots: Array<ControlPoint & { prevC: ControlPoint; nextC: ControlPoint; smooth?: boolean }>;
+  knots: Array<ControlPoint & {
+    prevC: ControlPoint;
+    nextC: ControlPoint;
+    smooth?: boolean;
+    /** Optional heading carried by an optimizerAdded interior knot. */
+    theta?: number;
+    thetaOn?: boolean;
+    rotationDirection?: RotationDirection;
+  }>;
   /** Ordered knot index for each required waypoint. Every other knot becomes a waypoint Optimize inserts. */
   requiredPointIndices: number[];
+}
+
+/**
+ * In-memory spatial rule keeping a point on the robot within a distance range of a field point
+ * across an inclusive waypoint stretch. Not persisted in saved project files.
+ */
+export interface PointConstraint {
+  /** Point in robot coordinates (+X forward, +Y left), in meters. */
+  robotPoint: ControlPoint;
+  /** Field target point in meters. */
+  fieldPoint: ControlPoint;
+  /** Maximum allowed distance from `robotPoint` on the field to `fieldPoint`, in meters. */
+  maxDistanceM: number;
+  /** Optional minimum allowed distance, in meters. */
+  minDistanceM?: number;
+  /** Inclusive start waypoint index in `PlannerInput.path.waypoints`. */
+  startWaypoint: number;
+  /** Inclusive end waypoint index in `PlannerInput.path.waypoints`. */
+  endWaypoint: number;
+  /**
+   * When true, Optimize may shift moving interior waypoints in `[startWaypoint, endWaypoint]`
+   * while keeping every sample across the stretch inside `[minDistanceM, maxDistanceM]`.
+   */
+  flexibleWaypoints?: boolean;
 }
 
 export interface PathFolder {
@@ -881,6 +913,8 @@ export interface PlannerInput {
   field?: FieldReference;
   samplesPerSegment?: number;
   smoothingPasses?: number;
+  /** Optional in-memory point-distance rules enforced by Optimize and route validation. */
+  pointConstraints?: readonly PointConstraint[];
 }
 
 export interface TrajectorySample {

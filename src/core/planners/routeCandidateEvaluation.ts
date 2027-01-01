@@ -1,7 +1,7 @@
 import { clone } from "../project/defaults";
 import type { PlannerInput, PlannerResult, RouteGeometry } from "../types";
 import { fixedGeometryFirstPassTime, getPlanner } from "./index";
-import { applyRoute, routeTask } from "./routeGeometry";
+import { applyRoute, routeTaskWithConstraints } from "./routeGeometry";
 import { routeCandidateFailure, routeCandidateIssue } from "./routeValidation";
 
 /**
@@ -48,7 +48,7 @@ function asRouteResult(result: PlannerResult): PlannerResult {
  * A route as the path Apply writes, timed by the Normal planner, the one every path plans with.
  * The trajectory is therefore exactly what the path plans after Apply.
  */
-function plannedRoute(source: PlannerInput, geometry: RouteGeometry, path = applyRoute(source.path, geometry)): PlannerResult {
+function plannedRoute(source: PlannerInput, geometry: RouteGeometry, path = applyRoute(source.path, geometry, source.pointConstraints)): PlannerResult {
   return asRouteResult({ ...getPlanner("profiledSpline").generate({ ...source, path }), routeGeometry: clone(geometry), optimizedPath: path });
 }
 
@@ -65,7 +65,7 @@ export function evaluateRouteCandidate(
   limits: RouteCandidateLimits,
 ): RouteCandidateOutcome {
   try {
-    const path = applyRoute(source.path, geometry);
+    const path = applyRoute(source.path, geometry, source.pointConstraints);
     const planning = { ...source, path };
     // The full plan below reuses this first solve, so the probe costs a surviving candidate nothing.
     const firstPassTimeS = Number.isFinite(limits.timeToMatter) ? fixedGeometryFirstPassTime(planning) : null;
@@ -87,7 +87,7 @@ export function evaluateRouteCandidate(
  */
 export function probeRouteCandidate(source: PlannerInput, geometry: RouteGeometry): number {
   try {
-    return fixedGeometryFirstPassTime({ ...source, path: applyRoute(source.path, geometry) }) ?? Number.POSITIVE_INFINITY;
+    return fixedGeometryFirstPassTime({ ...source, path: applyRoute(source.path, geometry, source.pointConstraints) }) ?? Number.POSITIVE_INFINITY;
   } catch {
     return Number.POSITIVE_INFINITY;
   }
@@ -96,7 +96,7 @@ export function probeRouteCandidate(source: PlannerInput, geometry: RouteGeometr
 /** Plans the path's current curve with the Normal planner and qualifies it as a route. */
 export function qualifyRouteSeed(source: PlannerInput): RouteSeedOutcome {
   try {
-    const normal = plannedRoute(source, routeTask(source.path).seed);
+    const normal = plannedRoute(source, routeTaskWithConstraints(source.path, source.pointConstraints).seed);
     const failure = routeCandidateIssue(source, normal);
     return failure
       ? { status: "rejected", reason: failure.message, concrete: failure.concrete }
@@ -112,5 +112,5 @@ export function qualifyRouteSeed(source: PlannerInput): RouteSeedOutcome {
  */
 export function warmRouteEvaluation(source: PlannerInput): void {
   qualifyRouteSeed(source);
-  evaluateRouteCandidate(source, routeTask(source.path).seed, { timeToBeat: Number.POSITIVE_INFINITY, timeToMatter: Number.POSITIVE_INFINITY });
+  evaluateRouteCandidate(source, routeTaskWithConstraints(source.path, source.pointConstraints).seed, { timeToBeat: Number.POSITIVE_INFINITY, timeToMatter: Number.POSITIVE_INFINITY });
 }

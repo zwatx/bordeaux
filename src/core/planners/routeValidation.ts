@@ -5,7 +5,8 @@ import type { FieldReference, PlannerInput, PlannerResult } from "../types";
 import { validateFinal } from "./fixedGeometryFinal";
 import { canonicalPlanningInput, getPlanner } from "./index";
 import { segmentHeadingLaws } from "./headingTransitions";
-import { routePlanningPath, routeTask, routeUnsupportedReason, stable } from "./routeGeometry";
+import { pointConstraintIssue } from "./pointConstraints";
+import { remapPointConstraintsToFine, routePlanningPath, routeTaskWithConstraints, routeUnsupportedReason, stable } from "./routeGeometry";
 import { routeSafetyIssue } from "./routeSafety";
 
 export interface RouteCandidateIssue {
@@ -69,7 +70,8 @@ export function routeCandidateIssue(input: PlannerInput, result: PlannerResult, 
     if (error) return issue(error.message);
     if (result.samples.length < 2 || !(result.totalTimeS > 0)) return issue("Route trajectory is incomplete.");
     if (!result.routeGeometry) return issue("Route geometry is missing.");
-    const path = routePlanningPath(routeTask(input.path).task, result.routeGeometry);
+    const { task, taskConstraints } = routeTaskWithConstraints(input.path, input.pointConstraints);
+    const path = routePlanningPath(task, result.routeGeometry, taskConstraints);
     if (stable(result.optimizedPath) !== stable(path)) return issue("The route's path differs from the one Apply writes.");
     // Ordered sample arrivals are verified directly, never nearest-point fallback.
     const arrivals = result.waypointSampleIndices;
@@ -92,6 +94,11 @@ export function routeCandidateIssue(input: PlannerInput, result: PlannerResult, 
     const safety = routeSafetyIssue(input.robot, result, field);
     if (safety) return safety;
     const planningInput = { ...input, path };
+    if (taskConstraints.length > 0) {
+      const fineConstraints = remapPointConstraintsToFine(taskConstraints, result.routeGeometry.requiredPointIndices);
+      const pointIssue = pointConstraintIssue(planningInput, result, fineConstraints);
+      if (pointIssue) return pointIssue;
+    }
     // Remembered by input: the candidate's own plan, so this costs no second solve.
     const reference = getPlanner("profiledSpline").generate(planningInput);
     const stationary = stationaryFailure(planningInput, result, reference);

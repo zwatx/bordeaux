@@ -60,7 +60,14 @@ function graphNodes(model: RouteFieldModel, margin: number): ControlPoint[] {
 
 /** Bounded visibility graph. Alternate side costs choose different legal portals;
  * no relationship to the seed's portal sequence is imposed. */
-function graphRoute(source: PathDoc, model: RouteFieldModel, side: number, stop: () => boolean, exhausted: () => void): { points: ControlPoint[]; indices: number[] } | undefined {
+export function graphRoute(
+  source: PathDoc,
+  model: RouteFieldModel,
+  side: number,
+  stop: () => boolean,
+  exhausted: () => void,
+  skipLegs?: ReadonlySet<number>,
+): { points: ControlPoint[]; indices: number[] } | undefined {
   const fixed = source.waypoints.map(({ x, y }) => ({ x, y }));
   const nodes = [...fixed, ...graphNodes(model, 0.25)];
   if (nodes.length > 192) {
@@ -84,6 +91,11 @@ function graphRoute(source: PathDoc, model: RouteFieldModel, side: number, stop:
   const points: ControlPoint[] = [fixed[0]];
   const indices = [0];
   for (let leg = 0; leg < fixed.length - 1; leg++) {
+    if (skipLegs?.has(leg)) {
+      points.push(fixed[leg + 1]);
+      indices.push(points.length - 1);
+      continue;
+    }
     const costs = nodes.map(() => Infinity);
     const previous = nodes.map(() => -1);
     const visited = new Set<number>();
