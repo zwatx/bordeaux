@@ -1,6 +1,7 @@
 // Drives the built app with native input to put a part of the robot on a field point: add the part, choose it at a
 // waypoint, drag and type the point, turn the robot, flip, optimize, reopen, undo and delete the part. Every step
-// measures the part against its point in the saved project. Launched by verify-robot-part-ui.mjs after npm run build.
+// measures the part against its point in the saved project. Then it links paths: one part per linked spot, what linking
+// says and does, and the positions that are hard to work out. Launched by verify-robot-part-ui.mjs after npm run build.
 const { app, BrowserWindow, ipcMain } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -96,6 +97,150 @@ ipcMain.handle('branches:restore', () => ({ project: saved }));
 ipcMain.handle('branches:catalog', () => ({ catalog: { projectName: 'Fixture', commands: [], warnings: [] }, bookmarkId: 'fixture' }));
 ipcMain.handle('branches:connection', () => null);
 ipcMain.handle('branches:save', (_event, next) => { saved = next; saves += 1; return { saved: true }; });
+
+const switchPath = async (id) => { await click('[data-library-item="' + id + '"]'); await wait(() => evaluate((id) => document.querySelector('[data-library-item="' + id + '"]')?.getAttribute('aria-current') === 'true', id), 'path ' + id); await planned(); };
+const notice = () => evaluate(() => document.querySelector('.field-status.error')?.textContent ?? '');
+const review = () => evaluate(() => document.querySelector('.pl-review')?.textContent ?? '');
+const commitDisabled = () => evaluate(() => document.querySelector('dialog.point-links .qbtn.primary').disabled);
+/** Opens the link dialog for a waypoint of the open path and picks another path's waypoint, without linking yet. */
+async function pickLink(index, pathId, toIndex) {
+  await selectWaypoint(index); await click('#band-waypoint-link');
+  await wait(() => evaluate(() => Boolean(document.querySelector('dialog.point-links'))), 'link dialog');
+  await click('[data-link-path="' + pathId + '"]'); await click('[data-link-target="' + pathId + ':' + toIndex + '"]');
+  await wait(async () => (await review()).length > 60, 'what linking does');
+}
+const coordinates = (doc) => doc.waypoints.map(({ x, y }) => [x, y]);
+
+/** Several paths, some linked, each with a spot that used to go wrong. */
+async function linkedPaths(corpus, load) {
+  const base = structuredClone(corpus.paths.find((item) => item.id === 'corpus-neutral-stop'));
+  const make = (id, name, points, extra = {}) => ({ ...structuredClone(base), id, name, headingMode: 'targets', driveBackward: false, markers: [], ranges: [], targets: [], waypoints: buildWaypoints(points), ...extra });
+  const claw = { id: 'claw', name: 'Claw', centerM: { x: 0.45, y: 0.2 } }, hook = { id: 'hook', name: 'Hook', centerM: { x: -0.3, y: 0 } };
+  const fixture = {
+    ...corpus, pathLinks: [], routines: [], robot: { ...corpus.robot, parts: [claw, hook] }, editor: { activePathId: 'collect' },
+    paths: [
+      make('collect', 'Collect', [{ x: -1.9, y: 1.1, theta: 0, stop: true }, { x: -0.1, y: 1.5, theta: 35, thetaOn: true }, { x: 1.9, y: 1.1, theta: 0, stop: true }]),
+      make('score', 'Score', [{ x: -1.9, y: -1.6, theta: 0, stop: true }, { x: 0.2, y: -1.2, theta: 90, thetaOn: true }, { x: 1.9, y: -1.6, theta: 0, stop: true }]),
+      make('return', 'Return', [{ x: -1.5, y: 2.6, theta: 0, stop: true }, { x: 0.6, y: 2.9, theta: 0, thetaOn: true }, { x: 2, y: 2.6, theta: 0, stop: true }]),
+      make('edge', 'Edge', [{ x: 5.5, y: 1.4, theta: 0, stop: true }, { x: 7.91, y: 2.1, theta: 90, thetaOn: true, stop: true }]),
+      make('short', 'Short', [{ x: 0, y: -2.6, segType: 'line', stop: true }, { x: 0.8, y: -2.6, stop: true }], { headingMode: 'tangent' }),
+      make('around', 'Around', [{ x: -6.3, y: 0.3, theta: 0, stop: true }, { x: -1.9, y: 0.4, theta: 20, thetaOn: true }, { x: 0, y: 0.5, theta: 0, stop: true }]),
+    ],
+  };
+  const byId = (id) => saved.paths.find((item) => item.id === id), indexOf = (id) => saved.paths.findIndex((item) => item.id === id);
+  saved = structuredClone(fixture);
+  await load();
+
+  // Linking a waypoint with a part: the dialog says the part's point moves, and the destination stays.
+  await selectWaypoint(1); await choosePart('Claw');
+  await pickLink(1, 'score', 1);
+  assert.match(await review(), /The destination stays where it is\. The robot moves there, so Claw’s point moves to /);
+  await snapshot('11-link-moves-the-part'); await click('dialog.point-links .qbtn.primary'); await planned();
+  await measure('linked', indexOf('collect'));
+  assert.deepEqual(coordinates(byId('score')), coordinates(fixture.paths[1]), 'the destination stays');
+  assert.ok(near(byId('collect').waypoints[1], byId('score').waypoints[1], 1e-9));
+  const linked = structuredClone(saved);
+  console.log('PASS linking a part says where its point goes and leaves the destination');
+
+  // The other waypoint can't have a part too. It says so, and nothing changes.
+  await switchPath('score'); await selectWaypoint(1); await choosePart('Hook');
+  await wait(async () => (await notice()).includes('One part per linked spot'), 'the second part is refused');
+  assert.match(await notice(), /Waypoint 1 · Collect already puts Claw on its point, and Waypoint 1 · Score is linked to it\. Set Waypoint 1 · Collect to Center or unlink Waypoint 1 · Score, then try again\./);
+  assert.equal(await choice(), 'Center');
+  await snapshot('12-second-part-refused');
+  await project(); assert.deepEqual(saved.paths, linked.paths, 'a refused part changes nothing');
+  await click('.field-status-action', 'Dismiss');
+  await click('.path-band button', 'More'); await wait(() => has('Linked to Waypoint 1 · Collect, which has Claw on its point.'), 'what the linked waypoint does');
+  await snapshot('13-linked-waypoint');
+  await key('Escape'); await delay(200); if (await has('Linked to Waypoint 1 · Collect, which has')) await click('.path-band button', 'More');
+  console.log('PASS a second part on a linked spot is refused with what to do instead');
+
+  // Moving the linked waypoint takes the part's point along; Undo and reopening bring back exactly what was there.
+  await dragField(linked.paths[1].waypoints[1], { x: 0.6, y: -0.7 }); await planned();
+  await measure('linked waypoint dragged', indexOf('collect'));
+  assert.ok(near(byId('score').waypoints[1], { x: 0.6, y: -0.7 }) && near(byId('collect').waypoints[1], byId('score').waypoints[1], 1e-9));
+  await undo(); await planned(); await project();
+  assert.deepEqual(saved.paths.map(coordinates), linked.paths.map(coordinates), 'Undo moves everything back exactly');
+  assert.deepEqual(byId('collect').waypoints[1].place, linked.paths[0].waypoints[1].place);
+  await load(); await project();
+  assert.deepEqual(saved.paths, linked.paths, 'reopening moves nothing');
+  console.log('PASS linked waypoints move together, undo exactly and reopen unchanged');
+
+  // Two spots that each have a part can't be joined: the dialog says so before anything happens.
+  await switchPath('return'); await selectWaypoint(1); await choosePart('Hook'); await project();
+  const both = structuredClone(saved.paths);
+  await pickLink(1, 'collect', 1);
+  assert.match(await review(), /These points can’t be linked.*One linked spot holds one part\./);
+  assert.equal(await commitDisabled(), true);
+  await snapshot('14-link-refused'); await key('Escape'); await project();
+  assert.deepEqual(saved.paths, both);
+  console.log('PASS the dialog refuses to join two spots that each have a part');
+
+  // Optimize and the linked part: the point and the linked waypoint stay.
+  await switchPath('collect'); await selectWaypoint(1);
+  await click('.optimizer-toggle'); await click('.optimizer-main');
+  await wait(() => evaluate(() => !document.querySelector('.optimizer-progress')), 'linked search finished');
+  await delay(300);
+  if (await evaluate(() => document.querySelector('.optimizer-main')?.textContent.startsWith('Apply'))) await click('.optimizer-main');
+  await planned(); await measure('optimized while linked', indexOf('collect'));
+  assert.deepEqual(byId('collect').waypoints.find((waypoint) => waypoint.place).place, linked.paths[0].waypoints[1].place);
+  assert.deepEqual(coordinates(byId('score')), coordinates(linked.paths[1]), 'Optimize leaves the linked path');
+  await click('.optimizer-toggle');
+  console.log('PASS Optimize leaves a linked part and the other path alone');
+
+  // Facing a point with the robot against the field's edge: it already faces it, so it stays.
+  await switchPath('edge'); await selectWaypoint(1); await choosePart('Claw'); await measure('at the field edge', indexOf('edge'));
+  const edge = byId('edge').waypoints[1], target = { x: edge.x, y: edge.y + 1.2 };
+  saved.paths[indexOf('edge')].waypoints[0].segmentHeadingMode = 'lookAt'; saved.paths[indexOf('edge')].waypoints[0].segmentLookAt = target;
+  saved.editor = { activePathId: 'edge' };
+  await load(); await project();
+  assert.ok(near(byId('edge').waypoints[1], edge, 1e-6), 'a robot that already faces the target stays: ' + JSON.stringify([edge, byId('edge').waypoints[1]]));
+  await selectWaypoint(1); await snapshot('15-look-at-edge');
+  await dragField(byId('edge').waypoints[1].place.point, { x: 7.2, y: 2.4 }); await planned();
+  await measure('look-at point moved', indexOf('edge'));
+  console.log('PASS a part stays on its point at the field edge while the robot faces a target');
+
+  // A straight stretch that follows the path and is barely longer than the part reaches.
+  await switchPath('short'); await selectWaypoint(1); await choosePart('Claw');
+  assert.deepEqual((await measure('short path-following stretch', indexOf('short'))).waypoints[1].place.point, { x: 0.8, y: -2.6 });
+  await snapshot('16-short-stretch');
+  console.log('PASS a short stretch that follows its path reaches the point');
+
+  // A route around an obstacle keeps the part on its point.
+  await switchPath('around'); await selectWaypoint(1); await choosePart('Claw');
+  const spot = (await measure('before the way around', indexOf('around'))).waypoints[1].place;
+  await click('.field-issue-badge'); await click('button', 'Find a way around');
+  await wait(() => evaluate(() => Boolean(document.querySelector('.optimizer-main')) && !document.querySelector('.optimizer-progress')), 'way around searched');
+  await wait(() => evaluate(() => document.querySelector('.optimizer-main')?.textContent.startsWith('Apply')), 'a way around');
+  await snapshot('17-way-around'); await click('.optimizer-main'); await planned();
+  assert.deepEqual((await measure('around the obstacle', indexOf('around'))).waypoints.find((waypoint) => waypoint.place).place, spot);
+  await click('.optimizer-toggle');
+  console.log('PASS Find a way around keeps the part on its point');
+
+  // A copied path keeps its part on the same point, unlinked, and says so.
+  const beforeCopy = structuredClone(saved.paths);
+  await switchPath('collect');
+  await click('[aria-label="Actions for Collect"]');
+  await click('[role="menuitem"]', 'Duplicate'); await wait(() => has('The copy isn’t linked where it has a robot part'), 'the copy is explained');
+  await snapshot('18-copy'); await planned(); await project();
+  const copy = saved.paths.find((item) => !beforeCopy.some(({ id }) => id === item.id));
+  assert.ok(!copy.waypoints[1].positionLink && near(copy.waypoints[1], byId('collect').waypoints[1], 1e-9));
+  assert.deepEqual(copy.waypoints[1].place, byId('collect').waypoints[1].place);
+  assert.deepEqual(saved.paths.filter((item) => item !== copy), beforeCopy, 'copying moves nothing');
+  console.log('PASS a copied path keeps its part without the link');
+
+  // A project from a development build, with two parts on one linked spot, opens without moving anything.
+  saved = structuredClone(linked);
+  saved.paths[1].waypoints[1].place = { part: 'hook', point: { x: 0.2, y: -1.5 } };
+  const early = structuredClone(saved.paths);
+  await load(); await wait(() => has('Unlinked Waypoint 1 · Score'), 'the unlinked waypoint is named');
+  assert.ok(await has('Nothing moved, and every part is still on its point.'));
+  await snapshot('19-two-parts-opened'); await project();
+  assert.deepEqual(saved.paths.map(coordinates), early.map(coordinates));
+  assert.deepEqual(saved.paths.map((item) => item.waypoints.map((waypoint) => waypoint.place?.part)).slice(0, 2), [[undefined, 'claw', undefined], [undefined, 'hook', undefined]]);
+  assert.equal(byId('score').waypoints[1].positionLink, undefined);
+  console.log('PASS a project with two parts on one spot opens unlinked, explained and unmoved');
+}
 
 app.whenReady().then(async () => {
   try {
@@ -246,6 +391,8 @@ app.whenReady().then(async () => {
     doc = await project();
     assert.ok(!('place' in doc.waypoints[1]) && near(doc.waypoints[1], typed.place.point, 1e-6));
     console.log('PASS choosing Center makes it an ordinary waypoint again');
+
+    await linkedPaths(corpus, load);
     assert.deepEqual(errors, []);
   } catch (error) { console.error(error, errors); if (win) await snapshot('failure'); process.exitCode = 1; }
   finally { win?.destroy(); app.exit(process.exitCode || 0); }

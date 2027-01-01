@@ -9,5 +9,5 @@ const env = { ...process.env, BORDEAUX_ROBOT_PART_UI_OUTPUT: output, ELECTRON_DI
 delete env.ELECTRON_RUN_AS_NODE;
 console.log(`Robot part artifacts: ${output}`);
 const child = spawn(electron, ['scripts/verify-robot-part-ui-electron.cjs'], { env, stdio: 'inherit' });
-const timer = setTimeout(() => child.kill('SIGKILL'), 180000);
+const timer = setTimeout(() => child.kill('SIGKILL'), 360000);
 child.on('exit', (code) => { clearTimeout(timer); process.exitCode = code === 0 ? 0 : 1; });
