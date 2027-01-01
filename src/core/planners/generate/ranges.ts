@@ -136,7 +136,7 @@ export function buildCollocationMesh(
       }
       const sLocal = segLengthsM[seg] * uArc;
       const sM = segStartS[seg] + sLocal;
-      return { segment: seg, u: invertArc(segArcProfiles?.[seg], segLengthsM[seg], sLocal), f: sM / totalLenM, sM, isDynamic: t !== undefined && t !== null };
+      return { segment: seg, u: invertArc(segArcProfiles?.[seg], segLengthsM[seg], sLocal), f: sM / totalLenM, sM, isDynamic: t !== undefined && t !== null && t > 0 && t < 1 };
     }
     const sReq = anchor === "dist" ? (d !== undefined ? d : f * totalLenM) : Math.max(0, Math.min(1, f)) * totalLenM;
     return { ...locateS(sReq), isDynamic: true };

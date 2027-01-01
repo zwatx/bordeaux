@@ -39,13 +39,12 @@ const ALLOWED_OPTION_KEYS = new Set<string>([
   "curveSmoothing", "previousSamples", "abortSignal", "onProgress",
 ]);
 
-const DRIVE_MODEL_NUMERIC_FIELDS = [
+const DRIVE_MODEL_POS_FIELDS = [
   "motorFreeRpm", "motorMaxTorqueNm", "motorCount", "gearRatio", "wheelDiameterM",
   "massKg", "moiKgM2", "wheelbaseM", "trackwidthM", "wheelFrictionCoefficient",
-  "cgHeightM", "motorStallCurrentA", "motorFreeCurrentA", "driveCurrentLimitA",
-  "batteryVoltageV", "batteryResistanceOhm", "otherLoadA", "driveEfficiency",
-  "controlReserve", "minimumBusVoltageV",
+  "motorStallCurrentA", "driveCurrentLimitA", "batteryVoltageV", "driveEfficiency", "minimumBusVoltageV",
 ] as const;
+const DRIVE_MODEL_NONNEG_FIELDS = ["cgHeightM", "motorFreeCurrentA", "batteryResistanceOhm", "otherLoadA", "controlReserve"] as const;
 
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
@@ -153,8 +152,11 @@ export function validateGeneratePreflight(
   if (robot.driveModel !== undefined && robot.driveModel !== null) {
     if (typeof robot.driveModel !== "object") return fail("unsupported", "robot.driveModel must be an object.");
     const dm = robot.driveModel as unknown as Record<string, unknown>;
-    for (const field of DRIVE_MODEL_NUMERIC_FIELDS) {
-      if (dm[field] !== undefined && !isFin(dm[field])) return fail("infeasible-rules", `robot.driveModel.${field} must be a finite number.`);
+    for (const field of DRIVE_MODEL_POS_FIELDS) {
+      if (dm[field] !== undefined && !isPos(dm[field])) return fail("infeasible-rules", `robot.driveModel.${field} must be a finite positive number.`);
+    }
+    for (const field of DRIVE_MODEL_NONNEG_FIELDS) {
+      if (dm[field] !== undefined && !isNonNeg(dm[field])) return fail("infeasible-rules", `robot.driveModel.${field} must be a finite non-negative number.`);
     }
     if (robot.driveModel.loadBursts !== undefined) {
       if (!Array.isArray(robot.driveModel.loadBursts)) return fail("unsupported", "robot.driveModel.loadBursts must be an array.");
@@ -240,7 +242,8 @@ export function validateGeneratePreflight(
   const c = pathDoc.constraints;
   if (!c || !isPos(c.maxVel) || !isPos(c.maxAccel) || !isPos(c.maxDecel) || !isPos(c.maxAngVel) || !isPos(c.maxAngAccel)
     || (c.maxCentripetalAccel !== undefined && !isPos(c.maxCentripetalAccel)) || (c.maxAngDecel !== undefined && !isPos(c.maxAngDecel))
-    || (c.maxJerk !== undefined && !isNonNeg(c.maxJerk)) || (c.maxAngJerk !== undefined && !isNonNeg(c.maxAngJerk))) {
+    || (c.maxJerk !== undefined && !isNonNeg(c.maxJerk)) || (c.maxAngJerk !== undefined && !isNonNeg(c.maxAngJerk))
+    || (c.followRobotMax !== undefined && !Array.isArray(c.followRobotMax))) {
     return fail("infeasible-rules", "Path constraints must be finite positive limits.");
   }
   if (!isNonNeg(pathDoc.startVel) || !isNonNeg(pathDoc.goalVel)) return fail("infeasible-rules", "Path startVel and goalVel must be finite non-negative numbers.");

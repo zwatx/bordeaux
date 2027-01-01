@@ -701,7 +701,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
     }
   }
 
-  const straightChordHomotopic = Boolean(useObstacles && obstacleModel && !drawnHitsObstacle && !anyObstacleBetweenDrawnAndChord(polylines, obstacleModel));
+  const straightChordHomotopic = Boolean(useObstacles && obstacleModel && freePositions.size === 0 && !drawnHitsObstacle && !anyObstacleBetweenDrawnAndChord(polylines, obstacleModel));
   const homoEntries = (useObstacles && obstacleModel && (drawnHitsObstacle || drawnNearObstacle))
     ? buildHomotopySeeds(pathDoc.waypoints, obstacleModel).map((chains) => {
       const isStraightChord = chains.every((ch) => ch.length === 2);

@@ -1782,5 +1782,58 @@ describe("Generate production solver core (PR 1)", () => {
         { x: -0.4, y: 0.3 },
       ])).toBeCloseTo(0.3, 6);
     });
+
+    it("jiggle respects active ConstraintRange linear limits and freeWaypointPositions field bounds", () => {
+      const robot = makeSwerveRobot();
+      const slowPath = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { distanceM: 0.08, strokes: 2, startDeg: 45, stepDeg: 180, strokeTimeS: 0.25 } },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      slowPath.headingMode = "manual";
+      slowPath.ranges = [{ anchor: "param", f0: 0, f1: 1, maxVel: 0.4, maxAccel: 1.5 }];
+      const rSlow = generateTrajectory({ path: slowPath, robot, options: { obstacles: { enabled: false } } });
+      expect(rSlow.ok).toBe(true);
+      expect(rSlow.bordeauxValidation.valid).toBe(true);
+      expect(Math.max(...rSlow.bordeauxSamples.map((s) => s.velocityMps))).toBeLessThanOrEqual(0.41);
+
+      const wallPath = makePath(robot, [
+        { x: -2.0, y: 3.0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0.0, y: 3.0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { distanceM: 0.5, strokes: 2, startDeg: 90, stepDeg: 180, strokeTimeS: 0.4 } },
+        { x: 2.0, y: 3.0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      wallPath.headingMode = "manual";
+      const rWall = generateTrajectory({
+        path: wallPath,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [1],
+          rules: [{ kind: "keepPartNearPoint", startWaypoint: 1, endWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 0, y: 3.9 }, maxRadiusM: 0.02 }],
+        },
+      });
+      expect(rWall.ok).toBe(false);
+    });
+
+    it("preflight rejects negative driveModel numeric fields and malformed followRobotMax", () => {
+      const robotNegCg = makeSwerveRobot();
+      robotNegCg.driveModel!.cgHeightM = -0.1;
+      const p = makePath(robotNegCg, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      expect(generateTrajectory({ path: p, robot: robotNegCg, options: { obstacles: { enabled: false } } }).ok).toBe(false);
+
+      const robotNegMass = makeSwerveRobot();
+      robotNegMass.driveModel!.massKg = -5;
+      expect(generateTrajectory({ path: p, robot: robotNegMass, options: { obstacles: { enabled: false } } }).ok).toBe(false);
+
+      const pBadFollow = makePath(makeSwerveRobot(), [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      (pBadFollow.constraints as unknown as Record<string, unknown>).followRobotMax = 42;
+      expect(generateTrajectory({ path: pBadFollow, robot: makeSwerveRobot(), options: { obstacles: { enabled: false } } }).ok).toBe(false);
+    });
   });
 });

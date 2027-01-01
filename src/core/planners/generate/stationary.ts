@@ -19,6 +19,7 @@ import {
 import { jigglePositions } from "../jiggle";
 import { MAX_TRAJECTORY_SAMPLES } from "../limits";
 import { buildCanonicalPathState, isStationaryHeadingTransition } from "../pathState";
+import { activeRanges, effectiveRanges } from "../rotationPriority";
 import { activeAngularLimits, nextMovingSampleIndices, waypointTurnDelta } from "../stationaryActions";
 import { interpTable } from "./bisect";
 import type { ResolvedPhysics } from "./physics";
@@ -109,19 +110,6 @@ export function buildPreActionMarkers(pathDoc: PathDoc, samples: readonly Trajec
   });
 }
 
-export interface JiggleActionSpan {
-  waypointIndex: number;
-  startIdx: number;
-  endIdx: number;
-  distanceM: number;
-  strokes: number;
-  strokeDurationS: number;
-  startDeg: number;
-  stepDeg: number;
-  jiggleHeadingRad: number;
-  fraction: number;
-}
-
 export interface StationaryApplicationResult {
   plannerResult: PlannerResult;
   movingDistanceM: number;
@@ -129,7 +117,6 @@ export interface StationaryApplicationResult {
   wpArrivalIndices: number[];
   wpActionEndIndices: number[];
   wpArrivalOrWaitEndIndices: number[];
-  jiggleSpans: JiggleActionSpan[];
   minJiggleWheelLoadFrac: number;
   stationaryActions: PlannerStationaryAction[];
   markers: BdxMarker[];
@@ -164,37 +151,32 @@ export function isJiggleStrokePhysicallyFeasible(
   distanceM: number, strokeDurationS: number, strokes: number, startDeg: number, stepDeg: number,
   jiggleHeadingRad: number, plannedRobot: RobotConfig, phys: ResolvedPhysics,
   minLoadFrac = 0.03, safetyScale = 1.0,
-): { feasible: boolean; minLoadFrac: number; violation?: string } {
-  if (!(strokeDurationS > EPS)) return { feasible: false, minLoadFrac: 0, violation: "Jiggle stroke duration must be positive." };
+  linearLimits?: { velocity: number; acceleration: number; deceleration: number },
+): boolean {
+  if (!(strokeDurationS > EPS)) return false;
   const halfDur = 0.5 * strokeDurationS;
   const vPeak = (JIGGLE_V_PEAK * distanceM) / halfDur;
   const aPeak = (JIGGLE_A_HIGH * distanceM) / (halfDur * halfDur);
-  const loadFrac = computeJiggleMinWheelLoadFrac(distanceM, strokeDurationS, strokes, startDeg, stepDeg, phys);
-  if (phys.hasLoadTransfer && loadFrac < minLoadFrac) {
-    return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle stroke wheel load fraction ${(loadFrac * 100).toFixed(2)}% < ${(minLoadFrac * 100).toFixed(1)}%.` };
-  }
+  if (phys.hasLoadTransfer && computeJiggleMinWheelLoadFrac(distanceM, strokeDurationS, strokes, startDeg, stepDeg, phys) < minLoadFrac) return false;
 
   const c = phys.physInput.path.constraints;
   const hardLimits = robotHardLimits(plannedRobot);
   const lateralLimit = (c.maxCentripetalAccel ?? c.maxAccel) * safetyScale;
-  const linVelLim = Math.min(c.maxVel, plannedRobot.maxSpeed) * safetyScale;
-  const linAccLim = c.maxAccel * safetyScale;
-  const linDecLim = (c.maxDecel ?? c.maxAccel) * safetyScale;
-  if (vPeak > linVelLim + 1e-4) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle velocity ${vPeak.toFixed(3)} exceeds ${linVelLim.toFixed(3)}.` };
-  if (aPeak > linDecLim + 2e-3 || aPeak > lateralLimit + 2e-3) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle acceleration ${aPeak.toFixed(3)} exceeds chassis limit.` };
+  const linVelLim = Math.min(linearLimits?.velocity ?? c.maxVel, c.maxVel, plannedRobot.maxSpeed) * safetyScale;
+  const linAccLim = Math.min(linearLimits?.acceleration ?? c.maxAccel, c.maxAccel) * safetyScale;
+  const linDecLim = Math.min(linearLimits?.deceleration ?? (c.maxDecel ?? c.maxAccel), c.maxDecel ?? c.maxAccel) * safetyScale;
+  if (vPeak > linVelLim + 1e-4 || aPeak > linDecLim + 2e-3 || aPeak > lateralLimit + 2e-3) return false;
 
   if (phys.hardMaxJerkMps3 > 0) {
     const jPeak = (JIGGLE_J_PEAK * distanceM) / (halfDur * halfDur * halfDur);
     const dtTick = halfDur / jiggleHalfTicks(strokeDurationS, 0.01);
     const jStep = ((JIGGLE_A_LOW * distanceM) / (halfDur * halfDur)) / Math.max(EPS, dtTick);
-    const jerkLim = phys.hardMaxJerkMps3 * (safetyScale < 1 ? 0.85 : 0.98);
-    if (Math.max(jPeak, jStep) > jerkLim) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle jerk ${Math.max(jPeak, jStep).toFixed(2)} exceeds maxJerk ${phys.hardMaxJerkMps3.toFixed(2)}.` };
+    if (Math.max(jPeak, jStep) > phys.hardMaxJerkMps3 * (safetyScale < 1 ? 0.85 : 0.98)) return false;
   }
 
   const freeSpeed = Math.max(EPS, plannedRobot.maxSpeed);
   const motorAcc = hardLimits?.motorAccelMps2 ?? c.maxAccel;
-  const backEmfCap = Math.min(linAccLim, motorAcc * Math.max(0, 1 - vPeak / freeSpeed) * safetyScale);
-  if (aPeak > backEmfCap + 2e-3) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle acceleration ${aPeak.toFixed(3)} exceeds back-EMF cap ${backEmfCap.toFixed(3)}.` };
+  if (aPeak > Math.min(linAccLim, motorAcc * Math.max(0, 1 - vPeak / freeSpeed) * safetyScale) + 2e-3) return false;
 
   const mechCurrent = plannedRobot.driveModel ? peakMechanismCurrent(plannedRobot.driveModel) : 0;
   const minBusV = minimumBusVoltage(plannedRobot);
@@ -203,28 +185,26 @@ export function isJiggleStrokePhysicallyFeasible(
     const point = { headingRad: jiggleHeadingRad, tangentX: tx, tangentY: ty, normalX: -ty, normalY: tx, curvatureInvM: 0, headingDerivativeRadPerM: 0, headingSecondDerivativeRadPerM2: 0 };
     for (const [vTest, aTest] of [[vPeak, aPeak], [vPeak, -aPeak], [0, aPeak], [0, -aPeak]] as const) {
       const kin = evaluateDrivetrainKinematics(point, plannedRobot, vTest, aTest, 0, 0, hardLimits);
-      for (const m of kin) if (m.speedMps > plannedRobot.maxSpeed * safetyScale + 1e-3) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle ${m.label} speed exceeded.` };
+      for (const m of kin) if (m.speedMps > plannedRobot.maxSpeed * safetyScale + 1e-3) return false;
       const forces = evaluateDrivetrainForces(point, plannedRobot, vTest, aTest, 0, 0, hardLimits);
       for (const m of forces) {
-        if (m.requiredForceN > m.tractionForceLimitN * safetyScale + Math.max(0.05, m.tractionForceLimitN * 0.04)) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle ${m.label} traction force exceeded.` };
-        if (m.requiredMotorForceN > m.motorForceLimitN * safetyScale + Math.max(0.05, m.motorForceScaleN * 0.04)) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle ${m.label} motor force exceeded.` };
+        if (m.requiredForceN > m.tractionForceLimitN * safetyScale + Math.max(0.05, m.tractionForceLimitN * 0.04)) return false;
+        if (m.requiredMotorForceN > m.motorForceLimitN * safetyScale + Math.max(0.05, m.motorForceScaleN * 0.04)) return false;
       }
       const power = evaluateDrivetrainPower(point, plannedRobot, vTest, aTest, 0, 0, mechCurrent, forces, kin);
-      if (power) {
-        const util = Math.max(power.voltageUtilization, power.currentUtilization, minBusV / Math.max(0.01, power.busVoltageV));
-        if (util > (safetyScale < 1 ? 0.99 : 1.01)) return { feasible: false, minLoadFrac: loadFrac, violation: `Jiggle electrical bus utilization ${util.toFixed(3)} exceeded.` };
-      }
+      if (power && Math.max(power.voltageUtilization, power.currentUtilization, minBusV / Math.max(0.01, power.busVoltageV)) > (safetyScale < 1 ? 0.99 : 1.01)) return false;
     }
   }
-  return { feasible: true, minLoadFrac: loadFrac };
+  return true;
 }
 
 function findSafeJiggleStrokeTimeS(
   requestedS: number, distanceM: number, strokes: number, startDeg: number, stepDeg: number,
   jiggleHeadingRad: number, plannedRobot: RobotConfig, phys: ResolvedPhysics,
+  linearLimits?: { velocity: number; acceleration: number; deceleration: number },
 ): number {
   const minLoadTarget = phys.hasLoadTransfer ? 0.045 : 0;
-  const check = (t: number) => isJiggleStrokePhysicallyFeasible(distanceM, t, strokes, startDeg, stepDeg, jiggleHeadingRad, plannedRobot, phys, minLoadTarget, 0.97).feasible;
+  const check = (t: number) => isJiggleStrokePhysicallyFeasible(distanceM, t, strokes, startDeg, stepDeg, jiggleHeadingRad, plannedRobot, phys, minLoadTarget, 0.97, linearLimits);
   if (check(requestedS)) return requestedS;
   let lo = requestedS, hi = Math.max(requestedS, 0.2);
   while (hi < 20.0 && !check(hi)) hi *= 1.5;
@@ -263,7 +243,7 @@ export function applyGenerateStationaryActions(
     plannerResult: diagnostics.length > 0 ? { ...baseResult, diagnostics } : baseResult,
     movingDistanceM, executedDistanceM: movingDistanceM,
     wpArrivalIndices: preActionWpIndices.slice(), wpActionEndIndices: preActionWpIndices.slice(),
-    wpArrivalOrWaitEndIndices: preActionWpIndices.slice(), jiggleSpans: [], minJiggleWheelLoadFrac: 1,
+    wpArrivalOrWaitEndIndices: preActionWpIndices.slice(), minJiggleWheelLoadFrac: 1,
     stationaryActions: [], markers: preMarkers, diagnostics, errorMessage,
   });
   if (preActionSamples.length === 0) return makeEarly();
@@ -285,6 +265,7 @@ export function applyGenerateStationaryActions(
       : rc,
   };
 
+  const effRanges = effectiveRanges(effPath, preActionSamples, movingDistanceM, preActionWpIndices);
   const hasImplicitCand = pathDoc.waypoints.some((wp, w) => !wp.turnInPlace && wp.stop && w > 0 && w < wpCount - 1);
   const nextMoving = (hasImplicitCand || pathDoc.waypoints.some((wp) => wp.turnInPlace)) ? nextMovingSampleIndices(preActionSamples) : null;
   const canonState = hasImplicitCand ? buildCanonicalPathState(effPath, preActionSamples) : null;
@@ -337,12 +318,18 @@ export function applyGenerateStationaryActions(
     if (wp.jiggle) {
       if (plannedRobot.drive === "tank") {
         diagnostics.push({ severity: "error", path: `paths.${pathDoc.name}.waypoints[${w}].jiggle`, message: "Arbitrary-direction jiggle requires a swerve drivetrain" });
-      } else if (!jigglePositions(wp, turnTargetH, wp.jiggle)) {
+      } else if (!jigglePositions({ ...wp, x: arrival.x, y: arrival.y }, turnTargetH, wp.jiggle)) {
         diagnostics.push({ severity: "error", path: `paths.${pathDoc.name}.waypoints[${w}].jiggle`, message: "Jiggle directions must be unique and every stroke must stay on the field" });
       } else {
         jiggleValid = true;
+        let jVel = effPath.constraints.maxVel, jAcc = effPath.constraints.maxAccel, jDec = effPath.constraints.maxDecel ?? effPath.constraints.maxAccel;
+        for (const rg of activeRanges(effRanges, arrival.f)) {
+          if (rg.maxVel !== undefined) jVel = Math.min(jVel, rg.maxVel);
+          if (rg.maxAccel !== undefined) jAcc = Math.min(jAcc, rg.maxAccel);
+          if (rg.maxDecel !== undefined) jDec = Math.min(jDec, rg.maxDecel);
+        }
         jiggleStrokeDur = phys.physicsMode === "bordeaux"
-          ? findSafeJiggleStrokeTimeS(wp.jiggle.strokeTimeS, wp.jiggle.distanceM, wp.jiggle.strokes, wp.jiggle.startDeg, wp.jiggle.stepDeg, turnTargetH, plannedRobot, phys)
+          ? findSafeJiggleStrokeTimeS(wp.jiggle.strokeTimeS, wp.jiggle.distanceM, wp.jiggle.strokes, wp.jiggle.startDeg, wp.jiggle.stepDeg, turnTargetH, plannedRobot, phys, { velocity: jVel, acceleration: jAcc, deceleration: jDec })
           : wp.jiggle.strokeTimeS;
         jHalfTicks = jiggleHalfTicks(jiggleStrokeDur, jigglePeriod);
       }
@@ -374,7 +361,6 @@ export function applyGenerateStationaryActions(
   const wpActionEndIndices = new Array<number>(wpCount).fill(0);
   const wpArrivalOrWaitEndIndices = new Array<number>(wpCount).fill(0);
   const stationaryActions: PlannerStationaryAction[] = [];
-  const jiggleSpans: JiggleActionSpan[] = [];
   const markerOffsets: Array<{ time: number; duration: number }> = [];
   let minJiggleWheelLoadFrac = 1.0, timeOffset = 0, cumJiggleDist = 0;
 
@@ -413,7 +399,7 @@ export function applyGenerateStationaryActions(
       const postTurnH = act.hasTurn ? startH + act.delta : startH;
 
       if (act.jiggleValid && wp.jiggle) {
-        const t0 = tCursor, jStartIdx = samples.length, d = wp.jiggle.distanceM;
+        const t0 = tCursor, d = wp.jiggle.distanceM;
         const halfDur = 0.5 * act.jiggleStrokeDur, dtTick = halfDur / act.jiggleHalfTicks, anchorS = arrival.s;
         for (let stroke = 0; stroke < wp.jiggle.strokes; stroke += 1) {
           const angle = postTurnH + (wp.jiggle.startDeg + wp.jiggle.stepDeg * stroke) * DEG;
@@ -436,7 +422,6 @@ export function applyGenerateStationaryActions(
         }
         cumJiggleDist += d * 2 * wp.jiggle.strokes;
         stationaryActions.push({ kind: "jiggle", waypointIndex: w, fraction: arrival.f, startTimeS: t0, endTimeS: tCursor, strokeDurationS: act.jiggleStrokeDur });
-        jiggleSpans.push({ waypointIndex: w, startIdx: jStartIdx, endIdx: samples.length - 1, distanceM: d, strokes: wp.jiggle.strokes, strokeDurationS: act.jiggleStrokeDur, startDeg: wp.jiggle.startDeg, stepDeg: wp.jiggle.stepDeg, jiggleHeadingRad: postTurnH, fraction: arrival.f });
         minJiggleWheelLoadFrac = Math.min(minJiggleWheelLoadFrac, computeJiggleMinWheelLoadFrac(d, act.jiggleStrokeDur, wp.jiggle.strokes, wp.jiggle.startDeg, wp.jiggle.stepDeg, phys));
       }
 
@@ -470,7 +455,7 @@ export function applyGenerateStationaryActions(
   return {
     plannerResult: { ...baseResult, totalTimeS, totalDistanceM: executedDistanceM, samples, waypointSampleIndices: wpArrivalIndices, markers, diagnostics, stationaryActions },
     movingDistanceM, executedDistanceM, wpArrivalIndices, wpActionEndIndices, wpArrivalOrWaitEndIndices,
-    jiggleSpans, minJiggleWheelLoadFrac, stationaryActions, markers, diagnostics,
+    minJiggleWheelLoadFrac, stationaryActions, markers, diagnostics,
     errorMessage: errors.length > 0 ? errors.map((e) => e.message).join("; ") : undefined,
   };
 }
