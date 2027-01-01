@@ -100,9 +100,9 @@ import path from "node:path";
 // Safer path defaults, following robot defaults, the Max all toggle and paired Max alpha editing measure 1,091,304 B
 // against 1,087,930 B before them (2027-01-01); 1067 KiB keeps about 1.3 KiB of headroom.
 // Putting a robot part on a field point (working out the robot's position, linked positions that follow it, the Robot
-// page's Parts, the waypoint's row and the field marker) measures 1,101,185 B against 1,087,930 B before it
-// (2026-12-31); 1080 KiB keeps about 1.6 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1080 * 1024;
+// page's Parts, the waypoint's row, the field marker and what linking says) measures 1,112,611 B against 1,091,304 B
+// before it (2027-01-01); 1088 KiB keeps about 1.5 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1088 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
@@ -127,9 +127,9 @@ const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1080 * 1024;
 // The planner check behind "Slow here" measures 260,039 B (2026-12-31); 256 KiB keeps about 2 KiB.
 // Turning past a point under the robot, and its two notes, measure 261,821 B against 260,039 B before them
 // (2026-12-31); 258 KiB keeps about 2.3 KiB of headroom.
-// Working out and checking where a robot part puts the robot measures 268,404 B against 262,966 B before it
-// (2026-12-31); 263 KiB keeps about 0.9 KiB of headroom.
-const WORKER_JAVASCRIPT_BUDGET_BYTES = 263 * 1024;
+// Working out and checking where a robot part puts the robot measures 271,755 B against 262,966 B before it
+// (2027-01-01); 267 KiB keeps about 1.6 KiB of headroom.
+const WORKER_JAVASCRIPT_BUDGET_BYTES = 267 * 1024;
 // Native Windows chrome and the stable project/section header use a bounded 148 KiB CSS allowance.
 // Preserve the reviewed 4 KiB increment for point links and the inset Windows menu.
 // Direction controls, the routine scrubber and compact-label fixes measure 157,863 B.
