@@ -10,6 +10,7 @@ import { OptimizationPanel } from '../src/renderer/components/OptimizationPanel'
 import { ProjectChip } from '../src/renderer/components/ProjectChip';
 import { RoutinePanel } from '../src/renderer/components/RoutinePanel';
 import { createLibraryDurations } from '../src/renderer/lib/libraryDurations';
+import { lookAtPath, pathLookAt } from '../src/renderer/lib/pathLookAt';
 import { collisionFact, collisionsOf, pathExportNotice, routineCollisionIssues } from '../src/renderer/lib/pathExportText';
 import { AUTO } from '../src/renderer/lib/routineModel';
 import { routineSummary } from '../src/renderer/lib/routineSummary';
@@ -111,6 +112,22 @@ describe('finding a way around', () => {
     expect(history.canUndo(undoScopes('plan', through.id))).toBe(false);
     history.redo(undoScopes('plan', through.id), swap);
     expect(current).toBe(applied);
+  }, 60_000);
+
+  // Beside the route, the middle of the HUB, and a point the drawn path drives over.
+  it.each([{ x: 3.5, y: 3 }, { x: 3.645, y: 0 }, { x: 3.6, y: 0.1 }])('keeps an aimed path looking at the same point $x, $y', (point) => {
+    const aimed = structuredClone(through); lookAtPath(aimed, point);
+    expect(collisionsOf(plan(aimed).issues)).toHaveLength(1);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    let found;
+    try { found = optimizeRouteFinal({ path: aimed, robot }, { maximumEvaluations: 14 }).candidate; } finally { clock.mockRestore(); }
+    const applied = applyRoute(aimed, found.routeGeometry), planned = plan(applied);
+    expect(planned).toMatchObject({ status: 'ok', issues: [] });
+    expect(pathLookAt(applied)).toMatchObject({ point, others: [] });
+    for (const sample of planned.trajectory.samples) {
+      const off = Math.atan2(point.y - sample.y, point.x - sample.x) - sample.headingRad;
+      expect(Math.abs(Math.atan2(Math.sin(off), Math.cos(off)))).toBeLessThan(1e-6);
+    }
   }, 60_000);
 });
 
