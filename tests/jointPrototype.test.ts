@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { blankPath, newRobot } from "../src/core/project/defaults";
-import { robotHardLimits } from "../src/core/robotLimits";
+import { electricalConfigurationError, robotHardLimits } from "../src/core/robotLimits";
 import { planPath } from "../src/core/planners/planPath";
 import { optimizeRouteFinal } from "../src/core/planners/routeFinal";
 import { solveJointTrajectoryPrototype, type JointTrajectorySample } from "../src/core/planners/jointPrototype";
@@ -364,6 +364,64 @@ describe("joint trajectory optimizer prototype (opt-in)", () => {
       }
     }
     expect(maxPowerRatio).toBeLessThanOrEqual(1.0);
+  });
+
+  it("rejects impossible electrical configurations in bordeaux physics mode", () => {
+    const base = newRobot();
+    const vortex: RobotConfig = {
+      ...base,
+      maxSpeed: (6784 / 60) * Math.PI * 0.1016 / 6.75,
+      driveModel: {
+        ...base.driveModel!,
+        motorId: "rev-vortex",
+        motorFreeRpm: 6784,
+        motorMaxTorqueNm: 3.6,
+        motorStallCurrentA: 211,
+        motorFreeCurrentA: 3.6,
+        driveCurrentLimitA: 80,
+      },
+    };
+    const path = makeWaypointsPath(vortex, [
+      { x: -1.5, y: -0.4, theta: 0, thetaOn: true, stop: true },
+      { x: 1.5, y: 0.4, theta: 45, thetaOn: true, stop: true },
+    ]);
+    const impossiblePatches = [
+      { driveCurrentLimitA: 3 },
+      { otherLoadA: 250 },
+      { motorFreeCurrentA: 211 },
+    ];
+    for (const patch of impossiblePatches) {
+      const badRobot: RobotConfig = {
+        ...vortex,
+        driveModel: { ...vortex.driveModel!, ...patch },
+      };
+      const expectedErr = electricalConfigurationError(badRobot);
+      expect(expectedErr).toBeTruthy();
+      expect(planPath({ path, robot: badRobot }).trajectory).toBeFalsy();
+      const res = solveJointTrajectoryPrototype({
+        robot: badRobot,
+        path,
+        options: { physicsMode: "bordeaux", intervalsPerSegment: 16 },
+      });
+      expect(res.ok).toBe(false);
+      expect(res.reason).toBe(expectedErr);
+      expect(res.samples).toHaveLength(0);
+    }
+
+    // Also verify missing hard limits (e.g. non-positive motorCount) fail closed in bordeaux mode
+    const noLimitsRobot: RobotConfig = {
+      ...base,
+      driveModel: { ...base.driveModel!, motorCount: 0 },
+    };
+    expect(electricalConfigurationError(noLimitsRobot)).toBeNull();
+    expect(robotHardLimits(noLimitsRobot)).toBeNull();
+    const noLimitsRes = solveJointTrajectoryPrototype({
+      robot: noLimitsRobot,
+      path,
+      options: { physicsMode: "bordeaux", intervalsPerSegment: 16 },
+    });
+    expect(noLimitsRes.ok).toBe(false);
+    expect(noLimitsRes.reason).toMatch(/hard limits/i);
   });
 
   it("refuses unsupported drivetrains and invalid pointConstraints cleanly", () => {

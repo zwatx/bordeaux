@@ -1,6 +1,6 @@
 import type { PathDoc, RobotConfig, TrajectorySample } from "../types";
 import { driveContacts, GRAVITY_MPS2, resolveCgHeightM } from "../loadTransfer";
-import { robotHardLimits } from "../robotLimits";
+import { electricalConfigurationError, robotHardLimits } from "../robotLimits";
 import { planPath } from "./planPath";
 
 const DEG = Math.PI / 180;
@@ -501,7 +501,14 @@ export function solveJointTrajectoryPrototype(input: {
   const modRobot: ReadonlyArray<readonly [number, number]> = contacts.map((c) => [c.x, c.y]);
   const { bpFlat, nFlatUnit } = buildModuleBasis(modRobot);
 
+  if (isBordeaux) {
+    const elecErr = electricalConfigurationError(input.robot);
+    if (elecErr) return fail(elecErr);
+  }
   const hardLimits = isBordeaux ? robotHardLimits(input.robot) : null;
+  if (isBordeaux && !hardLimits) {
+    return fail("Robot hard limits are unavailable or infeasible for bordeaux physics mode.");
+  }
   const gAcc = isBordeaux ? GRAVITY_MPS2 : CHOREO_GRAVITY_MPS2;
   const speedSafety = isBordeaux ? BORDEAUX_SPEED_SAFETY : 1.0;
   const forceSafety = isBordeaux ? BORDEAUX_DRIVETRAIN_SAFETY : 1.0;
