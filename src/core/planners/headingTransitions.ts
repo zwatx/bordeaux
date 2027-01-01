@@ -95,8 +95,14 @@ function blendHeadings(headings: number[], points: readonly { s: number }[], sta
   }
 }
 
-/** A look-at point this close is under the robot, where its direction swings too fast to follow or does not exist. */
-export const LOOK_AT_UNDER_ROBOT_M = 0.2;
+/**
+ * A path whose samples come this close to its look-at point drives over it: the point's direction flips faster than the
+ * robot can follow, or does not exist. Builds before turning smoothly past was added refuse to export exactly these
+ * paths, and face the point all along every other one, so no build plans different headings from the same file.
+ */
+const LOOK_AT_OVER_M = 0.05;
+/** On a path that drives over the point, the robot turns past it within this distance. */
+const LOOK_AT_TURN_PAST_M = 0.2;
 
 /** Nearest distance from a point to the path between two samples. */
 function distanceToInterval(a: ControlPoint, b: ControlPoint, point: ControlPoint): number {
@@ -105,16 +111,16 @@ function distanceToInterval(a: ControlPoint, b: ControlPoint, point: ControlPoin
   return Math.hypot(a.x + dx * along - point.x, a.y + dy * along - point.y);
 }
 
-/** Sample spans inside `first..last` where the robot drives over `point`, each with the samples just outside it. */
+/** Sample spans inside `first..last` where the robot drives over and turns past `point`, each with the samples just outside it. */
 export function spansOverLookAtPoint(points: readonly ControlPoint[], first: number, last: number, point: ControlPoint): { before: number; after: number }[] {
   const spans: { before: number; after: number }[] = [];
   for (let index = first; index < last; index += 1) {
-    if (distanceToInterval(points[index], points[index + 1], point) >= LOOK_AT_UNDER_ROBOT_M) continue;
+    if (distanceToInterval(points[index], points[index + 1], point) >= LOOK_AT_TURN_PAST_M) continue;
     const previous = spans.at(-1);
     if (previous?.after === index) previous.after = index + 1;
     else spans.push({ before: index, after: index + 1 });
   }
-  return spans;
+  return spans.filter(({ before, after }) => points.slice(before, after + 1).some(({ x, y }) => Math.hypot(x - point.x, y - point.y) < LOOK_AT_OVER_M));
 }
 
 /**
@@ -123,9 +129,8 @@ export function spansOverLookAtPoint(points: readonly ControlPoint[], first: num
  * point, it holds the facing it has on the way out or in.
  */
 export function faceLookAtPoint(headings: number[], points: readonly { x: number; y: number; s: number }[], first: number, last: number, point: ControlPoint): void {
-  const clear = (index: number) => Math.hypot(point.x - points[index].x, point.y - points[index].y) >= LOOK_AT_UNDER_ROBOT_M;
-  const facing = (index: number) => Math.atan2(point.y - points[index].y, point.x - points[index].x);
-  for (let index = first; index <= last; index += 1) if (clear(index)) headings[index] = facing(index);
+  const clear = (index: number) => Math.hypot(point.x - points[index].x, point.y - points[index].y) >= LOOK_AT_TURN_PAST_M;
+  for (let index = first; index <= last; index += 1) headings[index] = Math.atan2(point.y - points[index].y, point.x - points[index].x);
   for (const { before, after } of spansOverLookAtPoint(points, first, last, point)) {
     if (!clear(before) || !clear(after)) {
       // With the whole stretch over the point there is no facing to hold, so the robot keeps its direction of travel.

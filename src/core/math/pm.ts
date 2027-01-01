@@ -11,7 +11,7 @@ import { headingAt, buildAnchors } from "./headingAnchors";
 import { waypointHeadingSemantics } from "./waypointHeading";
 import { waypointFracs, effectiveRanges, featureFraction, directedHeadingSampleFractions, insertHeadingTargetSamples, remapWaypointRange } from "./pathRanges";
 import { metricColor, metricGradient, METRICS } from "./metricDisplay";
-import { faceLookAtPoint, headingTransitionWindows, headingTransitionGoals, LOOK_AT_UNDER_ROBOT_M, smoothHeadingTransitions } from "../planners/headingTransitions";
+import { faceLookAtPoint, headingTransitionWindows, headingTransitionGoals, smoothHeadingTransitions, spansOverLookAtPoint } from "../planners/headingTransitions";
 
 type ProfileConstraints = Omit<PathConstraints, "maxDecel"> & { maxDecel?: number };
 interface ProfileTurn {
@@ -375,8 +375,9 @@ export function deriveHeadingGeometry(doc: PathDoc, robot: RobotConfig | null, p
     if (incoming === 'manual' || incoming === 'targets') return headingAt(wpFrac[index], incoming === 'manual' ? manualAnchors : targetAnchors);
     if (incoming === 'lookAt') {
       const target = doc.waypoints[index - 1].segmentLookAt;
-      if (target && Math.hypot(target.x - point.x, target.y - point.y) >= LOOK_AT_UNDER_ROBOT_M) return Math.atan2(target.y - point.y, target.x - point.x);
-      return undefined;
+      // Still turning past the point here: the heading already written is the arrival.
+      if (!target || spansOverLookAtPoint(pts, wpIdx[index - 1], wpIdx[index], target).some(({ after }) => after === wpIdx[index])) return undefined;
+      return Math.hypot(target.x - point.x, target.y - point.y) > 1e-6 ? Math.atan2(target.y - point.y, target.x - point.x) : undefined;
     }
     return point.heading;
   });
