@@ -124,7 +124,8 @@ const isMoving = (waypoint: Pick<Waypoint, "stop">, index: number, count: number
 
 /**
  * Splits a path into what a route must keep and the curve it has now. The task holds the
- * waypoints the user owns, with zones placed on them; waypoints Optimize added are left out,
+ * waypoints the user owns, with zones placed on them; waypoints Optimize added are left out unless
+ * one puts a robot part on a point,
  * so a later route may move, replace or remove them. The seed is the current curve, every
  * waypoint a knot, with the task's waypoints marked required. routePlanningPath(task, seed)
  * rebuilds the path.
@@ -132,7 +133,7 @@ const isMoving = (waypoint: Pick<Waypoint, "stop">, index: number, count: number
 export function routeTask(path: PathDoc): { task: PathDoc; seed: RouteGeometry } {
   const count = path.waypoints.length;
   // The ends always belong to the user.
-  const required = path.waypoints.flatMap((waypoint, index) => waypoint.optimizerAdded && index > 0 && index < count - 1 ? [] : [index]);
+  const required = path.waypoints.flatMap((waypoint, index) => waypoint.optimizerAdded && !waypoint.place && index > 0 && index < count - 1 ? [] : [index]);
   const seed = { ...geometryFromPath(path), requiredPointIndices: required };
   if (required.length === count) return { task: path, seed };
   const fractions = path.ranges.some((range) => range.anchor === "wp") ? waypointFractions(path.waypoints) : [];

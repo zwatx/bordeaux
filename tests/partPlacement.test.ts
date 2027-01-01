@@ -11,12 +11,12 @@ import { getPlanner } from "../src/core/planners";
 import { PLACEMENT_TOLERANCE_M, placementErrors } from "../src/core/planners/placementIssues";
 import { pathPlanningKey } from "../src/core/planners/planningKey";
 import { planPath } from "../src/core/planners/planPath";
-import { applyRoute, geometryFromPath, routeUnsupportedReason } from "../src/core/planners/routeGeometry";
+import { applyRoute, geometryFromPath, routeTask, routeUnsupportedReason } from "../src/core/planners/routeGeometry";
 import { blankPath, buildWaypoints, createDemoProject } from "../src/core/project/defaults";
 import { decodeProjectValue, encodeProjectFile } from "../src/core/project/fileFormat";
 import { flipPath, type FieldFlipDirection } from "../src/core/project/flipField";
 import { projectDocuments } from "../src/core/project/folderLayout";
-import { partOnField, placeWaypoints, setWaypointPart } from "../src/core/project/partPlacement";
+import { partOnField, placeWaypoints, setWaypointPart, sharesPlacedPoint } from "../src/core/project/partPlacement";
 import { addPart, removePart, robotParts, updatePart } from "../src/core/robotParts";
 import type { BordeauxProject, ControlPoint, PathDoc, RobotConfig, Waypoint } from "../src/core/types";
 import { validateProject } from "../src/core/validation";
@@ -106,6 +106,26 @@ describe("where the robot goes", () => {
     expect(miss).toBeLessThan(0.005);
   });
 
+  it.each([
+    ["beside the target, as far out as the part", { x: 1.5, y: 1.5 }, false],
+    ["close to the target", { x: 1.72, y: 1.42 }, false],
+    ["close to the target, driving backward", { x: 2.3, y: 1.5 }, true],
+  ])("settles at once when looking at a point from %s", (_label, target, backward) => {
+    const path = setWaypointPart(drive((value) => { value.driveBackward = backward; value.waypoints.forEach((waypoint) => { waypoint.segmentHeadingMode = "lookAt"; waypoint.segmentLookAt = target; }); }), 2, CLAW.id, robot, { x: 1.5, y: 1.3 });
+    expect(placeWaypoints(path, robot)).toBe(path);
+    const stored = encodeProjectFile(project(path)).project;
+    expect(encodeProjectFile(decodeProjectValue(JSON.parse(encodeProjectFile(stored).contents)).project).contents).toBe(encodeProjectFile(stored).contents);
+    const end = path.waypoints[2], facing = Math.atan2(target.y - end.y, target.x - end.x) + (backward ? Math.PI : 0);
+    expect(distance(partOnField(end, facing, CLAW.centerM), end.place!.point)).toBeLessThan(1e-6);
+  });
+
+  it("leaves the robot alone, and says so, when no heading both faces the target and reaches the point", () => {
+    const look = drive((value) => value.waypoints.forEach((waypoint) => { waypoint.segmentHeadingMode = "lookAt"; waypoint.segmentLookAt = { x: 1.5, y: 1.4 }; }));
+    const path = setWaypointPart(look, 2, CLAW.id, robot, { x: 1.5, y: 1.3 });
+    expect([path.waypoints[2].x, path.waypoints[2].y]).toEqual([look.waypoints[2].x, look.waypoints[2].y]);
+    expect(planPath({ path, robot, field: createDemoProject().field! }).issues).toContainEqual(expect.objectContaining({ code: "robot-part", waypoint: 2, part: "Claw" }));
+  });
+
   it("works at the start and the end", () => {
     const start = { x: -1.3, y: 1.7 }, end = { x: 1.6, y: 1.8 };
     const path = setWaypointPart(setWaypointPart(drive(), 0, CLAW.id, robot, start), 2, CLAW.id, robot, end);
@@ -176,6 +196,21 @@ describe("Optimize and Find a way around", () => {
     const reshaped = applyRoute(path, structuredClone(geometry));
     expect(reshaped.waypoints[1].place).toEqual(path.waypoints[1].place);
     expect(distance(partAt(reshaped.waypoints[1]), SPOT)).toBeLessThan(1e-6);
+  });
+
+  it("never drops a waypoint Optimize added once it has a part on its point", () => {
+    const path = placed();
+    path.waypoints[1].optimizerAdded = true;
+    expect(routeTask(path).task.waypoints).toHaveLength(3);
+    expect(decodeProjectValue(JSON.parse(encodeProjectFile(project(path)).contents)).project.paths[0].waypoints[1]).not.toHaveProperty("optimizerAdded");
+  });
+
+  it("holds a waypoint linked to a placed one, through other links too, when a repair would move it", () => {
+    const link = (path: PathDoc, id: string, index: number, positionLink: string): PathDoc => ({ ...path, id, waypoints: path.waypoints.map((waypoint, at) => at === index ? { ...waypoint, positionLink } : waypoint) });
+    const value = { paths: [link(drive(), "a", 1, "one"), link(drive(), "b", 2, "one"), link(setWaypointPart(drive(), 0, CLAW.id, robot), "c", 1, "two")], pathLinks: [{ id: "link", fromPathId: "b", toPathId: "c" }] } as unknown as BordeauxProject;
+    expect(sharesPlacedPoint(value, "a", 1)).toBe(true);
+    expect(sharesPlacedPoint(value, "a", 0)).toBe(false);
+    expect(sharesPlacedPoint({ ...value, pathLinks: [] }, "a", 1)).toBe(false);
   });
 
   it.each<[string, (path: PathDoc) => void]>([

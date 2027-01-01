@@ -37,6 +37,13 @@ describe("agent repair grading", () => {
 
     expect(candidates).toHaveLength(2);
     expect(candidates.every((candidate) => candidate.valid === valid)).toBe(true);
+
+    // A robot part on a point at a linked waypoint would be taken off it, so nothing is offered.
+    const other = { ...structuredClone(path), id: "other" };
+    path.waypoints[1].positionLink = other.waypoints[1].positionLink = "station";
+    other.waypoints[1].place = { part: "intake", point: { x: 2.4, y: 2 } };
+    vi.mocked(analyzePath).mockReturnValueOnce(analysis);
+    expect(generateRepairCandidates({ ...project, paths: [path, other] }, path.id, [id])).toEqual([]);
   });
 
   it("builds its speed zone from the speed the path plans at, not a followed limit's stored number", () => {

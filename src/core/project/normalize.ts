@@ -20,7 +20,8 @@ function normalizeWaypoint(raw: unknown, index: number, count: number): unknown 
   if (!isRecord(raw)) return raw;
   const waypoint = { ...raw };
   delete waypoint.headingTransition;
-  // Only a moving interior waypoint can be one Optimize added and may later move.
+  // Only a moving interior waypoint can be one Optimize added and may later move. A robot part on its point fixes it.
+  if (raw.place !== undefined) delete waypoint.optimizerAdded;
   if (raw.stop === true || index === 0 || index === count - 1) {
     delete waypoint.optimizerAdded;
     return waypoint;

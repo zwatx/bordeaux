@@ -16,7 +16,7 @@ import type { BordeauxProject, ControlPoint, PathDoc, RobotConfig, Waypoint } fr
 
 /** A waypoint this close to where its part puts it is left alone, so saving, reopening and undoing never creep. */
 const SETTLED_M = 1e-7;
-const MAX_PASSES = 40;
+const MAX_PASSES = 80;
 const DEG = Math.PI / 180;
 
 /** Whether a waypoint puts a part of the robot, rather than its center, on its point. */
@@ -38,6 +38,22 @@ const arrivalLaw = (path: PathDoc, index: number, robot: Pick<RobotConfig, "driv
 export function headingIgnoresCurve(path: PathDoc, index: number, robot: Pick<RobotConfig, "drive">): boolean {
   return arrivalLaw(path, index, robot).startsWith("lookAt:")
     || waypointHeadingSemantics(path.waypoints[index], index, segmentHeadingLaws(path, robot.drive === "tank")).arrival;
+}
+
+/**
+ * The heading, radians, that keeps a part on `point` while the robot's front (its back when driving backward) faces
+ * `target`. Null when no heading does: the part is further to the side than the target is from the point, or the target
+ * is between the part and the robot's center.
+ */
+function facingHeading(point: ControlPoint, target: ControlPoint, part: ControlPoint, center: ControlPoint, backward: boolean): number | null {
+  const away = { x: target.x - point.x, y: target.y - point.y }, side = backward ? -1 : 1;
+  const ahead2 = away.x ** 2 + away.y ** 2 - part.y ** 2;
+  if (ahead2 < -1e-9) return null;
+  const ahead = Math.sqrt(Math.max(0, ahead2));
+  if (ahead + side * part.x <= 1e-6) return null;
+  // A part on the target itself faces it from anywhere, so the robot stays on the side it is on.
+  if (Math.hypot(away.x, away.y) < 1e-9) return Math.atan2(target.y - center.y, target.x - center.x) + (backward ? Math.PI : 0);
+  return Math.atan2(away.y, away.x) - Math.atan2(-part.y, side * ahead);
 }
 
 /** The heading the robot arrives at each listed waypoint with, radians, including the half turn of driving backward. */
@@ -68,40 +84,59 @@ const finitePoint = (point: ControlPoint | undefined): boolean => Number.isFinit
 
 /**
  * The path with every placed waypoint where its part is on its point. Returns `path` itself when nothing has to move.
- * Handles move with their waypoint, so the curve keeps its shape there. Where the heading depends on the position, as
- * when looking at a point, the position is solved for. A waypoint whose part this robot doesn't have stays put, and a
- * robot center that would leave the field stops at its edge; the plan reports both (planners/placementIssues.ts).
+ * Handles move with their waypoint, so the curve keeps its shape there. A set heading or one facing a point gives the
+ * position directly. One that follows the curve depends on the position in turn, so those are solved together, and stay
+ * put if they never agree. So does a waypoint whose part this robot doesn't have. A robot center that would leave the
+ * field stops at its edge. The plan reports every part that is off its point (planners/placementIssues.ts).
  */
 export function placeWaypoints(path: PathDoc, robot: RobotConfig): PathDoc {
   if (!usesPlacement(path)) return path;
   const parts = new Map(robotParts(robot).map((part) => [part.id, part.centerM]));
   // Runs while loading too, before the file is validated, so anything unreadable is left for validation to name.
-  const indices = path.waypoints.flatMap((waypoint, index) => waypoint?.place && parts.has(waypoint.place.part) && finitePoint(waypoint.place.point)
-    && finitePoint(waypoint) && finitePoint(waypoint.prevC) && finitePoint(waypoint.nextC) && Number.isFinite(waypoint.theta) ? [index] : []);
-  if (!indices.length || path.waypoints.some((waypoint) => !finitePoint(waypoint) || !finitePoint(waypoint.prevC) || !finitePoint(waypoint.nextC))) return path;
+  if (path.waypoints.some((waypoint) => !finitePoint(waypoint) || !finitePoint(waypoint.prevC) || !finitePoint(waypoint.nextC))) return path;
+  const indices = path.waypoints.flatMap((waypoint, index) => waypoint.place && parts.has(waypoint.place.part) && finitePoint(waypoint.place.point)
+    && Number.isFinite(waypoint.theta) ? [index] : []);
 
-  let current = path, best = path, bestError = Infinity, step = 1;
+  const goal = (index: number, heading: number) => {
+    const { part, point } = path.waypoints[index].place!, offset = partOnField({ x: 0, y: 0 }, heading, parts.get(part)!);
+    return clampWorldPoint({ x: point.x - offset.x, y: point.y - offset.y });
+  };
+  const distance = (waypoint: Waypoint, to: ControlPoint) => Math.hypot(to.x - waypoint.x, to.y - waypoint.y);
+
+  const waypoints = path.waypoints.slice(), onCurve: number[] = [];
+  try {
+    for (const index of indices) {
+      const waypoint = waypoints[index], law = arrivalLaw(path, index, robot);
+      const target = law.startsWith("lookAt:") ? path.waypoints[Math.max(0, index - 1)].segmentLookAt : undefined;
+      if (!headingIgnoresCurve(path, index, robot) || (law.startsWith("lookAt:") && !target)) { onCurve.push(index); continue; }
+      const heading = target ? facingHeading(waypoint.place!.point, target, parts.get(waypoint.place!.part)!, waypoint, path.driveBackward === true)
+        : arrivalHeadings(path, robot, [index])[0];
+      if (heading === null) continue;
+      const to = goal(index, heading);
+      if (distance(waypoint, to) > SETTLED_M) waypoints[index] = moved(waypoint, to.x, to.y);
+    }
+  } catch { return path; }
+  const settled = waypoints.some((waypoint, index) => waypoint !== path.waypoints[index]) ? { ...path, waypoints } : path;
+  if (!onCurve.length) return settled;
+
+  let current = settled, bestError = Infinity, step = 1;
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    let headings: number[];
-    try { headings = arrivalHeadings(current, robot, indices); } catch { return path; }
-    const goals = indices.map((index, at) => {
-      const { part, point } = current.waypoints[index].place!, offset = partOnField({ x: 0, y: 0 }, headings[at], parts.get(part)!);
-      return clampWorldPoint({ x: point.x - offset.x, y: point.y - offset.y });
-    });
-    const error = Math.max(...indices.map((index, at) => Math.hypot(goals[at].x - current.waypoints[index].x, goals[at].y - current.waypoints[index].y)));
-    if (!Number.isFinite(error)) return path;
-    if (error < bestError) { best = current; bestError = error; }
+    let goals: ControlPoint[];
+    try { goals = arrivalHeadings(current, robot, onCurve).map((heading, at) => goal(onCurve[at], heading)); } catch { return settled; }
+    const error = Math.max(...onCurve.map((index, at) => distance(current.waypoints[index], goals[at])));
+    if (error <= SETTLED_M) return current;
+    if (!Number.isFinite(error)) return settled;
     // Not closing in: the heading swings further than the position moves. Smaller steps settle it.
-    else step = Math.max(step / 2, 1 / 16);
-    if (error <= SETTLED_M) break;
-    const waypoints = current.waypoints.slice();
-    indices.forEach((index, at) => {
-      const waypoint = waypoints[index];
-      waypoints[index] = moved(waypoint, waypoint.x + (goals[at].x - waypoint.x) * step, waypoint.y + (goals[at].y - waypoint.y) * step);
+    if (error >= bestError) step = Math.max(step / 2, 1 / 16);
+    bestError = Math.min(bestError, error);
+    const next = current.waypoints.slice();
+    onCurve.forEach((index, at) => {
+      const waypoint = next[index];
+      next[index] = moved(waypoint, waypoint.x + (goals[at].x - waypoint.x) * step, waypoint.y + (goals[at].y - waypoint.y) * step);
     });
-    current = { ...current, waypoints };
+    current = { ...current, waypoints: next };
   }
-  return best;
+  return settled;
 }
 
 /** The project with every path's placed waypoints settled for its selected robot. Returns `project` itself when nothing moves. */
@@ -128,9 +163,21 @@ export function countPartUses(paths: readonly PathDoc[]): Record<string, number>
   return uses;
 }
 
-/** Moves a waypoint and the point its part is on together, so the part stays on the same place relative to it. */
-export function shiftPlacement(waypoint: Waypoint, dx: number, dy: number): void {
-  if (waypoint.place) waypoint.place = { ...waypoint.place, point: { x: waypoint.place.point.x + dx, y: waypoint.place.point.y + dy } };
+/** Whether a waypoint shares its position, directly or through other links, with one that puts a part on a point. */
+export function sharesPlacedPoint(project: Pick<BordeauxProject, "paths" | "pathLinks">, pathId: string, index: number): boolean {
+  const byId = new Map(project.paths.map((path) => [path.id, path.waypoints]));
+  const start = byId.get(pathId)?.[index];
+  if (!start) return false;
+  const shared = new Set([start]);
+  // Iterating a set also visits what is added on the way.
+  for (const waypoint of shared) {
+    if (waypoint.positionLink) for (const other of project.paths.flatMap((path) => path.waypoints)) if (other.positionLink === waypoint.positionLink) shared.add(other);
+    for (const link of project.pathLinks ?? []) {
+      const ends = [byId.get(link.fromPathId)?.at(-1), byId.get(link.toPathId)?.[0]];
+      if (ends[0] && ends[1] && ends.includes(waypoint)) { shared.add(ends[0]); shared.add(ends[1]); }
+    }
+  }
+  return [...shared].some((waypoint) => waypoint.place);
 }
 
 /**

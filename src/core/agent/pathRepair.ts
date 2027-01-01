@@ -1,5 +1,6 @@
 import { FIELD_H, clampWorldPoint } from "../math/fieldBounds";
 import { clone } from "../project/defaults";
+import { sharesPlacedPoint } from "../project/partPlacement";
 import { planningPathConstraints } from "../robotLimits";
 import type { BordeauxProject, PathConstraints, PathDoc } from "../types";
 import { analyzePath } from "./pathAnalysis";
@@ -53,14 +54,14 @@ function localSpeedRepair(path: PathDoc, limits: PathConstraints, finding: PathA
   return { path: repaired, fields: ["ranges"] };
 }
 
-function geometryRepair(path: PathDoc, finding: PathAnalysisFinding, direction: -1 | 1): { path: PathDoc; fields: string[] } | null {
+function geometryRepair(project: BordeauxProject, path: PathDoc, finding: PathAnalysisFinding, direction: -1 | 1): { path: PathDoc; fields: string[] } | null {
   if (!finding.sample || finding.kind !== "geometry") return null;
   const repaired = clone(path);
   const index = finding.sample.nearestWaypointIndex;
   if (index <= 0 || index >= repaired.waypoints.length - 1) return null;
   const waypoint = repaired.waypoints[index];
-  // A robot part is on a point here. Moving the robot would take it off, which is the user's call.
-  if (waypoint.place) return null;
+  // A robot part is on a point here, or at a waypoint linked to this one. Moving it is the user's call.
+  if (sharesPlacedPoint(project, path.id, index)) return null;
   const moved = clampWorldPoint({ x: waypoint.x, y: waypoint.y + direction * Math.min(1.6, FIELD_H * 0.2) });
   const dx = moved.x - waypoint.x;
   const dy = moved.y - waypoint.y;
@@ -90,8 +91,8 @@ export function generateRepairCandidates(
   const mutations = [
     localSpeedRepair(path, limits, primary, 0.75),
     localSpeedRepair(path, limits, primary, 0.6),
-    geometryRepair(path, primary, -1),
-    geometryRepair(path, primary, 1),
+    geometryRepair(project, path, primary, -1),
+    geometryRepair(project, path, primary, 1),
   ].filter((item): item is { path: PathDoc; fields: string[] } => item !== null);
   const targets = new Set(findingIds);
   return mutations.map((mutation, index) => {
