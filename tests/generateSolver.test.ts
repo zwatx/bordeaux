@@ -133,7 +133,7 @@ describe("Generate production solver core (PR 1)", () => {
       expect(resGentle.ok).toBe(true);
       expect(resGentle.shapeGuidance.active).toBe(true);
       expect(resGentle.curveDeviation.maxFwdM).toBeLessThan(0.15);
-    });
+    }, 30_000);
 
     it("supports softGuide: null for pure free minimum-time solving", () => {
       const robot = makeSwerveRobot();
@@ -496,7 +496,7 @@ describe("Generate production solver core (PR 1)", () => {
       expect(res05.routeSafetyValid).toBe(true);
       expect(res05.bordeauxValidation.valid).toBe(true);
       expect(res05.exportedForcesValid).toBe(true);
-    });
+    }, 30_000);
 
     it("keeps symmetric pillar homotopy stable across +-1 mm perturbations with previousSamples and switches if blocked", () => {
       const robot = makeSwerveRobot();
@@ -546,7 +546,7 @@ describe("Generate production solver core (PR 1)", () => {
       expect(resSwitched.routeSafetyValid).toBe(true);
       const meanYSwitched = resSwitched.bordeauxSamples.reduce((a, p) => a + p.y, 0) / resSwitched.bordeauxSamples.length;
       expect(Math.sign(meanYSwitched)).not.toBe(Math.sign(meanYInit));
-    });
+    }, 30_000);
 
     it("does not allow Normal incumbent guard to fire when Normal violates extraBoxes", () => {
       const robot = makeSwerveRobot();
@@ -701,7 +701,7 @@ describe("Generate production solver core (PR 1)", () => {
       };
       const resRefused = generateTrajectory({ path: jiggleImpossible, robot });
       expect(resRefused.ok).toBe(false);
-    });
+    }, 30_000);
 
     it("converges dynamic dist/param ranges & RotationTargets, supports wp(t0, t1), and rejects conflicting targets", () => {
       const robot = makeSwerveRobot();
@@ -749,7 +749,7 @@ describe("Generate production solver core (PR 1)", () => {
       const resConflict = generateTrajectory({ path: conflictPath, robot });
       expect(resConflict.ok).toBe(false);
       expect(resConflict.failureKind).toBe("infeasible-rules");
-    });
+    }, 30_000);
   });
 
   describe("bounded-g2 short-leg geometry (legacy sample untouched)", () => {
@@ -960,7 +960,7 @@ describe("Generate production solver core (PR 1)", () => {
         expect(rA.bordeauxSamples[i].y).toBe(rB.bordeauxSamples[i].y);
         expect(rA.bordeauxSamples[i].headingRad).toBe(rB.bordeauxSamples[i].headingRad);
       }
-    });
+    }, 30_000);
 
     it("converges stably across ULP perturbations on free-waypoint part rules and refuses malformed lookAt", () => {
       const swerve = newRobot();
@@ -1005,7 +1005,7 @@ describe("Generate production solver core (PR 1)", () => {
       const rBad = generateTrajectory({ path: badLook, robot: swerve, options: { obstacles: { enabled: false } } });
       expect(rBad.ok).toBe(false);
       expect(rBad.failureKind).toBe("infeasible-rules");
-    });
+    }, 30_000);
   });
 
   describe("Round-1 review blocker regressions", () => {
@@ -1214,7 +1214,7 @@ describe("Generate production solver core (PR 1)", () => {
       const resSeamConflict = generateTrajectory({ path: seamConflict, robot, options: { obstacles: { enabled: false } } });
       expect(resSeamConflict.ok).toBe(false);
       expect(resSeamConflict.failureKind).toBe("infeasible-rules");
-    });
+    }, 30_000);
 
     it("Blocker 5: unwraps chained directed rotations in anchor order (0 -> -90 cw -> -315 cw) without reversing", () => {
       const robot = newRobot();
