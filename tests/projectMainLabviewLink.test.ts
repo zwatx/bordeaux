@@ -17,7 +17,7 @@ import { ProjectRecoveryStore } from "../src/electron/projectRecoveryStore";
 import { ProjectDepartureCoordinator } from "../src/electron/projectDeparture";
 // @ts-expect-error The renderer lifecycle is a JavaScript module.
 import { createPersistenceQueue, createCheckpointChannel, checkpointMatch } from "../src/renderer/lib/projectLifecycle";
-import { withRobotLink } from "../src/renderer/lib/projectRobotLink";
+import { choosingRobotCode, keepRobotCode, robotLinkNotice, withRobotLink } from "../src/renderer/lib/projectRobotLink";
 import { createDemoProject } from "../src/core/project/defaults";
 import { autosaveProjectFolder, openProjectFolder, projectWorkspacePath } from "../src/electron/projectFiles";
 import { loadProjectSelection } from "../src/electron/projectOpening";
@@ -66,7 +66,7 @@ async function fixture() {
   for (const statement of ast.statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
     const call = statement.expression;
-    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:refresh", "robotProject:buildCatalog", "robotFiles:systemcoreDeployTarget", "robotFiles:save", "robotFiles:use", "robotFiles:trust"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
+    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:openRecent", "robotProject:refresh", "robotProject:buildCatalog", "robotFiles:systemcoreDeployTarget", "robotFiles:save", "robotFiles:use", "robotFiles:trust"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
   }
   const declaration = ast.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).find(node => node.name.getText(ast) === "projectSources");
   const initializer = declaration?.initializer;
@@ -150,8 +150,8 @@ it("adopts a modeled Link selection before the queued departure saves and grants
     stayedCurrent: (captured: any) => canonicalProjectDigest(captured.materialized) === canonicalProjectDigest(renderer.projectRef.current),
     api: { checkpointProject, respondProjectDeparture: async (response: any) => ({ accepted: coordinator.respond(sender, response) }) },
     applySavedSource: vi.fn(), sourceFailed: vi.fn() } };
-  const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, checkpointMatch, deps,
-    persistenceQueue: queue, robotRestoreGeneration: { current: 0 }, sessionContext: { current: f.context },
+  const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode, checkpointMatch, deps,
+    persistenceQueue: queue, robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: f.context },
     projectRef: { current: structuredClone(initial) }, robotProjectState: { status: "unlinked" },
     window: { bordeauxAPI: { linkRobotProject: (context: unknown) => f.handlers.get("robotProject:link")!(null, context) } },
     setExportError() {}, operationErrorMessage: (error: Error) => error.message,
@@ -513,4 +513,97 @@ it("does not clear a saved target when the active Systemcore has an empty addres
   f.sandbox.robotFileDelivery.settings.mockReturnValue({ endpoint });
   expect(await f.sync(endpoint)).toEqual({ target: "old.local", file: f.local });
   expect(await fs.promises.readFile(f.local, "utf8")).toBe(ini);
+});
+
+/** The linked fixture, plus the renderer's real link callbacks over the real main handlers. */
+async function linkedRenderer() {
+  const f = await fixture(), project = createDemoProject(); project.editor = { labviewProjectPath: "Robot.lvproj" };
+  f.sandbox.smokeDirectory = null; f.sandbox.mainWindow = {};
+  let chosen: { canceled: boolean; filePaths: string[] } = { canceled: true, filePaths: [] };
+  f.sandbox.dialog = { showOpenDialog: vi.fn(async () => chosen) };
+  const restored = await f.handlers.get("robotProject:restore")!(null, f.context);
+  const text = await fs.promises.readFile("src/renderer/app/App.jsx", "utf8"), ast = ts.createSourceFile("App.jsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
+  const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode, hostCommandList: false, reloadHostCommands: undefined, withRefreshFailure: (catalog: unknown) => catalog,
+    persistenceQueue: createPersistenceQueue(), robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: f.context }, projectRef: { current: project },
+    robotProjectState: { status: "unlinked" }, setExportError() {}, setProject() {}, operationErrorMessage: (error: Error) => error.message,
+    window: { bordeauxAPI: { linkRobotProject: (context: unknown) => f.handlers.get("robotProject:link")!(null, context),
+      openRecentRobotProject: (id: string, context: unknown) => f.handlers.get("robotProject:openRecent")!(null, id, context),
+      buildRobotCatalog: vi.fn(async () => { throw new Error("Link a LabVIEW project before building its command catalog"); }),
+      refreshRobotProject: vi.fn(async () => { throw new Error("Link a LabVIEW project first"); }) } } };
+  // As the app's render does.
+  renderer.setRobotProjectState = (value: any) => { renderer.robotProjectState = typeof value === "function" ? value(renderer.robotProjectState) : value; renderer.robotCodeLoading.current = renderer.robotProjectState.status === "loading"; };
+  for (const name of ["applyRobotProjectConnection", "linkRobotProject", "openRecentRobotProject", "refreshRobotProject", "buildRobotCatalog"]) {
+    let declaration: ts.VariableDeclaration | undefined;
+    const visit = (node: ts.Node) => { if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) declaration = node; ts.forEachChild(node, visit); };
+    visit(ast); if (!declaration?.initializer) throw new Error(`Missing actual ${name}`);
+    vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${declaration.initializer.getText(ast)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, renderer);
+  }
+  renderer.applyRobotProjectConnection(restored);
+  return { f, renderer, restored, choose: (...filePaths: string[]) => { chosen = { canceled: !filePaths.length, filePaths }; return renderer.linkRobotProject(); } };
+}
+
+it("keeps the linked robot code when a chosen folder has no LabVIEW project, and says why", async () => {
+  const { f, renderer, restored, choose } = await linkedRenderer();
+  const wrong = path.join(f.root, "Wrong folder"); await fs.promises.mkdir(wrong);
+  await choose(wrong);
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(f.file); expect(f.sandbox.linkedRobotCatalog).toMatchObject({ projectName: "Robot" });
+  expect(f.sandbox.linkedProjectMatches(renderer.projectRef.current)).toBe(true);
+  expect(f.sandbox.currentRobotEditor).toEqual({ labviewProjectPath: "Robot.lvproj" });
+  expect(renderer.robotProjectState).toMatchObject({ status: "ready", operation: null, catalog: restored.catalog, bookmarkId: restored.bookmarkId, error: "" });
+  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not changed. Choose a folder containing a LabVIEW .lvproj file",
+    detail: "Still linked to Robot. Choose a folder containing a LabVIEW .lvproj file" });
+  // A project that can't be read is refused the same way, and choosing nothing then leaves no message.
+  const broken = path.join(wrong, "Broken.lvproj"); await fs.promises.writeFile(broken, "<Project>");
+  await choose(broken);
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(f.file); expect(renderer.robotProjectState.status).toBe("ready");
+  expect(renderer.robotProjectState.linkError).toMatch(/^Selected robot project: /);
+  await choose();
+  expect(renderer.robotProjectState.status).toBe("ready"); expect(robotLinkNotice(renderer.robotProjectState)).toBeNull();
+});
+
+it("keeps the linked robot code when a recent project is gone, and replaces it when the new one loads", async () => {
+  const { f, renderer, choose } = await linkedRenderer();
+  const other = path.join(f.root, "Other"), file = path.join(other, "Other.lvproj"); await fs.promises.mkdir(other); await fs.promises.writeFile(file, "<Project/>");
+  f.sandbox.syncLabviewCommands = vi.fn(async (_file: string, _cache: string, catalog: unknown) => catalog);
+  await choose(other);
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(file); expect(renderer.robotProjectState).toMatchObject({ status: "ready", catalog: { projectName: "Other" } });
+  const recent = renderer.robotProjectState.recentProjects.find((item: { projectName: string }) => item.projectName === "Robot");
+  await fs.promises.unlink(f.file);
+  await renderer.openRecentRobotProject(recent.id);
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(file); expect(renderer.robotProjectState).toMatchObject({ status: "ready", catalog: { projectName: "Other" } });
+  expect(robotLinkNotice(renderer.robotProjectState)).toMatchObject({ label: expect.stringMatching(/^Robot code not changed\. ./) });
+  // The same failure while opening a project is that project's own missing link.
+  await renderer.openRecentRobotProject(recent.id, renderer.robotRestoreGeneration.current);
+  expect(renderer.robotProjectState).toMatchObject({ status: "error", catalog: null });
+});
+
+it("says a first choice was not linked without claiming a previous one", async () => {
+  const { renderer, f, choose } = await linkedRenderer();
+  f.sandbox.clearLinkedRobotProject(); renderer.robotProjectState = { status: "unlinked", operation: null, catalog: null, error: "", notice: "" };
+  await choose(f.root);
+  expect(renderer.robotProjectState).toMatchObject({ status: "unlinked", operation: null, catalog: null });
+  expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not linked. Choose a folder containing a LabVIEW .lvproj file", detail: "Choose a folder containing a LabVIEW .lvproj file" });
+});
+
+it("ignores a second choice while one is loading, so both sides end on the same project", async () => {
+  const { f, renderer, choose } = await linkedRenderer();
+  const other = path.join(f.root, "Other"), file = path.join(other, "Other.lvproj"); await fs.promises.mkdir(other); await fs.promises.writeFile(file, "<Project/>");
+  f.sandbox.syncLabviewCommands = vi.fn(async (_file: string, _cache: string, catalog: unknown) => catalog);
+  await Promise.all([choose(other), renderer.linkRobotProject()]);
+  expect(f.sandbox.dialog.showOpenDialog).toHaveBeenCalledOnce();
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(file);
+  expect(renderer.robotProjectState).toMatchObject({ status: "ready", catalog: { projectName: "Other" } });
+});
+
+it("leaves a saved link loading when the native menu asks for another choice", async () => {
+  const { f, renderer, restored } = await linkedRenderer();
+  renderer.setRobotProjectState({ status: "loading", operation: "scan", catalog: null, error: "", notice: "" });
+  const generation = renderer.robotRestoreGeneration.current;
+  // A build or refresh that fails now would mark the link as failed while main is still loading it.
+  await renderer.buildRobotCatalog(); await renderer.refreshRobotProject();
+  expect(renderer.window.bordeauxAPI.buildRobotCatalog).not.toHaveBeenCalled(); expect(renderer.window.bordeauxAPI.refreshRobotProject).not.toHaveBeenCalled();
+  expect(renderer.robotProjectState.status).toBe("loading");
+  await renderer.linkRobotProject(); await renderer.openRecentRobotProject(restored.bookmarkId);
+  expect(f.sandbox.dialog.showOpenDialog).not.toHaveBeenCalled();
+  expect(renderer.robotRestoreGeneration.current).toBe(generation);
 });

@@ -2,7 +2,7 @@ import { autoHandles } from "../math/geometry";
 import { FIELD_H, FIELD_W, clampWorldPoint, rotateBlueOriginPoint } from "../math/fieldBounds";
 import { ACTIVE_FIELD_REFERENCE } from "../field/rebuilt2026";
 import { createPathId, createRoutineId } from "./ids";
-import { robotDefaultConstraints, startingDriveModel } from "../robotLimits";
+import { FOLLOWABLE_LIMITS, robotDefaultConstraints, startingDriveModel } from "../robotLimits";
 import type {
   BordeauxProject,
   PathConstraints,
@@ -61,18 +61,26 @@ export function buildWaypoints(raw: RawWaypoint[]): Waypoint[] {
   return out;
 }
 
+/**
+ * Limits for a new path. Limits taken from a robot follow it until someone types a number, so choosing another motor
+ * never leaves them above what the robot can do. Without a robot they are the app's defaults; see `appDefaultLimit`.
+ */
 export function defaultPathConstraints(robot?: RobotConfig): PathConstraints {
   const constraints = { ...DEFAULT_CONSTRAINTS };
-  return robot ? robotDefaultConstraints(constraints, robot) : constraints;
+  return robot ? { ...robotDefaultConstraints(constraints, robot), followRobotMax: [...FOLLOWABLE_LIMITS] } : constraints;
 }
 
+/**
+ * A short drive straight ahead from the blue wall, in the open carpet in front of a BUMP. It stops short of the HUB and
+ * BUMP band, and the next path made from its end drives on over the BUMP rather than into the HUB.
+ */
 export function blankPath(name = "New path", robot?: RobotConfig): PathDoc {
   return {
     id: createPathId(),
     name,
     waypoints: buildWaypoints([
-      { ...rotateBlueOriginPoint({ x: 2.2, y: 4.0 }), theta: 180, segType: "bezier" },
-      { ...rotateBlueOriginPoint({ x: 5.0, y: 4.0 }), theta: 180 },
+      { ...rotateBlueOriginPoint({ x: 0.9, y: 2.5 }), theta: 180, segType: "bezier" },
+      { ...rotateBlueOriginPoint({ x: 3.4, y: 2.5 }), theta: 180 },
     ]),
     targets: [],
     markers: [],

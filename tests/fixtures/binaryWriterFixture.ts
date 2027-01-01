@@ -9,6 +9,8 @@ export function binaryWriterFixture(curved = false, withEvents = true) {
   const project = createDemoProject(), path = blankPath(curved ? "Curve and typed events" : "Straight path");
   project.robot = forceExportRobot();
   path.id = curved ? "fixture-curve" : "fixture-straight";
+  // The frozen files hold this line, whatever a new path starts as.
+  path.waypoints = buildWaypoints([{ ...rotateBlueOriginPoint({ x: 2.2, y: 4 }), theta: 180, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 5, y: 4 }), theta: 180 }]);
   if (curved) {
     path.waypoints = buildWaypoints([{ ...rotateBlueOriginPoint({ x: 2.2, y: 4 }), theta: 270, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 3.5, y: 5 }), theta: 180, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 5, y: 4 }), theta: 90 }]);
     path.followMode = "time"; path.waypoints[0].segmentFollowMode = "time";

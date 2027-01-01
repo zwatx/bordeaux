@@ -1782,11 +1782,12 @@ app.whenReady().then(async () => {
     assert.deepEqual(saved.paths[0],problemSource,'One Undo restores the one speed edit; warning inspection added no history');
     await stampProblemActivation('before-hit');
     try { await hitProblemPart('path', [], true); } finally { await restoreProblemActivationDiagnostic(); }
-    await pointerClick('.pp-problem .pp-action'); await click('[aria-label="Save project"]');
-    assert.equal(saved.paths[0].ranges.length,problemSource.ranges.length+1,'Explicit Slow here adds one zone');
-    await pointerClick('[title^="Undo"]');await click('[aria-label="Save project"]');
-    assert.deepEqual(saved.paths[0],problemSource,'One Undo restores explicit Slow here');
-    check('invalid drafts retain focus, pending geometry stays inspectable, fresh timing clears selection, and explicit Slow here is exactly one undoable edit');
+    // This zone allows almost no turning, so no slower speed clears the problem: the panel says so and offers no zone.
+    await wait(() => evaluate(() => document.querySelector('.pp-problem')?.textContent.includes('Slowing down here won\u2019t fix this.')), 'planner-checked Slow here advice');
+    assert.equal(await evaluate(() => document.querySelectorAll('.pp-problem .pp-action').length), 0, 'Slow here is not offered when it cannot clear the problem');
+    await pointerClick('[aria-label="Clear selection"]'); await click('[aria-label="Save project"]');
+    assert.deepEqual(saved.paths[0],problemSource,'Checking Slow here never edits the source');
+    check('invalid drafts retain focus, pending geometry stays inspectable, fresh timing clears selection, and a problem slowing down cannot fix gets advice instead of a zone');
     // Undo starts asynchronous planning; opening against its held list may correctly be
     // refused when preflight renders the replacement. This proof owns the current list.
     await waitProblemsDisclosure(true, 'Undo restores current Problems before zone-tag dismissal proof');
@@ -1821,6 +1822,31 @@ app.whenReady().then(async () => {
     await pointerClick('[title^="Redo"]');
     await waitProblemsDisclosure(false, 'leave the repaired path without disclosure, menu, underlays or selected problem');
     check('timeline problem selection clears on replacement and never resurrects through actual Undo and Redo');
+
+    // The second of this path's four problems is a bend taken too fast, which slowing down does clear.
+    const bendPath = { ...structuredClone(repairPath), id: 'bend-path', name: 'Tight bend', headingMode: 'tangent', startVel: 2.28, goalVel: 0, targets: [], ranges: [],
+      constraints: { ...repairPath.constraints, maxVel: 4.2, maxAccel: 6.5, maxDecel: 6.5, maxAngVel: 540, maxAngAccel: 720, maxAngDecel: 720, maxCentripetalAccel: 1.46 },
+      waypoints: [[5.83, -2.94, 68.36, 5.99, -2.12], [5.94, 0.75, -175.24, 5.99, 1.17], [7.23, 2.81, -59.96, 7.67, 3.12], [6.91, 2.44, -140.18, 7.16, 2.66]].map(([x, y, theta, nx, ny]) => ({
+        ...structuredClone(repairPath.waypoints[0]), x, y, theta, prevC: { x: 2 * x - nx, y: 2 * y - ny }, nextC: { x: nx, y: ny } })) };
+    saved = { ...corpus, paths: [bendPath], routines: [], pathLinks: [], editor: { activePathId: bendPath.id } };
+    await win.loadFile(rendererHtml);
+    await wait(() => evaluate(() => document.querySelector('.library-pick[aria-current="true"] .library-name')?.textContent.includes('Tight bend')), 'bend fixture');
+    await waitProblemsDisclosure(true, 'bend problems are current');
+    await click('[aria-label="Save project"]');
+    const bendSource = structuredClone(saved.paths[0]), problemCount = () => evaluate(() => document.querySelectorAll('.pt svg g.pt-issue').length), bendProblems = await problemCount();
+    win.show(); win.focus(); win.webContents.focus();
+    await problemsPointerClick('aside.pp[aria-label="Properties"] button[aria-haspopup="menu"]');
+    await wait(async () => (await evaluate(inspectProblemsDisclosure)).open, 'Problems popover opens on the bend fixture');
+    await key('Home'); await key('Down'); await key('Enter');
+    await wait(() => evaluate(() => document.querySelector('.pp-problem .pp-action')?.textContent === 'Slow here'), 'Slow here offered once the planner finds a zone that works');
+    await pointerClick('.pp-problem .pp-action');
+    await wait(async () => await problemCount() === bendProblems - 1, 'Slow here clears its problem and adds none');
+    await waitProblemsDisclosure(true, 'the other bend problems stay current after Slow here');
+    await click('[aria-label="Save project"]');
+    assert.equal(saved.paths[0].ranges.length, bendSource.ranges.length + 1, 'Explicit Slow here adds one zone');
+    await pointerClick('[title^="Undo"]'); await click('[aria-label="Save project"]');
+    assert.deepEqual(saved.paths[0], bendSource, 'One Undo restores explicit Slow here');
+    check('Slow here is offered only when it works, clears its problem, and is exactly one undoable edit');
     saved = beforeRepair;
     win.setContentSize(1440, 900);
     await win.loadFile(rendererHtml);
