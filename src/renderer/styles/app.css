@@ -944,6 +944,7 @@ details[open]>summary::after{transform:translateY(-2px) rotate(45deg)}
 /* Max on a limit: the limit follows the selected robot's max. */
 .num-follow{flex:none;height:20px;margin:0 -4px 0 6px;padding:0 6px;border:1px solid var(--line-2);border-radius:var(--r-s);color:var(--txt-3);font:500 10px var(--ui);transition:background-color .12s,color .12s,border-color .12s}
 .num-follow[aria-pressed="true"]{border-color:var(--accent-line);background:var(--accent-soft);color:var(--txt)}
+.num-follow[aria-pressed="mixed"]{border-style:dashed;border-color:var(--accent-line);background:color-mix(in oklch,var(--accent-soft) 55%,transparent);color:var(--txt-2)}
 .numbox.capped .num-follow{border-color:color-mix(in oklch,var(--warn) 55%,transparent);color:var(--warn-txt)}
 @media(hover:hover){.num-follow:hover{background:var(--bg-3);color:var(--txt)}}
 .num-follow:focus-visible{outline:2px solid var(--focus);outline-offset:1px}

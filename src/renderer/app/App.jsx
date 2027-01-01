@@ -35,7 +35,7 @@ import { useProjectDeparture } from "../hooks/useProjectDeparture";
 import { AppUpdateDialog } from "../components/AppUpdateDialog";
 import { useAppUpdates } from "../components/useAppUpdates";
 import { RobotPage } from "../components/RobotPage";
-import { setFollowRobotMax } from "../../core/robotLimits";
+import { FOLLOWABLE_LIMITS, setFollowAllRobotMax, setFollowRobotMax } from "../../core/robotLimits";
 import { AppSettings } from "../components/AppSettings";
 import { DiagnosticBundleDialog } from "../components/DiagnosticBundleDialog";
 import { LibraryRail, referencingRoutines } from "../components/EditorLibrary";
@@ -344,11 +344,32 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   /** Under the field: the selection's properties beside the speed, time and command timeline. */
   function PathBand({ doc, derived, tl, problems, robot, actions, edit, timingHeld, ...props }) {
     const c = doc.constraints, ceilings = PM.limitCeilings(robot, doc);
-    // The boxes hold what the user typed. Planning uses the lower of that and the robot's limit, which the mark states.
+    const shownC = PM.shownConstraints ? PM.shownConstraints(c, robot, doc) : c;
+    const availableMax = FOLLOWABLE_LIMITS.filter((key) => Number.isFinite(ceilings[key]));
+    const followed = c.followRobotMax || [];
+    const followedCount = availableMax.filter((key) => followed.includes(key)).length;
+    const allAtMax = availableMax.length >= 2 && followedCount === availableMax.length;
+    const someAtMax = followedCount > 0 && !allAtMax;
+    const robotName = actions.followFor?.('maxVel')?.robotName;
+    const owner = robotName ? robotName + '\u2019s' : 'your robot\u2019s';
+    // The boxes hold what the user typed (or the robot's safer default while untouched). Planning uses the lower of that and the robot's limit, which the mark states.
     const limits = h('div', { className: 'pt-limits', key: doc.id },
-      h(UI.Num, { label: 'Speed', value: c.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, appDefault: appDefaultLimit(c, 'maxVel'), ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
-      h(UI.Num, { label: 'Acceleration', value: c.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), appDefault: appDefaultLimit(c, 'maxAccel'), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
-        onChange: (v) => actions.setConstraint({ maxAccel: v, maxDecel: v }) }));
+      h(UI.Num, { label: 'Speed', value: shownC.maxVel, unit: 'm/s', min: 0.1, max: PM.MAX_SPEED_LIMIT, ceiling: ceilings.maxVel, appDefault: appDefaultLimit(c, 'maxVel'), ceilingName: 'speed', follow: actions.followFor?.('maxVel'), onChange: (v) => actions.setConstraint({ maxVel: v }) }),
+      h(UI.Num, { label: 'Acceleration', value: shownC.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity), appDefault: appDefaultLimit(c, 'maxAccel'), ceilingName: 'acceleration', follow: actions.followFor?.('maxAccel'),
+        onChange: (v) => actions.setConstraint({ maxAccel: v, maxDecel: v }) }),
+      actions.setFollowAllMax && availableMax.length >= 2 && h('button', {
+        type: 'button',
+        className: 'num-follow max-all',
+        'aria-pressed': allAtMax ? true : someAtMax ? 'mixed' : false,
+        'aria-label': 'Max all: use ' + owner + ' full limits',
+        title: allAtMax
+          ? 'Go back to this path\u2019s own limits'
+          : someAtMax
+            ? 'Some limits are at ' + owner + ' max. Click to use all of ' + owner + ' full speed, acceleration, cornering and turning limits.'
+            : 'Use ' + owner + ' full speed, acceleration, cornering and turning limits. Turn it off to get this path\u2019s numbers back.',
+        onPointerDown: (event) => event.preventDefault(),
+        onClick: () => actions.setFollowAllMax(!allAtMax),
+      }, 'Max all'));
     return h('section', { className: 'path-band', 'aria-label': 'Path details' },
       h(PathPanel, { ...props, stale: props.stale || timingHeld, doc, derived, tl, robot, actions, problems, issue: problems.issue, issueStale: problems.stale,
         slowHere: problems.slowHere, onFixIssue: problems.onFix, onClearIssue: problems.onClear }),
@@ -1754,17 +1775,24 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }), [commit]);
     useEffect(() => { if (doc._selR != null) { select('cr', doc._selR); mutate((d) => { delete d._selR; return d; }); } }, [doc._selR]);
 
-    // Typing a limit fixes it: a limit that followed the robot's max stops following. A paired value (braking with
-    // acceleration) belongs to its follow key.
+    // Typing a limit fixes it: a limit that followed the robot's max or safer default stops following. A paired value
+    // (braking with acceleration) belongs to its follow key.
     const setConstraint = useCallback((patch) => commit((d) => {
       Object.assign(d.constraints, patch);
       const typed = new Set(Object.keys(patch).map((key) => key === 'maxDecel' ? 'maxAccel' : key === 'maxAngDecel' ? 'maxAngAccel' : key));
-      const kept = (d.constraints.followRobotMax || []).filter((key) => !typed.has(key));
-      if (kept.length) d.constraints.followRobotMax = kept; else delete d.constraints.followRobotMax;
+      const keptMax = (d.constraints.followRobotMax || []).filter((key) => !typed.has(key));
+      if (keptMax.length) d.constraints.followRobotMax = keptMax; else delete d.constraints.followRobotMax;
+      const keptDefault = (d.constraints.followRobotDefault || []).filter((key) => !typed.has(key));
+      if (keptDefault.length) d.constraints.followRobotDefault = keptDefault; else delete d.constraints.followRobotDefault;
       return d;
     }), [commit]);
+    const [maxAllEpoch, setMaxAllEpoch] = useState(0);
     // Following stores nothing new; stopping keeps the robot's current max as the fixed value (one Undo step either way).
     const setFollowMax = useCallback((key, on) => commit((d) => { d.constraints = setFollowRobotMax(d.constraints, key, on, PM.limitCeilings(projectRef.current.robot, d)); return d; }), [commit]);
+    const setFollowAllMax = useCallback((on) => {
+      setMaxAllEpoch((n) => n + 1);
+      commit((d) => { d.constraints = setFollowAllRobotMax(d.constraints, on, PM.limitCeilings(projectRef.current.robot, d)); return d; });
+    }, [commit]);
     const setDoc = useCallback((patch) => commit((d) => Object.assign(d, patch)), [commit]);
     const setRobot = useCallback((patch) => {
       setProject((pr) => ({ ...pr, robot: { ...pr.robot, ...patch } }));
@@ -1964,7 +1992,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const hi = derived.wpFrac && Number.isFinite(derived.wpFrac[i + 1]) ? derived.wpFrac[i + 1] : (i + 1) / Math.max(1, doc.waypoints.length - 1);
       addWaypoint(PM.pointAtFraction((lo + hi) / 2, pts), i, true);
     }, [addWaypoint, derived, doc.waypoints.length]);
-    const inspActions = { setFollowMax, followFor: (key) => ({ on: (doc.constraints.followRobotMax || []).includes(key), set: (on) => setFollowMax(key, on), robotName: robots.find((item) => item.selected)?.name }), setWp, toggleTheta, setHandleLen, setHandleDir, delWp, setTarget, delTarget, setMarker, delMarker, setRange, setRangeAnchor, delRange, setConstraint, setDoc, select, setTool,
+    const inspActions = { setFollowMax, setFollowAllMax, followFor: (key) => ({ on: (doc.constraints.followRobotMax || []).includes(key), defaulted: (doc.constraints.followRobotDefault || []).includes(key), set: (on) => setFollowMax(key, on), reset: maxAllEpoch, robotName: robots.find((item) => item.selected)?.name }), setWp, toggleTheta, setHandleLen, setHandleDir, delWp, setTarget, delTarget, setMarker, delMarker, setRange, setRangeAnchor, delRange, setConstraint, setDoc, select, setTool,
       addTargetMid, addMarkerMid, addRangeMid,
       setSegMeta, setSegmentHeadingMode, setSegmentLookAt, removeJiggle, faceWaypoint, duplicateWp, reversePath, canReversePath: reverseDistance != null && doc.waypoints.length >= 2, reorderWp, insertWp,
       setStop, setWait, setTurnInPlace, setTurnInPlaceMeta, setHeadingMode, lookAt, setPathLookAt, toggleDriveBackward, moveWpOrder,
@@ -2034,7 +2062,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (used) { alert('“' + used.name + '” is used by ' + referencingRoutines(routinesNow, used.id).map((candidate) => candidate.name).join(', ') + '. Change or remove those references before deleting the path.'); return false; }
       const pathLinks = (before.pathLinks || []).filter((link) => !removing.has(link.fromPathId) && !removing.has(link.toPathId));
       const paths = before.paths.filter((path) => !removing.has(path.id));
-      if (!paths.length) paths.push({ ...blankPath('New path'), waypoints: [] });
+      if (!paths.length) paths.push({ ...blankPath('New path', before.robot), waypoints: [] });
       const entry = commitProjectChange(before, { ...before, paths, pathLinks: pathLinks.length === (before.pathLinks || []).length ? before.pathLinks : pathLinks });
       setActiveIdx((a) => {
         const kept = paths.findIndex((path) => path.id === before.paths[a]?.id);

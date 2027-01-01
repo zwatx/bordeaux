@@ -326,20 +326,34 @@ const loadTransferEnvelopeCache = new WeakMap<object, {
   envelope: { accelMps2: number; decelMps2: number; cornerMps2: number };
 }>();
 
-// Use the robot envelope when creating a path. Existing numeric constraints
-// remain authored caps, including in older files without default provenance.
+/** Fraction of a robot's hard limits used as the starting default for new paths. */
+export const DEFAULT_LIMIT_SCALE = 0.8;
+/** Fallback defaults (matching DEFAULT_CONSTRAINTS) for a robot without a drivetrain model. */
+const BARE_ROBOT_DEFAULT_VEL_MPS = 4.2;
+const BARE_ROBOT_DEFAULT_ACCEL_MPS2 = 6.5;
+const BARE_ROBOT_DEFAULT_ANG_VEL_DEGPS = 540;
+const BARE_ROBOT_DEFAULT_ANG_ACCEL_DEGPS2 = 720;
+
+// Start new paths at 80% of the robot envelope so fresh paths track reliably on real hardware.
+// Existing numeric constraints stay authored caps, and Max / Max all still reach 100% of the physical envelope.
 export function robotDefaultConstraints(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
   const limits = robotHardLimits(robot);
-  if (!limits) return constraints;
+  if (!limits) {
+    const maxVel = Number.isFinite(robot.maxSpeed) && robot.maxSpeed > 0
+      ? robot.maxSpeed * DEFAULT_LIMIT_SCALE
+      : constraints.maxVel;
+    return { ...constraints, maxVel };
+  }
+  const maxAngAccel = limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE;
   return {
     ...constraints,
-    maxVel: limits.maxSpeedMps,
-    maxAccel: limits.maxAccelMps2,
-    maxDecel: limits.maxDecelMps2,
-    maxCentripetalAccel: limits.maxCornerAccelMps2,
-    maxAngVel: limits.maxAngularSpeedDegps,
-    maxAngAccel: limits.maxAngularAccelDegps2,
-    maxAngDecel: limits.maxAngularAccelDegps2,
+    maxVel: limits.maxSpeedMps * DEFAULT_LIMIT_SCALE,
+    maxAccel: limits.maxAccelMps2 * DEFAULT_LIMIT_SCALE,
+    maxDecel: limits.maxDecelMps2 * DEFAULT_LIMIT_SCALE,
+    maxCentripetalAccel: limits.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE,
+    maxAngVel: limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE,
+    maxAngAccel,
+    maxAngDecel: maxAngAccel,
   };
 }
 
@@ -380,8 +394,59 @@ export function followRobotLimits(constraints: PathConstraints, ceilings: LimitC
 }
 
 /**
+ * The path limits with each limit in `followRobotDefault` resolved to `robot`'s safer defaults (80% of the robot's
+ * hard limits). Without a drivetrain model, defaults match `defaultPathConstraints(robot)`.
+ */
+export function followRobotDefaultLimits(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
+  const followed = constraints.followRobotDefault;
+  if (!Array.isArray(followed) || !followed.length) return constraints;
+  const limits = robotHardLimits(robot);
+  const next = { ...constraints };
+  for (const key of followed) {
+    if (key === "maxVel") {
+      if (limits) next.maxVel = limits.maxSpeedMps * DEFAULT_LIMIT_SCALE;
+      else next.maxVel = Number.isFinite(robot.maxSpeed) && robot.maxSpeed > 0
+        ? robot.maxSpeed * DEFAULT_LIMIT_SCALE
+        : BARE_ROBOT_DEFAULT_VEL_MPS;
+    } else if (key === "maxAccel") {
+      if (limits) {
+        next.maxAccel = limits.maxAccelMps2 * DEFAULT_LIMIT_SCALE;
+        next.maxDecel = limits.maxDecelMps2 * DEFAULT_LIMIT_SCALE;
+      } else {
+        next.maxAccel = BARE_ROBOT_DEFAULT_ACCEL_MPS2;
+        next.maxDecel = BARE_ROBOT_DEFAULT_ACCEL_MPS2;
+      }
+    } else if (key === "maxCentripetalAccel") {
+      if (limits) next.maxCentripetalAccel = limits.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE;
+      else delete next.maxCentripetalAccel;
+    } else if (key === "maxAngVel") {
+      next.maxAngVel = limits
+        ? limits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE
+        : BARE_ROBOT_DEFAULT_ANG_VEL_DEGPS;
+    } else if (key === "maxAngAccel") {
+      const angAccel = limits
+        ? limits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE
+        : BARE_ROBOT_DEFAULT_ANG_ACCEL_DEGPS2;
+      next.maxAngAccel = angAccel;
+      next.maxAngDecel = angAccel;
+    }
+  }
+  return next;
+}
+
+/**
+ * Resolves limits that follow `robot`'s safer defaults (`followRobotDefault`) and/or full ceilings (`followRobotMax`).
+ * `followRobotMax` takes precedence when a key is in both, so turning Max all off restores untouched safer defaults.
+ */
+export function resolveRobotFollowedConstraints(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
+  const withDefaults = constraints.followRobotDefault?.length ? followRobotDefaultLimits(constraints, robot) : constraints;
+  return withDefaults.followRobotMax?.length ? followRobotLimits(withDefaults, robotLimitCeilings(robot)) : withDefaults;
+}
+
+/**
  * Turns following the robot's max on or off for one limit. Turning it off keeps the robot's current ceiling as the
- * fixed number (and its pair's, as followRobotLimits sets them); without a ceiling the stored number stays.
+ * fixed number (and its pair's, as followRobotLimits sets them) and removes it from `followRobotDefault`; without a
+ * ceiling the stored number stays.
  */
 export function setFollowRobotMax(constraints: PathConstraints, key: FollowableLimit, on: boolean, ceilings: LimitCeilings): PathConstraints {
   const current = Array.isArray(constraints.followRobotMax) ? constraints.followRobotMax : [];
@@ -390,28 +455,53 @@ export function setFollowRobotMax(constraints: PathConstraints, key: FollowableL
   const { followRobotMax: _old, ...rest } = constraints;
   // Off: the limit (and its pair) becomes fixed at what it planned at while following.
   const { followRobotMax: _key, ...fixed } = on ? { ...rest, followRobotMax: [] } : followRobotLimits({ ...rest, followRobotMax: [key] }, ceilings);
+  if (!on && Array.isArray(fixed.followRobotDefault)) {
+    const keptDefaults = fixed.followRobotDefault.filter((item) => item !== key);
+    if (keptDefaults.length) fixed.followRobotDefault = keptDefaults;
+    else delete fixed.followRobotDefault;
+  }
   return followRobotMax.length ? { ...fixed, followRobotMax } : fixed;
 }
 
-/** followRobotLimits with the ceilings of `robot`, computed only when a limit follows it. */
+/**
+ * Turns following the robot's max on or off for every limit that has a finite ceiling on the robot.
+ * Turning all off leaves the stored numbers and `followRobotDefault` untouched so the path returns
+ * to its safer defaults or whatever the user typed.
+ */
+export function setFollowAllRobotMax(constraints: PathConstraints, on: boolean, ceilings: LimitCeilings): PathConstraints {
+  const available = FOLLOWABLE_LIMITS.filter((key) => Number.isFinite(ceilings[key]));
+  if (!available.length) return constraints;
+  const current = Array.isArray(constraints.followRobotMax) ? constraints.followRobotMax : [];
+  const availableSet = new Set(available);
+  const followRobotMax = on
+    ? FOLLOWABLE_LIMITS.filter((key) => availableSet.has(key) || current.includes(key))
+    : [];
+  if (followRobotMax.length === current.length && followRobotMax.every((key, index) => key === current[index])) {
+    return constraints;
+  }
+  const { followRobotMax: _old, ...rest } = constraints;
+  return followRobotMax.length ? { ...rest, followRobotMax } : rest;
+}
+
+/** Resolves any limits that follow `robot`'s safer defaults or full ceilings. */
 function followedLimits(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
-  return constraints.followRobotMax?.length ? followRobotLimits(constraints, robotLimitCeilings(robot)) : constraints;
+  return resolveRobotFollowedConstraints(constraints, robot);
 }
 
 /** The limits planning uses for a path on `robot` (its planning robot): followed limits at the robot's max, the rest capped by it. */
 export function effectivePathConstraints(constraints: PathConstraints, robot: RobotConfig): PathConstraints {
   const authored = followedLimits(constraints, robot);
-  const limits = robotDefaultConstraints(authored, robot);
-  if (limits === authored) return authored;
+  const limits = robotHardLimits(robot);
+  if (!limits) return authored;
   return {
     ...authored,
-    maxVel: Math.min(authored.maxVel, limits.maxVel),
-    maxAccel: Math.min(authored.maxAccel, limits.maxAccel),
-    maxDecel: Math.min(authored.maxDecel ?? authored.maxAccel, limits.maxDecel),
-    maxCentripetalAccel: Math.min(authored.maxCentripetalAccel ?? authored.maxAccel, limits.maxCentripetalAccel!),
-    maxAngVel: Math.min(authored.maxAngVel, limits.maxAngVel),
-    maxAngAccel: Math.min(authored.maxAngAccel, limits.maxAngAccel),
-    maxAngDecel: Math.min(authored.maxAngDecel || authored.maxAngAccel, limits.maxAngDecel!),
+    maxVel: Math.min(authored.maxVel, limits.maxSpeedMps),
+    maxAccel: Math.min(authored.maxAccel, limits.maxAccelMps2),
+    maxDecel: Math.min(authored.maxDecel ?? authored.maxAccel, limits.maxDecelMps2),
+    maxCentripetalAccel: Math.min(authored.maxCentripetalAccel ?? authored.maxAccel, limits.maxCornerAccelMps2),
+    maxAngVel: Math.min(authored.maxAngVel, limits.maxAngularSpeedDegps),
+    maxAngAccel: Math.min(authored.maxAngAccel, limits.maxAngularAccelDegps2),
+    maxAngDecel: Math.min(authored.maxAngDecel || authored.maxAngAccel, limits.maxAngularAccelDegps2),
   };
 }
 

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { getPlanner } from "../src/core/planners";
 import { blankPath, buildWaypoints, createDemoProject, DEFAULT_CONSTRAINTS } from "../src/core/project/defaults";
-import { effectivePathConstraints, robotHardLimits } from "../src/core/robotLimits";
+import {
+  DEFAULT_LIMIT_SCALE,
+  effectivePathConstraints,
+  robotHardLimits,
+  robotLimitCeilings,
+  setFollowAllRobotMax,
+} from "../src/core/robotLimits";
 // @ts-expect-error The production preview engine is an intentional JavaScript module.
 import { PM as RendererPM } from "../src/renderer/lib/pathMath";
 
@@ -57,15 +63,30 @@ describe("robot hard limits", () => {
     expect(Math.max(...constrained.samples.map((sample) => sample.velocityMps))).toBeLessThanOrEqual(0.3501);
   });
 
-  it("initializes new paths from the configured robot without arbitrary default caps", () => {
+  it("initializes new paths with safer headroom below the configured robot while Max reaches the full envelope", () => {
     const project = physicalRobot();
     project.robot.driveModel!.wheelFrictionCoefficient = 1.2;
     const path = blankPath("Robot defaults", project.robot);
     const hardLimits = robotHardLimits(project.robot)!;
-    expect(path.constraints.maxAccel).toBe(hardLimits.maxAccelMps2);
+    expect(path.constraints.maxVel).toBeCloseTo(hardLimits.maxSpeedMps * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxAccel).toBeCloseTo(hardLimits.maxAccelMps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxDecel).toBeCloseTo(hardLimits.maxDecelMps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxCentripetalAccel).toBeCloseTo(hardLimits.maxCornerAccelMps2 * DEFAULT_LIMIT_SCALE, 9);
     expect(path.constraints.maxAccel).toBeGreaterThan(DEFAULT_CONSTRAINTS.maxAccel);
-    expect(path.constraints.maxAngAccel).toBe(hardLimits.maxAngularAccelDegps2);
+    expect(path.constraints.maxAngVel).toBeCloseTo(hardLimits.maxAngularSpeedDegps * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxAngAccel).toBeCloseTo(hardLimits.maxAngularAccelDegps2 * DEFAULT_LIMIT_SCALE, 9);
+    expect(path.constraints.maxAngDecel).toBeCloseTo(path.constraints.maxAngAccel, 9);
     expect(effectivePathConstraints(path.constraints, project.robot)).toEqual(path.constraints);
+
+    const atMax = setFollowAllRobotMax(path.constraints, true, robotLimitCeilings(project.robot));
+    const effectiveMax = effectivePathConstraints(atMax, project.robot);
+    expect(effectiveMax.maxVel).toBeCloseTo(hardLimits.maxSpeedMps, 9);
+    expect(effectiveMax.maxAccel).toBeCloseTo(hardLimits.maxAccelMps2, 9);
+    expect(effectiveMax.maxDecel).toBeCloseTo(hardLimits.maxDecelMps2, 9);
+    expect(effectiveMax.maxCentripetalAccel).toBeCloseTo(hardLimits.maxCornerAccelMps2, 9);
+    expect(effectiveMax.maxAngVel).toBeCloseTo(hardLimits.maxAngularSpeedDegps, 9);
+    expect(effectiveMax.maxAngAccel).toBeCloseTo(hardLimits.maxAngularAccelDegps2, 9);
+    expect(effectiveMax.maxAngDecel).toBeCloseTo(hardLimits.maxAngularAccelDegps2, 9);
   });
 
   it("preserves each authored cap while tightening higher values to the robot envelope", () => {
