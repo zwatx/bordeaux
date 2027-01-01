@@ -932,4 +932,118 @@ describe("bounded-g2 curve smoothing and the 6 short-leg Round-3 cases", () => {
       expect(Math.hypot(distA[i].x - distB[i].x, distA[i].y - distB[i].y)).toBe(0);
     }
   });
+
+  it("Round-2 regressions: collocation gap Fréchet, small positive part radius, sub-micron aim, wall margin, bounded-G2 disjoint-cap continuity, and tangent endpoint preflight", () => {
+    const robot = newRobot();
+
+    // 1) Discontinuous collocation endpoint residual must be accounted for in reverse & Fréchet bounds
+    const straightPoly = [{
+      points: [
+        { x: 0, y: 0, s: 0, tx: 1, ty: 0, nx: 0, ny: 1 },
+        { x: 0.05095, y: 0, s: 0.05095, tx: 1, ty: 0, nx: 0, ny: 1 },
+        { x: 0.1019, y: 0, s: 0.1019, tx: 1, ty: 0, nx: 0, ny: 1 },
+      ],
+      epsCurveM: 0,
+    }];
+    const discKnots = [
+      { t: 0.0, s: 0.0, x: 0.0, y: 0.0, h: 0, vx: 0.5, vy: 0, omega: 0, ax: 0, ay: 0, alpha: 0 },
+      { t: 0.1, s: 0.0519, x: 0.0519, y: 0.0, h: 0, vx: 0.5, vy: 0, omega: 0, ax: 0, ay: 0, alpha: 0 },
+      { t: 0.2, s: 0.1019, x: 0.1019, y: 0.0, h: 0, vx: 0.5, vy: 0, omega: 0, ax: 0, ay: 0, alpha: 0 },
+    ];
+    const discDev = evaluateContinuousCurveDeviation(discKnots, [0, 2], straightPoly, [0.0005]);
+    expect(discDev.maxRevM).toBeGreaterThanOrEqual(0.000949);
+    expect(discDev.maxFrechetM).toBeGreaterThanOrEqual(0.000949);
+
+    // 2a) Positive part radius 0.05 mm must NOT inherit zero-radius 0.5 mm equality tolerance
+    const pStraight = makePath([
+      { x: -1, y: 0, theta: 0 },
+      { x: 1, y: 0, theta: 0 },
+    ], robot, "80%");
+    const resSmallPart = solveGeneratePrototype({
+      path: pStraight,
+      robot,
+      options: {
+        obstacles: { enabled: false },
+        rules: [{
+          kind: "keepPartNearPoint",
+          label: "Tiny positive radius",
+          partOffsetM: { x: 0, y: 0 },
+          targetM: { x: -1, y: 0.0004 },
+          maxRadiusM: 0.00005,
+          startWaypoint: 0,
+          endWaypoint: 0,
+        }],
+      },
+    });
+    expect(resSmallPart.ok).toBe(false);
+
+    // 2b) Aim target 0.5 um behind robot must return ~180 deg error (never 0 deg) and fail
+    const resMicroAim = solveGeneratePrototype({
+      path: pStraight,
+      robot,
+      options: {
+        obstacles: { enabled: false },
+        rules: [{
+          kind: "aimPartAtPoint",
+          label: "Sub-micron rear target",
+          targetM: { x: -1.0000005, y: 0 },
+          toleranceRad: (2 * Math.PI) / 180,
+          startWaypoint: 0,
+          endWaypoint: 0,
+        }],
+      },
+    });
+    expect(resMicroAim.ok).toBe(false);
+    expect(resMicroAim.aimRuleMaxErrDeg[0]).toBeGreaterThan(170);
+
+    // 2c) Field perimeter wall clearance must enforce clearanceMarginM (6 mm < 10 mm must fail)
+    const pNearWall = makePath([
+      { x: -1, y: 3.5955, theta: 0 },
+      { x: 1, y: 3.5955, theta: 0 },
+    ], robot, "80%");
+    const resWall = solveGeneratePrototype({
+      path: pNearWall,
+      robot,
+      options: {
+        obstacles: { enabled: true, clearanceMarginM: 0.01 },
+      },
+    });
+    expect(resWall.ok).toBe(false);
+    expect(resWall.routeSafetyValid).toBe(false);
+
+    // 3) sampleBoundedG2 must be continuous across the disjoint curvature-cap boundary (was 20 mm jump)
+    const mkCapBoundary = (ctrlY: number) => {
+      const p = makePath([
+        { x: -1, y: 0, theta: 0 },
+        { x: 0, y: 0, theta: 0, thetaOn: false },
+        { x: 2, y: 0, theta: 0 },
+      ], robot, "80%");
+      p.waypoints[0].nextC = { x: -2 / 3, y: 0 };
+      p.waypoints[1].prevC = { x: -1 / 3, y: 0 };
+      p.waypoints[1].nextC = { x: 1 / 3, y: 0 };
+      p.waypoints[2].prevC = { x: 1, y: ctrlY };
+      return p.waypoints;
+    };
+    const bBelow = sampleBoundedG2(mkCapBoundary(1.157407407407407 - 1e-9), 100);
+    const bAbove = sampleBoundedG2(mkCapBoundary(1.157407407407407 + 1e-9), 100);
+    let maxCapJump = 0;
+    for (let i = 0; i < bBelow.pts.length; i += 1) {
+      maxCapJump = Math.max(maxCapJump, Math.hypot(bBelow.pts[i].x - bAbove.pts[i].x, bBelow.pts[i].y - bAbove.pts[i].y));
+    }
+    expect(maxCapJump).toBeLessThan(1e-6);
+
+    // 4) Endpoint preflight must not reject a feasible tangent-heading endpoint whose ignored theta=45 would clip the wall
+    const pTanWall = makePath([
+      { x: -1, y: 3.5, theta: 45, thetaOn: false },
+      { x: 1, y: 3.5, theta: 0 },
+    ], robot, "80%");
+    pTanWall.waypoints[0].segmentHeadingMode = "tangent";
+    const resTanWall = solveGeneratePrototype({
+      path: pTanWall,
+      robot,
+      options: { obstacles: { enabled: true } },
+    });
+    expect(resTanWall.ok).toBe(true);
+    expect(resTanWall.failureKind).toBeUndefined();
+  });
 });

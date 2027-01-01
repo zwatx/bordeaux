@@ -492,13 +492,13 @@ function runCoreSolve(
   for (const pr of pointRules) {
     const k0 = wpNode[pr.startWaypoint];
     const k1 = wpNode[pr.endWaypoint ?? pr.startWaypoint];
-    const isExact = pr.maxRadiusM <= 1e-4;
+    const isExact = pr.maxRadiusM <= 0;
     if (isExact) {
       for (let k = k0; k <= k1; k += 1) {
         exactPointEqs.push({ k, rx: pr.partOffsetM.x, ry: pr.partOffsetM.y, tx: pr.targetM.x, ty: pr.targetM.y });
       }
     } else {
-      const rEff = Math.max(0.0008, pr.maxRadiusM - Math.min(0.003, 0.08 * pr.maxRadiusM));
+      const rEff = Math.max(1e-6, pr.maxRadiusM - Math.min(0.003, 0.08 * pr.maxRadiusM));
       const invR2 = 1 / (rEff * rEff);
       for (let k = k0; k <= k1; k += 1) {
         nodePointCons.push({ k, rx: pr.partOffsetM.x, ry: pr.partOffsetM.y, tx: pr.targetM.x, ty: pr.targetM.y, invR2 });
@@ -2789,10 +2789,10 @@ export function solveGeneratePrototype(input: GeneratePrototypeInput): GenerateP
         }
       }
     }
-    // Verify continuous KeepPartNearPoint rules (strict <= req for finite radius; explicit 0.5 mm equality tolerance for 0 m)
+    // Verify continuous KeepPartNearPoint rules (strict <= req for any positive radius; explicit 0.5 mm equality tolerance only for 0 m)
     for (let pi = 0; pi < pointRules.length; pi += 1) {
       const req = pointRules[pi].maxRadiusM;
-      const lim = req <= 1e-4 ? 5e-4 : req;
+      const lim = req <= 0 ? 5e-4 : req;
       if (cert.partRuleMaxDistM[pi] > lim) {
         return {
           ok: false,

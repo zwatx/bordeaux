@@ -187,21 +187,11 @@ function computeBoundedG2JointLifts(waypoints: readonly Waypoint[]): {
     const maxDaIn = (BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC * lIn) / QUINTIC_ENDPOINT_PEAK;
     const maxDaOut = (BOUNDED_G2_MAX_ENDPOINT_LIFT_FRAC * lOut) / QUINTIC_ENDPOINT_PEAK;
 
-    const dkIn = maxDaIn / sIn2;
-    const dkOut = maxDaOut / sOut2;
-    const lo = Math.max(kIn - dkIn, kOut - dkOut);
-    const hi = Math.min(kIn + dkIn, kOut + dkOut);
-
-    let dAnIn: number;
-    let dAnOut: number;
-    if (lo <= hi) {
-      const kSafe = clampNum(kJoint, lo, hi);
-      dAnIn = (kSafe - kIn) * sIn2;
-      dAnOut = (kSafe - kOut) * sOut2;
-    } else {
-      dAnIn = clampNum((kJoint - kIn) * sIn2, -maxDaIn, maxDaIn);
-      dAnOut = clampNum((kJoint - kOut) * sOut2, -maxDaOut, maxDaOut);
-    }
+    // Globally continuous (Lipschitz, branch-free): exact G2 whenever kJoint fits both span caps,
+    // and monotonically bounded toward kJoint without ever distorting a long span to chase an
+    // unachievable short-span curvature when either cap saturates.
+    const dAnIn = clampNum((kJoint - kIn) * sIn2, -maxDaIn, maxDaIn);
+    const dAnOut = clampNum((kJoint - kOut) * sOut2, -maxDaOut, maxDaOut);
 
     endDeltaAn[i - 1] = wRamp * dAnIn;
     startDeltaAn[i] = wRamp * dAnOut;
@@ -223,8 +213,8 @@ function computeBoundedG2JointLifts(waypoints: readonly Waypoint[]): {
  * 3. Scale-invariant C^1 smoothstep ramp on [0, 1e-3 * min(lIn, lOut)] for joint lifts,
  *    removing both geometry.ts's speed^2 > 1e-9 cliff and any hard zero-handle step.
  *
- * Exact G2 when both span caps overlap; smooth G1 and strictly bounded otherwise; bit-for-bit reversal-symmetric
- * and scale-invariant. Non-Bezier segments delegate to legacy sampleGeometry.
+ * Exact G2 whenever kJoint fits both span caps; smooth G1, globally continuous, and strictly bounded otherwise;
+ * bit-for-bit reversal-symmetric and scale-invariant. Non-Bezier segments delegate to legacy sampleGeometry.
  */
 export function sampleBoundedG2(
   waypoints: readonly Waypoint[],
@@ -1031,12 +1021,14 @@ export function evaluateContinuousCurveDeviation(
     const denseGen: DrawnPolylinePoint[] = [];
     const denseGenEdgeSag: number[] = [];
     let maxGenSagM = 0;
+    let maxJumpHalfM = 0;
 
     // Seed segFwdLower from collocation nodes + midpoints first so non-binding intervals prune in 1 eval
     for (let k = k0; k <= k1; k += 1) {
       const p = collocationSamples[k];
       const d = Math.sqrt(closestOnPolyline(poly, p.x, p.y, 0, poly.length - 1).d2);
       if (d - epsCurveM > segFwdLower) segFwdLower = d - epsCurveM;
+      if (d + epsCurveM > segFwdUpper) segFwdUpper = d + epsCurveM;
     }
 
     for (let k = k0; k < k1; k += 1) {
@@ -1067,6 +1059,16 @@ export function evaluateContinuousCurveDeviation(
           s: 0, tx: 1, ty: 0, nx: 0, ny: 1,
         });
         denseGenEdgeSag.push(subSag);
+      }
+      // Explicitly record any nonzero integrated kinematic endpoint gap [pEnd, b] and charge its exact
+      // half-gap distance 0.5 * jumpM on the bridge edge and Fréchet bound (never assume C0 continuity).
+      const endX = a.x + a.vx * dt + 0.5 * ax * dt * dt;
+      const endY = a.y + a.vy * dt + 0.5 * ay * dt * dt;
+      const jumpM = Math.hypot(b.x - endX, b.y - endY);
+      if (jumpM > 1e-12) {
+        denseGen.push({ x: endX, y: endY, s: 0, tx: 1, ty: 0, nx: 0, ny: 1 });
+        denseGenEdgeSag.push(0.5 * jumpM);
+        if (0.5 * jumpM > maxJumpHalfM) maxJumpHalfM = 0.5 * jumpM;
       }
     }
     const endNode = collocationSamples[k1];
@@ -1126,12 +1128,14 @@ export function evaluateContinuousCurveDeviation(
     }
 
     // Independent continuous Fréchet distance upper bound (exact Alt & Godau Free-Space Diagram)
-    // certifying monotone ordered correspondence on BOTH C1 collocation and exported piecewise-linear paths.
+    // certifying monotone ordered correspondence on BOTH collocation (accounting for sag + kinematic gap)
+    // and exported piecewise-linear paths.
+    const collocMarginM = epsCurveM + maxGenSagM + maxJumpHalfM;
     const frechetColloc = certifyContinuousFrechetUpperBound(
       poly,
       denseGen,
-      epsCurveM + maxGenSagM,
-      Math.max(0, segFwdLower - epsCurveM - maxGenSagM),
+      collocMarginM,
+      Math.max(0, segFwdLower - collocMarginM),
       Math.max(segFwdUpper, segRevUpper, limNum ?? 0.05),
       2e-4,
     );

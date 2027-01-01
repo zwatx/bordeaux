@@ -3,6 +3,7 @@ import { minimumBusVoltage, predictBus } from "../../electricalPower";
 import { buildModuleForces, type ModuleForcesN } from "../../export/moduleForces";
 import { assertSubdivisionKeepsMotion, densifyRobotSamples } from "../../export/robotSamples";
 import { wrapRadians } from "../../math/angles";
+import { FIELD_X_MAX, FIELD_X_MIN, FIELD_Y_MAX, FIELD_Y_MIN } from "../../math/fieldBounds";
 import type { PathDoc, PlannerResult, RobotConfig, TrajectorySample } from "../../types";
 import { spansOverLookAtPoint } from "../headingTransitions";
 import { buildCanonicalPathState } from "../pathState";
@@ -508,7 +509,7 @@ export function certifyAimRulesContinuous(
       const dx = rule.targetM.x - px;
       const dy = rule.targetM.y - py;
       const rM = Math.hypot(dx, dy);
-      if (rM < 1e-6) return { errRad: 0, rM: 0 };
+      if (rM <= 1e-15) return { errRad: Math.PI, rM: 0 };
       const desired = Math.atan2(dy, dx);
       return { errRad: Math.abs(wrapRadians(h + yawOff - desired)), rM };
     };
@@ -648,13 +649,24 @@ function certifyEuclideanClearanceSweep(
   const obsList = obstacleModel.obstacles;
   const R = obstacleModel.radius;
   const poseMinClr = (x: number, y: number, h: number): number => {
+    const co = Math.cos(h);
+    const sn = Math.sin(h);
     let best = Number.POSITIVE_INFINITY;
+    for (let vi = 0; vi < verts.length; vi += 1) {
+      const vx = x + co * verts[vi].x - sn * verts[vi].y;
+      const vy = y + sn * verts[vi].x + co * verts[vi].y;
+      const wc = Math.min(vx - FIELD_X_MIN, FIELD_X_MAX - vx, vy - FIELD_Y_MIN, FIELD_Y_MAX - vy);
+      if (wc < best) best = wc;
+    }
     for (let oi = 0; oi < obsList.length; oi += 1) {
       const c = rotatedFootprintBoxClearance(x, y, h, verts, obsList[oi]).clearanceM;
       if (c < best) best = c;
     }
     return best;
   };
+  if (poseMinClr(a.x, a.y, a.headingRad) < minClearanceM || poseMinClr(b.x, b.y, b.headingRad) < minClearanceM) {
+    return "collision";
+  }
   const dTotal = Math.hypot(b.x - a.x, b.y - a.y) + R * Math.abs(wrapRadians(b.headingRad - a.headingRad));
   const dh = wrapRadians(b.headingRad - a.headingRad);
   const stack: [number, number][] = [[0, 1]];
@@ -808,8 +820,8 @@ export function certifyGeneratedTrajectory(
     if (safety) {
       routeSafetyValid = false;
       routeSafetyMessage = safety.message;
-    } else if (obstacleModel && obstacleModel.obstacles.length > 0 && (clearanceMarginM > 1e-6 || obstacleModel.hasExtraBoxes)) {
-      // Strict Euclidean 1-Lipschitz continuous clearance certification (full clearanceMarginM, all extraBoxes)
+    } else if (obstacleModel && (clearanceMarginM > 1e-6 || (obstacleModel.hasExtraBoxes && obstacleModel.obstacles.length > 0))) {
+      // Strict Euclidean 1-Lipschitz continuous clearance certification (field walls + all obstacle boxes)
       const reqClr = Math.max(0, clearanceMarginM);
       const budget = { remaining: 65_536 };
       for (let i = 1; i < built.bordeauxSamples.length; i += 1) {

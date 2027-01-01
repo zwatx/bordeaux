@@ -1,6 +1,7 @@
 import { officialToAppRect, REBUILT_2026_FIELD } from "../../field/rebuilt2026";
 import { FIELD_H, FIELD_X_MAX, FIELD_X_MIN, FIELD_Y_MAX, FIELD_Y_MIN } from "../../math/fieldBounds";
 import type { ControlPoint, PathDoc, RobotConfig } from "../../types";
+import { segmentHeadingLaws } from "../headingTransitions";
 import { routeFieldModel, routeLineClear, type RouteFieldModel, type RouteObstacle } from "../routeSafety";
 import type { GenerateObstacleBox } from "./types";
 
@@ -289,11 +290,15 @@ export function findBlockedWaypoint(
 ): { waypoint: number; obstacle: string; tooTall?: boolean } | null {
   const verts = model.vertices;
   const rInscribed = footprintInscribedRadius(verts);
+  const segCount = pathDoc.waypoints.length - 1;
+  const laws = segCount > 0 ? segmentHeadingLaws(pathDoc, false) : [];
 
   for (let w = 0; w < pathDoc.waypoints.length; w += 1) {
     if (freePositions.has(w)) continue;
     const wp = pathDoc.waypoints[w];
-    const fixedH = w === 0 || w === pathDoc.waypoints.length - 1 || Boolean(wp.thetaOn);
+    const fixedH = (w === 0 && !(laws[0] === "tangent" && wp.thetaOn === false))
+      || (w === pathDoc.waypoints.length - 1 && !(laws[segCount - 1] === "tangent" && wp.thetaOn === false))
+      || Boolean(wp.thetaOn);
     if (fixedH) {
       const h = (wp.theta * Math.PI) / 180;
       const co = Math.cos(h);
