@@ -17,7 +17,7 @@ import { createStarterProject, defaultPathConstraints } from "../../core/project
 import { PROJECT_NAME_RULE, isPortableProjectName } from "../../core/project/projectName";
 import { MAX_FILE_NAME_BYTES, portableFileStem } from "../../core/portableFileName";
 import { PROJECT_WORKSPACE_FILE, decodeWorkspace, projectDocuments, workspaceContents, type FolderState } from "../../core/project/folderLayout";
-import { buildPathExports, exportCollisions, noteReplacedFiles, settlePathExports, type PathExportReport } from "../../core/export/pathExports";
+import { buildPathExports, exportCollisions, noteReplacedFiles, pathsToExport, settlePathExports, type PathExportReport } from "../../core/export/pathExports";
 import { binaryFileName, buildRobotBinary, type BinaryBindings } from "../../core/export/robotBinary";
 import { decodeCommandsFile } from "../../core/export/commandsFile";
 import { bdxBindingsFromDefinitions } from "../../core/export/bdxBindings";
@@ -100,7 +100,14 @@ function freeName(name: string, taken: readonly string[]): string {
   return candidate;
 }
 
-const exportablePaths = (project: BordeauxProject) => project.paths.filter((path) => path.exportable !== false && path.waypoints.length >= 2);
+/** The path each BDX Bordeaux last wrote holds, by its SHA-256. A project saved before this was recorded goes by file name. */
+function generatedPathIds(state: FolderState | null): Record<string, string> {
+  const named = new Map(state?.project.paths.map((path) => [`Paths/${binaryFileName(path.name)}`, path.id]));
+  return Object.fromEntries(Object.entries(state?.generatedFiles ?? {}).flatMap(([file, sha256]) => {
+    const id = state?.generatedPaths?.[sha256] ?? named.get(file);
+    return id ? [[sha256, id]] : [];
+  }));
+}
 
 function download(fileName: string, bytes: Uint8Array) {
   const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "application/octet-stream" }));
@@ -123,8 +130,6 @@ export function createSystemcoreHost() {
   let info: Promise<ServerInfo> | null = null;
   let confirmedDirectory: string | undefined;
   let current: Opened | null = null;
-  // Which path each BDX on the robot holds, by file. The page can't read those files back, so on opening it goes by name.
-  const holders = new Map<string, string>();
   // A save whose reply was lost, and whether it reached the robot is still unknown.
   let unconfirmed: Opened | null = null;
   // Save and autosave run one at a time, in call order, so each commit sees the previous one's workspace.
@@ -184,11 +189,6 @@ export function createSystemcoreHost() {
     await request("/api/settings", { lastProject: name });
     // Last: a failed open leaves the earlier project on screen, and its next save must not land in this folder.
     current = { name, state, workspaceSha256: workspace.sha256 };
-    holders.clear();
-    for (const path of state.project.paths) {
-      const file = `Paths/${binaryFileName(path.name)}`;
-      if (state.generatedFiles?.[file]) holders.set(file, path.id);
-    }
     return { project: { ...state.project, name }, location: where };
   }
 
@@ -223,11 +223,11 @@ export function createSystemcoreHost() {
     const removes = Object.entries(previous?.files ?? {}).filter(([file]) => !(file in files)).map(([file, sha256]) => ({ file, sha256 }));
 
     let generatedFiles = previous?.generatedFiles, bdxCount: number | undefined, exportError: string | undefined, exportReport: PathExportReport | undefined;
-    const building = new Map<string, string>();
+    const building = new Map<string, { id: string; name: string }>(), generatedPaths = generatedPathIds(previous);
     if (options.bdx) {
       try {
         const used = await bindings();
-        const { files: built, report } = settlePathExports(canonical, buildPathExports(canonical, exportablePaths(canonical).map((path) => path.id), used));
+        const { files: built, report } = settlePathExports(canonical, buildPathExports(canonical, pathsToExport(canonical, new Set(Object.values(generatedPaths))), used));
         const next = Object.fromEntries(built.map((item) => [`Paths/${item.fileName}`, item.sha256]));
         // Like the sources, each BDX names the bytes Bordeaux last wrote there, so the server keeps any other file.
         writes.push(...built.map((item) => ({ file: `Paths/${item.fileName}`, base64: base64(item.bytes),
@@ -241,15 +241,18 @@ export function createSystemcoreHost() {
           removes.push(...earlier.map(([file, sha256]) => ({ file, sha256 })));
           generatedFiles = next;
         }
-        if (!create) noteReplacedFiles(report, built, (fileName) => holders.get(`Paths/${fileName}`));
-        for (const item of built) building.set(`Paths/${item.fileName}`, item.id);
+        noteReplacedFiles(report, built, (fileName) => generatedPaths[previous?.generatedFiles?.[`Paths/${fileName}`] ?? ""]);
+        for (const item of built) {
+          building.set(`Paths/${item.fileName}`, { id: item.id, name: canonical.paths.find((path) => path.id === item.id)!.name });
+          generatedPaths[item.sha256] = item.id;
+        }
         bdxCount = built.length; exportReport = report;
       } catch (error) {
         exportError = error instanceof Error ? error.message : String(error);
       }
     }
     const state: FolderState = { format: "bordeaux-folder/1", projectPath: where.projectPath, project: canonical, files,
-      documentFiles: Object.fromEntries(documents.map((document) => [document.key, document.file])), ...(generatedFiles ? { generatedFiles } : {}) };
+      documentFiles: Object.fromEntries(documents.map((document) => [document.key, document.file])), ...(generatedFiles ? { generatedFiles, generatedPaths } : {}) };
     const workspace = workspaceContents(state);
     const committed = await commit({
       name, create, expectedWorkspaceSha256: create ? null : current!.workspaceSha256, writes, removes, workspace }).catch((error) => {
@@ -272,12 +275,12 @@ export function createSystemcoreHost() {
         name, create: false, expectedWorkspaceSha256: committed.workspaceSha256, writes: [], removes: [], workspace: workspaceContents(corrected) });
       current = { name, state: corrected, workspaceSha256: recorded.workspaceSha256 };
     }
-    if (create) holders.clear();
-    for (const [file, id] of building) if (!kept.includes(file)) holders.set(file, id);
     if (exportReport) {
-      // A file the robot kept was not exported, so the report can't count it or say what it hits.
-      const refused = new Set([...building].filter(([file]) => kept.includes(file)).map(([, id]) => id));
-      exportReport = { ...exportReport, exported: exportReport.exported - refused.size, collisions: exportReport.collisions.filter((item) => !refused.has(item.id)),
+      // A file the robot kept was not exported, so the report names its path as left out.
+      const refused = [...building].filter(([file]) => kept.includes(file)).map(([file, { id, name }]) => ({ id, name, routines: [],
+        reason: `${file.slice("Paths/".length)} on the robot isn't the file Bordeaux saved, so it was left as it is.` }));
+      exportReport = { ...exportReport, exported: exportReport.exported - refused.length, leftOut: [...exportReport.leftOut, ...refused],
+        collisions: exportReport.collisions.filter((item) => !refused.some((path) => path.id === item.id)),
         ...(exportReport.replaced ? { replaced: exportReport.replaced.filter((item) => !kept.includes(item.file)) } : {}) };
     }
     if (kept.length && !exportError) {

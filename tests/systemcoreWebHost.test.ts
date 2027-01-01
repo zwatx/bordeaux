@@ -76,8 +76,20 @@ describe("SystemCore web host", () => {
     expect(commit.writes.map((item: { file: string }) => item.file)).not.toContain("Paths/Right.bdx");
     expect(Object.keys(JSON.parse(commit.workspace).generatedFiles)).toEqual(["Paths/Left.bdx", "Paths/Right.bdx"]);
     // The broken path gives up its name to a good one, whose file then takes the place of its last good export.
-    right.name = "Broken"; project.paths[0].name = "Right";
+    right.name = "Broken"; project.paths[0].name = "Between";
+    await host.autosaveProject(project);
+    // Reopening keeps what each file holds, even though no path has that name any more.
+    await host.openRecentProjectById("Mine"); project.paths[0].name = "Right";
     expect(await host.saveProject(project, false)).toMatchObject({ exportReport: { exported: 1, replaced: [{ file: "Paths/Right.bdx", name: "Broken" }], kept: ["Paths/Left.bdx"] } });
+  });
+
+  it("keeps the last good file of a path that is now unfinished", async () => {
+    const mine = await host.createNamedProject({ name: "Mine", parentDirectory: info.projectsRoot }), project = mine.project;
+    project.robot.driveModel = { ...project.robot.driveModel!, massKg: 50, moiKgM2: 5 };
+    project.paths[0].name = "Left"; project.paths.push({ ...structuredClone(project.paths[0]), id: "right", name: "Right" });
+    expect(await host.saveProject(project, false)).toMatchObject({ exportReport: { exported: 2 } });
+    project.paths[1].waypoints.length = 1;
+    expect(await host.saveProject(project, false)).toMatchObject({ exportReport: { exported: 1, leftOut: [{ name: "Right" }], kept: ["Paths/Right.bdx"] } });
   });
 
   it("doesn't count a file the robot refused to replace", async () => {
@@ -85,7 +97,7 @@ describe("SystemCore web host", () => {
     project.robot.driveModel = { ...project.robot.driveModel!, massKg: 50, moiKgM2: 5 };
     server.refuse.add("Paths/Left.bdx"); project.paths[0].name = "Left";
     const saved = await host.saveProject(project, false);
-    expect(saved).toMatchObject({ exportError: expect.stringContaining("Paths/Left.bdx"), exportReport: { exported: 0, collisions: [] } });
+    expect(saved).toMatchObject({ exportError: expect.stringContaining("Paths/Left.bdx"), exportReport: { exported: 0, collisions: [], leftOut: [{ reason: expect.stringContaining("isn't the file Bordeaux saved") }] } });
   });
 
   it("uses one bounded request even when the page has no cached robot info", async () => {

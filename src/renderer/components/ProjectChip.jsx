@@ -91,7 +91,7 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
   const cause = changedSourceFact(sourceChange) || shortFact(saveError);
   const announcement = status === 'recovered' ? name + ' is recovered and not in a folder yet' : again ? name + ' still isn’t saved (try ' + attempt + '): ' + cause
     : status === 'failed' ? name + ' isn’t saved: ' + cause : bdxError ? name + ' saved; BDX files failed' + (bdxCause ? ': ' + bdxCause : '') : leftOut ? name + ' saved; ' + leftOut.label : '';
-  const partial = leftOut && !bdxError && !bdxPending ? leftOut.leftOut + (leftOut.leftOut === 1 ? ' path' : ' paths') + ' left out' : '';
+  const partial = leftOut && !bdxPending ? leftOut.leftOut + (leftOut.leftOut === 1 ? ' path' : ' paths') + ' left out' : '';
   const failure = status === 'failed' && saveFixes({ saveError, attempt, sourceChange, reloadError, showFailure: showFailure?.fact, canReload: Boolean(actions.reloadSource), canShow: Boolean(actions.showSource) });
   const FIX = { 'reload-source': () => item('Reload from disk', actions.reloadSource, null, { 'data-fix': true, 'data-action': 'reload-source' }),
     'show-source': () => item('Show file', actions.showSource, null, { 'data-fix': true, 'data-action': 'show-source' }),

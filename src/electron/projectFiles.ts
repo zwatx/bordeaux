@@ -1,3 +1,4 @@
+import { decodeBdx } from "../core/export/bdxReader";
 import { ProjectBdxChangedError } from "./projectBdxExport";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -388,6 +389,16 @@ async function removeLegacyProjectMirror(folder: string, mirror: FolderState["le
     if (owner?.head.legacy?.file === mirror.file) owner.head = { ...owner.head, legacy: { file: mirror.file, kind: "removed-by-owner" } };
     effect?.assertCurrent();
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+/** The ID of the path each readable BDX in a project folder holds, by file name. */
+export async function exportedPathIds(folder: string): Promise<Map<string, string>> {
+  const directory = path.join(folder, "Paths"), ids = new Map<string, string>();
+  for (const fileName of await fs.readdir(directory).catch(() => [])) {
+    if (!/\.bdx$/i.test(fileName)) continue;
+    try { ids.set(fileName, decodeBdx(await fs.readFile(path.join(directory, fileName))).id); } catch { /* Not one Bordeaux can read. */ }
+  }
+  return ids;
 }
 
 export interface ProjectBdxWriteOptions {

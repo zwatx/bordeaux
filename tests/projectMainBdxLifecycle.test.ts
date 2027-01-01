@@ -13,11 +13,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ProjectSourcePersistence } from "../src/electron/projectSourcePersistence";
 import { ProjectPersistence } from "../src/electron/projectPersistence";
 import { ProjectRecoveryStore } from "../src/electron/projectRecoveryStore";
-import { buildPathExports, noteReplacedFiles, settlePathExports } from "../src/core/export/pathExports";
+import { buildPathExports, noteReplacedFiles, pathsToExport, settlePathExports } from "../src/core/export/pathExports";
 import { ProjectBdxChangedError } from "../src/electron/projectBdxExport";
 import { createDemoProject } from "../src/core/project/defaults";
 import { validateProjectSource } from "../src/core/validation";
-import { autosaveProjectFolder, openProjectFolder, projectWorkspacePath, writeProjectFolderBdx } from "../src/electron/projectFiles";
+import { autosaveProjectFolder, exportedPathIds, openProjectFolder, projectWorkspacePath, writeProjectFolderBdx } from "../src/electron/projectFiles";
 const roots: string[] = [];
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 afterEach(async () => { vi.useRealTimers(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
@@ -27,7 +27,7 @@ it.each(["first-bindings", "worker", "second-bindings"])("actual extracted main 
   let context = { windowEpoch: randomUUID(), documentSessionId: randomUUID(), targetGeneration: 1 }, location = { folderPath: folder, projectPath: null as string | null };
   const entered = gate(), release = gate(); let bindings = 0, workers = 0, writers = 0; let workerSignal: AbortSignal | undefined;
   // Inject only passive binding/worker boundaries. Production source, recovery, lease and folder writer are unchanged.
-  const sandbox: Record<string, any> = { validateProjectSource, ProjectBdxChangedError, projectCommandIds, usedCommandEvidence, refreshLinkedCommands: async () => null, projectTargetGeneration: 1, projectContext: () => context, compatibilitySnapshotRevision: 0,
+  const sandbox: Record<string, any> = { pathsToExport, exportedPathIds, validateProjectSource, ProjectBdxChangedError, projectCommandIds, usedCommandEvidence, refreshLinkedCommands: async () => null, projectTargetGeneration: 1, projectContext: () => context, compatibilitySnapshotRevision: 0,
     currentLegacyFile: null, currentProjectPath: null, currentProjectFolder: folder, smokeDirectory: null, path, projectWorkspacePath, openProjectFolder,
     robotConnectionGeneration: 0, linkedLabviewProjectFile: null, linkedRobotCatalog: null, linkedRobotProjectBookmarkId: null, labviewDiscoveryCacheDirectory: () => path.join(root, "cache"), MAX_BDX_BATCH: 64,
     prepareBdxBindings: async () => { bindings++; if ((phase === "first-bindings" && bindings === 1) || (phase === "second-bindings" && bindings === 2)) { entered.resolve(); await release.promise; } return { definitionJson: "fixture" }; },
@@ -66,7 +66,7 @@ async function partialSave(prepareBdxBindings: (options: { commandIds: Iterable<
   const at = (x: number, end = false) => ({ linked: true, thetaOn: true, theta: 0, stop: false, x, y: 1.5, prevC: { x: x + 0.4, y: 1.5 }, nextC: { x: x - 0.4, y: 1.5 }, ...(end ? {} : { segType: "bezier" }) });
   Object.assign(left, { id: "left", name: "Left", markers: [], ranges: [], headingMode: "manual", waypoints: [at(1.2), at(-1.2, true)] });
   project.paths = [left, { ...structuredClone(left), id: "right", name: "Right" }];
-  const sandbox: Record<string, any> = { fs: { promises: fs }, path, projectCommandIds, usedCommandEvidence, bdxBindingsFromCatalog, decodeBdx, noteReplacedFiles, settlePathExports, writeProjectFolderBdx, ProjectBdxChangedError,
+  const sandbox: Record<string, any> = { fs: { promises: fs }, path, projectCommandIds, usedCommandEvidence, bdxBindingsFromCatalog, exportedPathIds, pathsToExport, noteReplacedFiles, settlePathExports, writeProjectFolderBdx, ProjectBdxChangedError,
     MAX_BDX_BATCH: 64, linkedLabviewProjectFile: "Robot.lvproj", linkedRobotCatalog: null, linkedProjectMatches: () => true, labviewDiscoveryCacheDirectory: () => folder, refreshLinkedCommands: async () => null, prepareBdxBindings,
     buildBdxOutcomesOffThread: async (job: { project: typeof project; outcomesFor: string[]; bindings: any }) => buildPathExports(job.project, job.outcomesFor, job.bindings) };
   const text = await fs.readFile(path.resolve("src/electron/main.ts"), "utf8"), ast = ts.createSourceFile("main.ts", text, ts.ScriptTarget.Latest, true);
@@ -102,4 +102,19 @@ it("Save says when a good path's file takes the place of a broken path's last go
   right.name = "Left";
   expect(await f.save()).toMatchObject({ bdxCount: 1, exportReport: { leftOut: [{ name: "Broken" }], replaced: [{ file: "Paths/Left.bdx", name: "Broken" }], kept: ["Paths/Right.bdx"] } });
   expect(await holds(f.folder, "Left.bdx")).toBe("right");
+});
+
+it("Save keeps and names the last good file of a path that is now unfinished, but stays quiet about a new one", async () => {
+  const f = await partialSave(async () => bdxBindingsFromCatalog(null));
+  expect(await f.save()).toMatchObject({ bdxCount: 2 });
+  const [left, right] = f.project.paths;
+  f.project.paths.push({ ...structuredClone(left), id: "new", name: "New", waypoints: left.waypoints.slice(0, 1) });
+  expect(await f.save()).toMatchObject({ bdxCount: 2, exportReport: { total: 2, leftOut: [] } });
+  right.waypoints.pop();
+  expect(await f.save()).toMatchObject({ bdxCount: 1, exportReport: { total: 2, leftOut: [{ name: "Right", reason: expect.stringMatching(/at least two waypoints/i) }], kept: ["Paths/Right.bdx"] } });
+  expect(await holds(f.folder, "Right.bdx")).toBe("right");
+  // Turning its export off is a choice, so its file goes.
+  right.exportable = false;
+  expect(await f.save()).toMatchObject({ exportReport: { leftOut: [] } });
+  await expect(holds(f.folder, "Right.bdx")).rejects.toThrow("ENOENT");
 });

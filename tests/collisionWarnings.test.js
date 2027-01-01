@@ -125,6 +125,9 @@ describe('what Save reports', () => {
     const markup = renderToStaticMarkup(React.createElement(ProjectChip, { name: 'Autos', folderPath: '/team/Autos', status: 'saved', robotCode: { status: 'unlinked' }, actions: {}, leftOut: notice }));
     expect(markup).toContain('<span class="project-chip-bdx">1 path left out</span>');
     expect(markup).not.toContain('BDX failed');
+    // A file the robot refused is an error of its own, and doesn't hide the path that was left out.
+    const both = renderToStaticMarkup(React.createElement(ProjectChip, { name: 'Autos', folderPath: '/team/Autos', status: 'saved', bdxError: 'Right.bdx was left', robotCode: { status: 'unlinked' }, actions: {}, leftOut: notice }));
+    expect(both).toContain('BDX failed'); expect(both).toContain('1 path left out');
     expect(pathExportNotice({ ...report, total: 4, leftOut: [...report.leftOut, { ...report.leftOut[0], id: 'other', name: 'Other' }] }).label).toBe('2 paths left out. 2 of 4 paths exported');
   });
   it('still names what the exported paths hit, and a last good file another path took over', () => {

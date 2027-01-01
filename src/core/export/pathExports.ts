@@ -45,6 +45,14 @@ export function pathExportFailure(project: BordeauxProject, path: PathDoc, error
   return { reason: message.startsWith(prefix) ? message.slice(prefix.length) : message, ...(issue ? { issue } : {}) };
 }
 
+/**
+ * The paths a save exports. One still being drawn is skipped quietly, unless it exported before (`exported`, by ID):
+ * then it is reported as left out, so its last good file is kept rather than cleaned up.
+ */
+export function pathsToExport(project: BordeauxProject, exported: ReadonlySet<string>): string[] {
+  return project.paths.filter((path) => path.exportable !== false && (path.waypoints.length >= 2 || exported.has(path.id))).map((path) => path.id);
+}
+
 /** Builds each path on its own, so one that can't be driven doesn't hold back the others. */
 export function buildPathExports(project: BordeauxProject, pathIds: readonly string[], bindings: BinaryBindings): PathExportOutcome[] {
   // No path exports for a robot that isn't set up or isn't swerve. That is one problem with the robot, not one per path.

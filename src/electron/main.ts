@@ -14,7 +14,7 @@ import { ProjectBdxChangedError, type ProjectBdxExportScope } from "./projectBdx
 import { bdxBindingsFromCatalog, commandListEvidence, prepareBdxBindings, prepareCommandListBindings, usedCommandEvidence } from "./bdxBindings";
 import { buildBdxBatchOffThread, buildBdxOffThread, buildBdxOutcomesOffThread } from "./bdxWorkerClient";
 import type { ExportCanceled } from "../hosts/contract";
-import { exportCollisions, noteReplacedFiles, settlePathExports, type PathCollisions, type PathExportOutcome } from "../core/export/pathExports";
+import { exportCollisions, noteReplacedFiles, pathsToExport, settlePathExports, type PathCollisions, type PathExportOutcome } from "../core/export/pathExports";
 import { buildRoutineOffThread } from "./routineRuntimeWorkerClient";
 import { routineRequiresMotionRuntime } from "../core/project/routineSchema";
 import { readRoutineCapabilities } from "./routineCapabilitiesFile";
@@ -34,7 +34,7 @@ import {
   summarizeRobotProjectBookmarks,
   writeRobotProjectBookmarks,
 } from "./robotProjectBookmarks";
-import { autosaveProjectFolder, writeBufferAtomically, writeJsonAtomically, openProjectFolder, projectWorkspacePath, writeProjectFolderBdx, type ProjectSourceOwner } from "./projectFiles";
+import { autosaveProjectFolder, writeBufferAtomically, writeJsonAtomically, openProjectFolder, projectWorkspacePath, writeProjectFolderBdx, exportedPathIds, type ProjectSourceOwner } from "./projectFiles";
 import { loadProjectFolderSelection, loadProjectSelection, type ProjectSelection } from "./projectOpening";
 import { createNamedProjectSelection, createProjectCopyFolder, parseNamedProjectRequest, suggestProjectCopy, StaleCopyDefaults, type ProjectCopyMark } from "./projectCreation";
 import { ensureProjectsHomeForRequest, projectsHomePath } from "./projectsHome";
@@ -63,7 +63,6 @@ import { COMMANDS_FILE_NAME, encodeCommandsFile } from "../core/export/commandsF
 import { openRobotPasswordStore, sessionRobotPasswordStore } from "./robotPasswordStore";
 import type { RobotFileConnection, RobotFileEndpoint } from "../core/robotFileDelivery";
 import { binaryFileName, type BinaryBindings } from "../core/export/robotBinary";
-import { decodeBdx } from "../core/export/bdxReader";
 import { portableFileStem } from "../core/portableFileName";
 import { isDeployedPathName } from "./robotSsh2Session";
 import { findLocalRobotPath, matchLocalRobotPath } from "./robotPathInventory";
@@ -1231,7 +1230,12 @@ async function activateProjectFolder(folder: string, assertCurrent: () => void) 
 
 async function exportSaved(persisted: SavedProjectCheckpoint, scope: ProjectBdxExportScope): Promise<ProjectCheckpointSaveResult> {
   const source = persisted.canonicalProject, savedLocation = persisted.location;
-  const selected = source.paths.filter(candidate => candidate.exportable !== false && candidate.waypoints.length >= 2);
+  // Reading the earlier files is only worth it when a path might be left out.
+  let earlier: Promise<Map<string, string>> | undefined;
+  const earlierExports = () => earlier ??= exportedPathIds(scope.folderPath);
+  const unfinished = source.paths.some(candidate => candidate.exportable !== false && candidate.waypoints.length < 2);
+  const exporting = new Set(pathsToExport(source, new Set(unfinished ? (await earlierExports()).values() : [])));
+  const selected = source.paths.filter(candidate => exporting.has(candidate.id));
   const projectFile = linkedLabviewProjectFile;
   const commandIds = projectCommandIds(source, { pathIds: selected.map(candidate => candidate.id) });
   const hasCommands = commandIds.size > 0;
@@ -1261,12 +1265,8 @@ async function exportSaved(persisted: SavedProjectCheckpoint, scope: ProjectBdxE
   if ([...usedIds].some(id => currentBindings.unusable?.[id]) || usedCommandEvidence(currentBindings, usedIds) !== usedCommandEvidence(bindings, usedIds)) throw new ProjectBdxChangedError("Command definitions changed; save again to generate BDX files");
   scope.enterPhase("write");
   if (report.leftOut.length) {
-    const holders = new Map<string, string>();
-    for (const { fileName } of files) {
-      // Only a BDX that can be read says which path it holds.
-      try { holders.set(fileName, decodeBdx(await fs.promises.readFile(path.join(scope.folderPath, "Paths", fileName))).id); } catch { /* new or unreadable */ }
-    }
-    scope.assertCurrent(); noteReplacedFiles(report, files, fileName => holders.get(fileName));
+    const holders = await earlierExports(); scope.assertCurrent();
+    noteReplacedFiles(report, files, fileName => holders.get(fileName));
   }
   // A left-out path's last good file stays, along with any other earlier file: which path each belongs to isn't recorded.
   if (files.length || !report.leftOut.length) report.kept = await writeProjectFolderBdx(scope.folderPath, files, { ...(report.leftOut.length ? { mode: "selected" } : {}),
