@@ -1,0 +1,1770 @@
+import { describe, expect, it } from "vitest";
+import { robotFootprintVertices } from "../src/core/agent/robotFootprint";
+import { buildModuleForces } from "../src/core/export/moduleForces";
+import { densifyRobotSamples } from "../src/core/export/robotSamples";
+import { sample as legacySample } from "../src/core/math/geometry";
+import { wrapRadians } from "../src/core/math/angles";
+import {
+  computeBoundedAutoHandles,
+  computeRouteSignature,
+  detectIsMaxAll,
+  evalDiscreteJerkTermForTest,
+  evaluateSoftGuidePoint,
+  generateTrajectory,
+  resolveDrivingStyle,
+  sampleBoundedG2,
+  type BoundedAutoWaypoint,
+  type GenerateProgressEvent,
+  type GenerateRule,
+} from "../src/core/planners/generate";
+import { rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
+import { resolvePhysics } from "../src/core/planners/generate/physics";
+import { computeJiggleMinWheelLoadFrac } from "../src/core/planners/generate/stationary";
+import { buildCanonicalPathState } from "../src/core/planners/pathState";
+import { planPath } from "../src/core/planners/planPath";
+import { validateOptimizedTrajectory } from "../src/core/planners/trajectoryValidation";
+import { blankPath, buildWaypoints, defaultPathConstraints, newRobot } from "../src/core/project/defaults";
+import { FOLLOWABLE_LIMITS, robotHardLimits } from "../src/core/robotLimits";
+import type { PathDoc, RobotConfig, Waypoint } from "../src/core/types";
+
+const DEG = Math.PI / 180;
+
+function makeSwerveRobot(heightM = 0.45): RobotConfig {
+  const base = newRobot();
+  return {
+    ...base,
+    drive: "swerve",
+    heightM,
+    driveModel: {
+      ...base.driveModel!,
+      motorId: "rev-vortex",
+      motorFreeRpm: 6784,
+      motorMaxTorqueNm: 3.6,
+      motorCount: 4,
+      motorStallCurrentA: 211,
+      motorFreeCurrentA: 3.6,
+      driveCurrentLimitA: 80,
+      batteryVoltageV: 12.0,
+      batteryResistanceOhm: 0.02,
+      driveEfficiency: 0.9,
+      controlReserve: 0.1,
+      otherLoadA: 5,
+    },
+  };
+}
+
+function makeKrakenRobot(heightM = 0.45): RobotConfig {
+  const base = newRobot();
+  return {
+    ...base,
+    drive: "swerve",
+    heightM,
+    driveModel: {
+      ...base.driveModel!,
+      motorId: "ctre-kraken-x60",
+      motorFreeRpm: 6000,
+      motorMaxTorqueNm: 7.09,
+      motorCount: 4,
+      motorStallCurrentA: 366,
+      motorFreeCurrentA: 2.0,
+      driveCurrentLimitA: 120,
+      batteryVoltageV: 12.0,
+      batteryResistanceOhm: 0.02,
+      driveEfficiency: 0.9,
+      controlReserve: 0.1,
+      otherLoadA: 0,
+    },
+  };
+}
+
+function makePath(
+  robot: RobotConfig,
+  rawWps: Array<Partial<Waypoint> & { x: number; y: number }>,
+  overrides: Partial<PathDoc> = {},
+): PathDoc {
+  const p = blankPath("test-path", robot);
+  p.waypoints = buildWaypoints(rawWps);
+  p.constraints = defaultPathConstraints(robot);
+  p.headingMode = "targets";
+  p.targets = [];
+  p.ranges = [];
+  p.markers = [];
+  return { ...p, ...overrides };
+}
+
+describe("Generate production solver core (PR 1)", () => {
+  describe("smart Choreo-style default shape behavior (no default corridor)", () => {
+    it("omitted options impose no 10 cm corridor: leaves a big detour to save real time, stays close on a clean arc", () => {
+      const robot = makeSwerveRobot();
+      // 1) Big unnecessary detour via stretched Bézier handles between two waypoints
+      const detour = makePath(robot, [
+        { x: -2.0, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 2.0, y: 0.0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      detour.waypoints[0].nextC = { x: -1.5, y: 2.6 };
+      detour.waypoints[1].prevC = { x: 1.5, y: 2.6 };
+
+      const resDefault = generateTrajectory({ path: detour, robot });
+      const resTightLane = generateTrajectory({
+        path: detour,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: 0.10, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+
+      expect(resDefault.ok).toBe(true);
+      expect(resTightLane.ok).toBe(true);
+      expect(resDefault.shapeGuidance.active).toBe(true);
+      expect(resDefault.bordeauxValidation.valid).toBe(true);
+      expect(resDefault.exportedForcesValid).toBe(true);
+      expect(resDefault.routeSafetyValid).toBe(true);
+      // Leaves the big detour well past 10 cm and saves real time vs a 10 cm lane
+      expect(resDefault.curveDeviation.maxFwdM).toBeGreaterThan(0.20);
+      expect(resDefault.totalTimeS).toBeLessThan(resTightLane.totalTimeS - 0.10);
+
+      // 2) Gentle, natural curve where wandering saves almost nothing -> stays close to the drawing
+      const gentle = makePath(robot, [
+        { x: -2.0, y: -0.6, theta: 0, thetaOn: true, stop: true },
+        { x: 0.0, y: 0.3, theta: 0, thetaOn: false, stop: false },
+        { x: 2.0, y: -0.6, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const resGentle = generateTrajectory({ path: gentle, robot });
+      expect(resGentle.ok).toBe(true);
+      expect(resGentle.shapeGuidance.active).toBe(true);
+      expect(resGentle.curveDeviation.maxFwdM).toBeLessThan(0.15);
+    });
+
+    it("supports softGuide: null for pure free minimum-time solving", () => {
+      const robot = makeSwerveRobot();
+      const path = makePath(robot, [
+        { x: -1.8, y: -0.8, theta: 0, thetaOn: true, stop: true },
+        { x: 1.8, y: 0.8, theta: 45, thetaOn: true, stop: true },
+      ]);
+      path.waypoints[0].nextC = { x: -1.0, y: 1.5 };
+      path.waypoints[1].prevC = { x: 1.0, y: -1.5 };
+
+      const res = generateTrajectory({ path, robot, options: { softGuide: null } });
+      expect(res.ok).toBe(true);
+      expect(res.shapeGuidance.active).toBe(false);
+      expect(res.shapeGuidance.guideCostS).toBe(0);
+    });
+
+    it("matches finite-difference gradients for pseudo-Huber soft guide (interior & vertex) and discrete jerk", () => {
+      const poly = [
+        { x: 0, y: 0, s: 0, tx: 1, ty: 0, nx: 0, ny: 1 },
+        { x: 1, y: 0, s: 1, tx: 0.7071067811865475, ty: 0.7071067811865475, nx: -0.7071067811865475, ny: 0.7071067811865475 },
+        { x: 2, y: 1, s: 1 + Math.SQRT2, tx: 0.7071067811865475, ty: 0.7071067811865475, nx: -0.7071067811865475, ny: 0.7071067811865475 },
+      ];
+      const eps = 1e-6;
+      // 1) Interior projection point
+      {
+        const px = 0.45, py = 0.22;
+        const an = evaluateSoftGuidePoint(px, py, poly, 1.8, 16.0, 0.08, 0.05);
+        expect(an.isVertex).toBe(false);
+        const fxp = evaluateSoftGuidePoint(px + eps, py, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fxm = evaluateSoftGuidePoint(px - eps, py, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fyp = evaluateSoftGuidePoint(px, py + eps, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fym = evaluateSoftGuidePoint(px, py - eps, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        expect(Math.abs(an.gx - (fxp - fxm) / (2 * eps))).toBeLessThan(1e-9);
+        expect(Math.abs(an.gy - (fyp - fym) / (2 * eps))).toBeLessThan(1e-9);
+      }
+      // 2) Vertex projection point (exact Euclidean distance + SPD Hessian!)
+      {
+        const px = 1.15, py = -0.35;
+        const an = evaluateSoftGuidePoint(px, py, poly, 1.8, 16.0, 0.08, 0.05);
+        expect(an.isVertex).toBe(true);
+        const fxp = evaluateSoftGuidePoint(px + eps, py, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fxm = evaluateSoftGuidePoint(px - eps, py, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fyp = evaluateSoftGuidePoint(px, py + eps, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        const fym = evaluateSoftGuidePoint(px, py - eps, poly, 1.8, 16.0, 0.08, 0.05).obj;
+        expect(Math.abs(an.gx - (fxp - fxm) / (2 * eps))).toBeLessThan(1e-9);
+        expect(Math.abs(an.gy - (fyp - fym) / (2 * eps))).toBeLessThan(1e-9);
+        // SPD Hessian check
+        expect(an.hxx).toBeGreaterThan(0);
+        expect(an.hxx * an.hyy - an.hxy * an.hxy).toBeGreaterThan(0);
+      }
+      // 3) Discrete jerk term analytical derivatives
+      {
+        const v0 = 1.2, v1 = 2.6, v2 = 3.1, T0 = 0.9, M0 = 12, T1 = 1.3, M1 = 16, w = 0.02;
+        const an = evalDiscreteJerkTermForTest(v0, v1, v2, T0, M0, T1, M1, w, false);
+        const fd = (dv0: number, dv1: number, dv2: number, dT0: number, dT1: number) =>
+          (evalDiscreteJerkTermForTest(v0 + dv0, v1 + dv1, v2 + dv2, T0 + dT0, M0, T1 + dT1, M1, w, false).obj
+            - evalDiscreteJerkTermForTest(v0 - dv0, v1 - dv1, v2 - dv2, T0 - dT0, M0, T1 - dT1, M1, w, false).obj) / (2 * eps);
+        expect(Math.abs(an.dv0 - fd(eps, 0, 0, 0, 0))).toBeLessThan(1e-7);
+        expect(Math.abs(an.dv1 - fd(0, eps, 0, 0, 0))).toBeLessThan(1e-7);
+        expect(Math.abs(an.dv2 - fd(0, 0, eps, 0, 0))).toBeLessThan(1e-7);
+        expect(Math.abs(an.dT0 - fd(0, 0, 0, eps, 0))).toBeLessThan(1e-7);
+        expect(Math.abs(an.dT1 - fd(0, 0, 0, 0, eps))).toBeLessThan(1e-7);
+      }
+    });
+  });
+
+  describe("auto driving style (Balanced vs Smoothest at Max all)", () => {
+    it("resolves auto to Balanced normally and Smoothest at Max all, while respecting manual overrides", () => {
+      const robot = makeSwerveRobot();
+      const normalPath = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      expect(detectIsMaxAll(normalPath, robot)).toBe(false);
+      expect(resolveDrivingStyle("auto", normalPath, robot, "bordeaux")).toEqual({
+        resolved: "balanced",
+        isMaxAll: false,
+      });
+
+      const hard = robotHardLimits(robot)!;
+      const maxAllPath: PathDoc = {
+        ...normalPath,
+        constraints: {
+          ...normalPath.constraints,
+          maxVel: hard.maxSpeedMps,
+          maxAccel: hard.maxAccelMps2,
+          maxDecel: hard.maxAccelMps2,
+          maxCentripetalAccel: hard.maxAccelMps2,
+          maxAngVel: hard.maxAngularSpeedDegps,
+          maxAngAccel: hard.maxAngularAccelDegps2,
+          maxAngDecel: hard.maxAngularAccelDegps2,
+          followRobotMax: [...FOLLOWABLE_LIMITS],
+        },
+      };
+      expect(detectIsMaxAll(maxAllPath, robot)).toBe(true);
+      expect(resolveDrivingStyle("auto", maxAllPath, robot, "bordeaux")).toEqual({
+        resolved: "smooth",
+        isMaxAll: true,
+      });
+      // Partial followRobotMax is NOT Max all
+      const partialPath: PathDoc = {
+        ...maxAllPath,
+        constraints: { ...maxAllPath.constraints, followRobotMax: ["maxVel", "maxAccel"] },
+      };
+      expect(detectIsMaxAll(partialPath, robot)).toBe(false);
+      expect(resolveDrivingStyle("auto", partialPath, robot, "bordeaux").resolved).toBe("balanced");
+
+      // Explicit manual override wins even at Max all
+      expect(resolveDrivingStyle("balanced", maxAllPath, robot, "bordeaux")).toEqual({
+        resolved: "balanced",
+        isMaxAll: true,
+      });
+      expect(resolveDrivingStyle("fast", maxAllPath, robot, "bordeaux")).toEqual({
+        resolved: "fast",
+        isMaxAll: true,
+      });
+
+      const solved = generateTrajectory({ path: maxAllPath, robot });
+      expect(solved.ok).toBe(true);
+      expect(solved.isMaxAll).toBe(true);
+      expect(solved.drivingStyle).toBe("smooth");
+      expect(solved.requestedDrivingStyle).toBe("auto");
+    });
+  });
+
+  describe("opt-in StayInLane, KeepInRegion, KeepPartNearPoint, and AimPartAtPoint rules", () => {
+    it("certifies StayInLane(drawn) on curves and StayInLane(drawn, 0) only on exact straight segments", () => {
+      const robot = makeSwerveRobot();
+      const straight = makePath(robot, [
+        { x: -1.8, y: 0.4, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.8, y: 0.4, theta: 90, thetaOn: true, stop: true },
+      ]);
+      const resZeroStraight = generateTrajectory({
+        path: straight,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: 0, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(resZeroStraight.ok).toBe(true);
+      expect(resZeroStraight.shapeGuidance.active).toBe(false);
+      expect(resZeroStraight.curveDeviation.maxFrechetM).toBeLessThanOrEqual(0.002);
+
+      // Curved drawn lane < 5 mm (including literal 0) must be explicitly refused as unsupported
+      const curved = makePath(robot, [
+        { x: -1.8, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.8, y: 0.0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      curved.waypoints[0].nextC = { x: -0.8, y: 1.0 };
+      curved.waypoints[1].prevC = { x: 0.8, y: 1.0 };
+
+      for (const badLim of [0, 0.004]) {
+        const ref = generateTrajectory({
+          path: curved,
+          robot,
+          options: {
+            rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: badLim, startWaypoint: 0, endWaypoint: 1 }],
+          },
+        });
+        expect(ref.ok).toBe(false);
+        expect(ref.failureKind).toBe("unsupported");
+      }
+
+      // Curved StayInLane >= 5 mm (e.g. 8 cm) succeeds and certifies continuous Fréchet <= 8 cm
+      const resCurved = generateTrajectory({
+        path: curved,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: 0.08, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(resCurved.ok).toBe(true);
+      expect(resCurved.curveDeviation.maxFrechetM).toBeLessThanOrEqual(0.08);
+      expect(resCurved.laneRuleMaxDistM[0]).toBeLessThanOrEqual(0.08);
+    });
+
+    it("certifies Choreo chord StayInLane (including 0 m) and rejects coincident chord endpoints", () => {
+      const robot = makeSwerveRobot();
+      const path = makePath(robot, [
+        { x: -2.0, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 2.0, y: 0.0, theta: 45, thetaOn: true, stop: true },
+      ]);
+      path.waypoints[0].nextC = { x: -1.0, y: 1.2 };
+      path.waypoints[1].prevC = { x: 1.0, y: 1.2 };
+
+      const resChord = generateTrajectory({
+        path,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "chord", maxDistanceM: 0.05, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(resChord.ok).toBe(true);
+      expect(resChord.laneRuleMaxDistM[0]).toBeLessThanOrEqual(0.05);
+      expect(resChord.shapeGuidance.active).toBe(false);
+
+      const resExactChord = generateTrajectory({
+        path,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "chord", maxDistanceM: 0, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(resExactChord.ok).toBe(true);
+      expect(resExactChord.laneRuleMaxDistM[0]).toBeLessThanOrEqual(5e-4);
+
+      // Coincident endpoints (< 1e-6 m) rejected cleanly
+      const coinc = makePath(robot, [
+        { x: 0.0, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 0.0, y: 0.0, theta: 90, thetaOn: true, stop: true },
+      ]);
+      const bad = generateTrajectory({
+        path: coinc,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "chord", maxDistanceM: 0.1, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(bad.ok).toBe(false);
+      expect(bad.failureKind).toBe("infeasible-rules");
+    });
+
+    it("certifies KeepInRegion (rect & circle), keeps soft guide ON inside KeepInRegion, and intersects overlapping rules", () => {
+      const robot = makeSwerveRobot();
+      const path = makePath(robot, [
+        { x: -1.4, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.4, y: 0.0, theta: 90, thetaOn: true, stop: true },
+      ]);
+      // Drawn curve bulges to y = +1.3 m, outside the rect yMax = 0.85 m
+      path.waypoints[0].nextC = { x: -0.7, y: 1.8 };
+      path.waypoints[1].prevC = { x: 0.7, y: 1.8 };
+
+      const resRect = generateTrajectory({
+        path,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "keepInRegion",
+              shape: { kind: "rect", xMin: -2.2, xMax: 2.2, yMin: -0.85, yMax: 0.85 },
+              startWaypoint: 0,
+              endWaypoint: 1,
+              label: "Upper corridor box",
+            },
+          ],
+        },
+      });
+      expect(resRect.ok).toBe(true);
+      expect(resRect.regionRuleMaxViolationM[0]).toBeLessThanOrEqual(5e-4);
+      // Soft drawing preference stays ON inside KeepInRegion when no StayInLane/KeepPartNearPoint overlaps
+      expect(resRect.shapeGuidance.active).toBe(true);
+
+      // Circle KeepInRegion + overlapping chord StayInLane intersection
+      const resBoth = generateTrajectory({
+        path,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "keepInRegion",
+              shape: { kind: "circle", centerM: { x: 0, y: 0 }, radiusM: 2.2 },
+              startWaypoint: 0,
+              endWaypoint: 1,
+            },
+            {
+              kind: "stayInLane",
+              reference: "chord",
+              maxDistanceM: 0.12,
+              startWaypoint: 0,
+              endWaypoint: 1,
+            },
+          ],
+        },
+      });
+      expect(resBoth.ok).toBe(true);
+      expect(resBoth.regionRuleMaxViolationM[0]).toBeLessThanOrEqual(5e-4);
+      expect(resBoth.laneRuleMaxDistM[0]).toBeLessThanOrEqual(0.12);
+      // Soft guide turns OFF on the overlapping StayInLane stretch
+      expect(resBoth.shapeGuidance.active).toBe(false);
+    });
+
+    it("certifies KeepPartNearPoint (PR #199 intake swivel & single-waypoint rule) and AimPartAtPoint / segmentLookAt", () => {
+      const robot = makeSwerveRobot();
+      const target = { x: 0.5, y: 0.2 };
+      const intakeOffset = { x: 0.42, y: 0.0 };
+      const h0 = 0;
+      const h1 = 90 * DEG;
+      const swivelPath = makePath(robot, [
+        {
+          x: target.x - Math.cos(h0) * intakeOffset.x,
+          y: target.y - Math.sin(h0) * intakeOffset.x,
+          theta: 0,
+          thetaOn: true,
+          stop: true,
+        },
+        {
+          x: target.x - Math.cos(h1) * intakeOffset.x,
+          y: target.y - Math.sin(h1) * intakeOffset.x,
+          theta: 90,
+          thetaOn: true,
+          stop: true,
+        },
+      ]);
+
+      const resSwivel = generateTrajectory({
+        path: swivelPath,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "keepPartNearPoint",
+              partOffsetM: intakeOffset,
+              targetM: target,
+              maxRadiusM: 0.03,
+              startWaypoint: 0,
+              endWaypoint: 1,
+              label: "Intake on fuel",
+            },
+          ],
+        },
+      });
+      expect(resSwivel.ok).toBe(true);
+      expect(resSwivel.partRuleMaxDistM[0]).toBeLessThanOrEqual(0.03);
+      expect(resSwivel.shapeGuidance.active).toBe(false);
+      expect(resSwivel.bordeauxValidation.valid).toBe(true);
+
+      // segmentLookAt rule
+      const lookTarget = { x: 0.0, y: 2.5 };
+      const lookPath = makePath(robot, [
+        { x: -1.8, y: -0.5, theta: Math.atan2(lookTarget.y + 0.5, lookTarget.x + 1.8) / DEG, thetaOn: true, stop: true, segmentHeadingMode: "lookAt", segmentLookAt: lookTarget },
+        { x: 1.8, y: -0.5, theta: Math.atan2(lookTarget.y + 0.5, lookTarget.x - 1.8) / DEG, thetaOn: true, stop: true },
+      ]);
+      const resLook = generateTrajectory({ path: lookPath, robot });
+      expect(resLook.ok).toBe(true);
+      expect(resLook.aimRuleMaxErrDeg.length).toBe(1);
+      expect(resLook.aimRuleMaxErrDeg[0]).toBeLessThanOrEqual(2.0);
+    });
+  });
+
+  describe("obstacles, swept-corner certification, and homotopy route-class stability", () => {
+    it("passes tall-robot trench detours obs_04 and obs_05 with continuous swept-corner certification", () => {
+      const tallVortex = makeSwerveRobot(0.72);
+      const obs04 = makePath(tallVortex, [
+        { x: 1.6, y: 3.35, theta: 0, thetaOn: true, stop: true },
+        { x: 5.6, y: 3.35, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const res04 = generateTrajectory({ path: obs04, robot: tallVortex });
+      expect(res04.ok).toBe(true);
+      expect(res04.routeSafetyValid).toBe(true);
+      expect(res04.bordeauxValidation.valid).toBe(true);
+      expect(res04.exportedForcesValid).toBe(true);
+
+      const tallKraken = makeKrakenRobot(0.72);
+      const obs05 = makePath(tallKraken, [
+        { x: -1.6, y: -3.35, theta: 180, thetaOn: true, stop: true },
+        { x: -5.6, y: -3.35, theta: 180, thetaOn: true, stop: true },
+      ]);
+      const res05 = generateTrajectory({ path: obs05, robot: tallKraken });
+      expect(res05.ok).toBe(true);
+      expect(res05.routeSafetyValid).toBe(true);
+      expect(res05.bordeauxValidation.valid).toBe(true);
+      expect(res05.exportedForcesValid).toBe(true);
+    });
+
+    it("keeps symmetric pillar homotopy stable across +-1 mm perturbations with previousSamples and switches if blocked", () => {
+      const robot = makeSwerveRobot();
+      const pillar = { xMin: -0.25, xMax: 0.25, yMin: -0.25, yMax: 0.25, name: "center pillar" };
+      const mkSym = (dy: number) =>
+        makePath(robot, [
+          { x: -2.0, y: dy, theta: 0, thetaOn: true, stop: true },
+          { x: 2.0, y: dy, theta: 0, thetaOn: true, stop: true },
+        ]);
+
+      // Canonical tie-break chooses consistent side at exact symmetry
+      const resNeg = generateTrajectory({
+        path: mkSym(-0.001),
+        robot,
+        options: { obstacles: { enabled: true, extraBoxes: [pillar] } },
+      });
+      expect(resNeg.ok).toBe(true);
+      expect(resNeg.routeSafetyValid).toBe(true);
+      const sigInit = resNeg.routeSignature;
+
+      // Perturbing y from -1 mm to +1 mm while passing previousSamples stays on the exact same route class (25 ms hysteresis)
+      const resPosWithHint = generateTrajectory({
+        path: mkSym(0.001),
+        robot,
+        options: {
+          obstacles: { enabled: true, extraBoxes: [pillar] },
+          previousSamples: resNeg.bordeauxSamples,
+        },
+      });
+      expect(resPosWithHint.ok).toBe(true);
+      expect(resPosWithHint.routeSignature).toBe(sigInit);
+
+      // Blocking the incumbent side forces clean switch to the open side
+      const meanYInit = resNeg.bordeauxSamples.reduce((a, p) => a + p.y, 0) / resNeg.bordeauxSamples.length;
+      const blocker = meanYInit >= 0
+        ? { xMin: -0.25, xMax: 0.25, yMin: 0.25, yMax: 3.9, name: "upper gate" }
+        : { xMin: -0.25, xMax: 0.25, yMin: -3.9, yMax: -0.25, name: "lower gate" };
+      const resSwitched = generateTrajectory({
+        path: mkSym(0.001),
+        robot,
+        options: {
+          obstacles: { enabled: true, extraBoxes: [pillar, blocker] },
+          previousSamples: resNeg.bordeauxSamples,
+        },
+      });
+      expect(resSwitched.ok).toBe(true);
+      expect(resSwitched.routeSafetyValid).toBe(true);
+      const meanYSwitched = resSwitched.bordeauxSamples.reduce((a, p) => a + p.y, 0) / resSwitched.bordeauxSamples.length;
+      expect(Math.sign(meanYSwitched)).not.toBe(Math.sign(meanYInit));
+    });
+
+    it("does not allow Normal incumbent guard to fire when Normal violates extraBoxes", () => {
+      const robot = makeSwerveRobot();
+      const extraBox = { xMin: -0.2, xMax: 0.2, yMin: -0.2, yMax: 0.2, name: "test keep-out" };
+      const path = makePath(robot, [
+        { x: -1.8, y: 0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.8, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      // Normal planPath doesn't know about extraBoxes, so it drives straight through (0, 0)
+      const normal = planPath({ path, robot });
+      expect(normal.status).toBe("ok");
+
+      const res = generateTrajectory({
+        path,
+        robot,
+        options: { obstacles: { enabled: true, extraBoxes: [extraBox] } },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.routeSafetyValid).toBe(true);
+      expect(res.usedNoSlowerGuard).toBe(false);
+    });
+  });
+
+  describe("driveBackward, turnInPlace, jiggle, hard jerk limits, and dynamic ranges/targets", () => {
+    it("supports driveBackward across tangent, manual, targets, lookAt, and turnInPlace", () => {
+      const robot = makeSwerveRobot();
+      // 1) driveBackward + tangent: heading must be +pi (180 deg) while driving in +X
+      const tanBack = makePath(
+        robot,
+        [
+          { x: -1.6, y: 0, theta: 0, thetaOn: false, stop: true },
+          { x: 1.6, y: 0.4, theta: 0, thetaOn: false, stop: true },
+        ],
+        { headingMode: "tangent", driveBackward: true },
+      );
+      const resTan = generateTrajectory({ path: tanBack, robot });
+      expect(resTan.ok).toBe(true);
+      expect(resTan.bordeauxValidation.valid).toBe(true);
+      const midSample = resTan.bordeauxSamples[Math.floor(resTan.bordeauxSamples.length / 2)];
+      expect(Math.abs(wrapRadians(midSample.headingRad - Math.PI))).toBeLessThan(0.35);
+
+      // 2) driveBackward + manual + turnInPlace
+      const turnBack = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+          { x: 0.0, y: 0, theta: 0, thetaOn: true, stop: true, turnInPlace: { headingDeg: 90, direction: "counterclockwise" } },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual", driveBackward: true },
+      );
+      const resTurn = generateTrajectory({ path: turnBack, robot });
+      expect(resTurn.ok).toBe(true);
+      expect(resTurn.bordeauxValidation.valid).toBe(true);
+      expect(resTurn.stationaryActions.some((a) => a.kind === "turn")).toBe(true);
+      expect(Math.abs(wrapRadians(resTurn.bordeauxSamples[0].headingRad - Math.PI))).toBeLessThan(0.05);
+      expect(Math.abs(wrapRadians(resTurn.bordeauxSamples.at(-1)!.headingRad - (-Math.PI / 2)))).toBeLessThan(0.05);
+    });
+
+    it("supports start/interior/end turnInPlace, wait, and swerve jiggle with separated movingDistanceM vs executedDistanceM", () => {
+      const robot = makeSwerveRobot();
+      const path = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, turnInPlace: { headingDeg: 90, direction: "shortest" } },
+          {
+            x: 0.2,
+            y: 0,
+            theta: 90,
+            thetaOn: true,
+            stop: true,
+            wait: 0.15,
+            jiggle: { distanceM: 0.08, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.25 },
+          },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+
+      const res = generateTrajectory({ path, robot });
+      expect(res.ok).toBe(true);
+      expect(res.bordeauxValidation.valid).toBe(true);
+      expect(res.stationaryActions.some((a) => a.kind === "turn")).toBe(true);
+      expect(res.stationaryActions.some((a) => a.kind === "jiggle")).toBe(true);
+      expect(res.stationaryActions.some((a) => a.kind === "wait")).toBe(true);
+      // Jiggle adds executed distance without changing movingDistanceM
+      expect(res.executedDistanceM).toBeGreaterThan(res.movingDistanceM + 0.20);
+      expect(res.plannerResult?.totalTimeS).toBeCloseTo(res.totalTimeS, 6);
+
+      // wait > 0 without stop: true must be refused
+      const badWait = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        { x: 0.0, y: 0, theta: 0, thetaOn: false, stop: false, wait: 0.2 },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const resBadWait = generateTrajectory({ path: badWait, robot });
+      expect(resBadWait.ok).toBe(false);
+    });
+
+    it("enforces hard maxJerk and maxAngJerk on final samples including bounded-jerk jiggle", () => {
+      const robot = makeSwerveRobot();
+      const jerkPath = makePath(
+        robot,
+        [
+          { x: -1.8, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.8, y: 0, theta: 90, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      jerkPath.constraints = {
+        ...jerkPath.constraints,
+        maxVel: 3.0,
+        maxAccel: 4.0,
+        maxDecel: 4.0,
+        maxJerk: 18.0,
+        maxAngJerk: 600,
+      };
+      const resJerk = generateTrajectory({ path: jerkPath, robot });
+      expect(resJerk.ok).toBe(true);
+      expect(resJerk.jerkDiagnostics.valid).toBe(true);
+      expect(resJerk.jerkDiagnostics.maxLinearJerkMps3).toBeLessThanOrEqual(18.0 + 1e-6);
+      expect(resJerk.jerkDiagnostics.maxAngularJerkDegps3).toBeLessThanOrEqual(600 + 1e-6);
+
+      // Bounded-jerk soft-turnaround jiggle stretches stroke timing to honor maxJerk: 10.0 m/s³
+      const jiggleTight = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+          {
+            x: 1.5,
+            y: 0,
+            theta: 0,
+            thetaOn: true,
+            stop: true,
+            jiggle: { distanceM: 0.10, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.25 },
+          },
+        ],
+        { headingMode: "manual" },
+      );
+      jiggleTight.constraints = { ...jiggleTight.constraints, maxJerk: 10.0 };
+      const resBoundedJiggle = generateTrajectory({ path: jiggleTight, robot });
+      expect(resBoundedJiggle.ok).toBe(true);
+      expect(resBoundedJiggle.jerkDiagnostics.valid).toBe(true);
+      expect(resBoundedJiggle.jerkDiagnostics.maxLinearJerkMps3).toBeLessThanOrEqual(10.0 + 1e-6);
+      expect(resBoundedJiggle.bordeauxValidation.valid).toBe(true);
+      expect(resBoundedJiggle.exportedForcesValid).toBe(true);
+
+      // Impossibly tight maxJerk refuses rather than certifying a violation
+      const jiggleImpossible = {
+        ...jiggleTight,
+        constraints: { ...jiggleTight.constraints, maxJerk: 0.05 },
+      };
+      const resRefused = generateTrajectory({ path: jiggleImpossible, robot });
+      expect(resRefused.ok).toBe(false);
+    });
+
+    it("converges dynamic dist/param ranges & RotationTargets, supports wp(t0, t1), and rejects conflicting targets", () => {
+      const robot = makeSwerveRobot();
+      const path = makePath(
+        robot,
+        [
+          { x: -2.0, y: -0.5, theta: 0, thetaOn: true, stop: true },
+          { x: 2.0, y: 0.5, theta: 90, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "targets",
+          targets: [{ anchor: "param", f: 0.5, deg: 45 }],
+          ranges: [
+            { anchor: "dist", f0: 0, f1: 0.5, d0: 0.8, d1: 2.2, maxVel: 1.2 },
+            { anchor: "wp", f0: 0.7, f1: 0.9, w0: 0, t0: 0.75, w1: 0, t1: 0.95, maxVel: 1.5 },
+          ],
+        },
+      );
+      const res = generateTrajectory({ path, robot });
+      expect(res.ok).toBe(true);
+      expect(res.remappingIterations).toBeGreaterThanOrEqual(1);
+      expect(res.bordeauxValidation.valid).toBe(true);
+      // Verify speed stayed <= 1.2 m/s inside the dist [0.8, 2.2] m zone
+      const zoneSamples = res.bordeauxSamples.filter((s) => s.s >= 0.85 && s.s <= 2.15);
+      expect(zoneSamples.length).toBeGreaterThan(0);
+      for (const s of zoneSamples) {
+        expect(s.velocityMps).toBeLessThanOrEqual(1.22);
+      }
+
+      // Conflicting targets at same anchor must be rejected cleanly
+      const conflictPath = makePath(
+        robot,
+        [
+          { x: -2.0, y: 0, theta: 0, thetaOn: true, stop: true },
+          { x: 2.0, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "targets",
+          targets: [
+            { anchor: "param", f: 0.5, deg: 0 },
+            { anchor: "param", f: 0.5, deg: 90 },
+          ],
+        },
+      );
+      const resConflict = generateTrajectory({ path: conflictPath, robot });
+      expect(resConflict.ok).toBe(false);
+      expect(resConflict.failureKind).toBe("infeasible-rules");
+    });
+  });
+
+  describe("bounded-g2 short-leg geometry (legacy sample untouched)", () => {
+    it("eliminates short-leg blowup in bounded-g2 while keeping legacy sample() unchanged", () => {
+      const robot = makeSwerveRobot();
+      const raw: BoundedAutoWaypoint[] = buildWaypoints([
+        { x: -2.0, y: 0.0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.5, y: 0.0, theta: 0, thetaOn: false, stop: false },
+        { x: 1.5, y: 0.20, theta: 90, thetaOn: true, stop: true },
+      ]).map((w, idx) => ({
+        ...w,
+        ...(idx === 1 ? { autoHandles: { prev: "full" as const, next: "full" as const } } : {}),
+      }));
+
+      // Create extreme handle imbalance on legacy vs bounded-g2
+      const imbalanced = raw.map((w) => ({ ...w, prevC: { ...w.prevC }, nextC: { ...w.nextC } }));
+      imbalanced[1].prevC = { x: 0.2, y: 0.0 };
+      imbalanced[1].nextC = { x: 1.52, y: 0.0 };
+
+      const legSample = legacySample(imbalanced, 60);
+      const bndSample = sampleBoundedG2(imbalanced, 60);
+      // Bounded-G2 caps lift on the 0.20 m short leg, whereas legacy G2 blows up
+      expect(bndSample.length).toBeLessThan(legSample.length);
+      expect(bndSample.length).toBeLessThan(4.2);
+
+      // Pure 1-hop bounded autoHandles preserves authored handles & scales short leg proportionally
+      const autoWps = computeBoundedAutoHandles(raw);
+      const hOut = Math.hypot(autoWps[1].nextC.x - autoWps[1].x, autoWps[1].nextC.y - autoWps[1].y);
+      expect(hOut).toBeCloseTo(0.20 / 3, 4);
+
+      // Generate solves cleanly under curveSmoothing: "bounded-g2"
+      const shortPath = makePath(robot, autoWps);
+      const res = generateTrajectory({
+        path: shortPath,
+        robot,
+        options: { curveSmoothing: "bounded-g2" },
+      });
+      expect(res.ok).toBe(true);
+      expect(res.bordeauxValidation.valid).toBe(true);
+    });
+  });
+
+  describe("clear refusals, cancellation, progress callbacks, and route signatures", () => {
+    it("explicitly refuses tank drive, arc/clothoid, dynamic loadBursts, unknown rules, and cancelled AbortSignal", () => {
+      const swerve = makeSwerveRobot();
+      const basePath = makePath(swerve, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+
+      // 1) Tank drive
+      const tank: RobotConfig = { ...swerve, drive: "tank" };
+      const rTank = generateTrajectory({ path: basePath, robot: tank });
+      expect(rTank.ok).toBe(false);
+      expect(rTank.failureKind).toBe("unsupported");
+
+      // 2) arc & clothoid
+      for (const segType of ["arc", "clothoid"] as const) {
+        const p = makePath(swerve, [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ]);
+        const r = generateTrajectory({ path: p, robot: swerve });
+        expect(r.ok).toBe(false);
+        expect(r.failureKind).toBe("unsupported");
+      }
+
+      // 3) dynamic loadBursts
+      const burstRobot: RobotConfig = {
+        ...swerve,
+        driveModel: {
+          ...swerve.driveModel!,
+          loadBursts: [{ startTimeS: 0.2, endTimeS: 0.8, currentA: 40 }],
+        },
+      };
+      const rBurst = generateTrajectory({ path: basePath, robot: burstRobot });
+      expect(rBurst.ok).toBe(false);
+      expect(rBurst.failureKind).toBe("unsupported");
+
+      // 4) unknown rule kind
+      const rUnknown = generateTrajectory({
+        path: basePath,
+        robot: swerve,
+        options: {
+          rules: [{ kind: "mysteryRule" } as unknown as GenerateRule],
+        },
+      });
+      expect(rUnknown.ok).toBe(false);
+      expect(rUnknown.failureKind).toBe("unsupported");
+
+      // 5) AbortSignal cancelled
+      const ac = new AbortController();
+      ac.abort();
+      const rCancel = generateTrajectory({ path: basePath, robot: swerve, options: { abortSignal: ac.signal } });
+      expect(rCancel.ok).toBe(false);
+      expect(rCancel.failureKind).toBe("cancelled");
+
+      // 6) Blocked waypoint -> infeasible-waypoint
+      const blockedWpPath = makePath(swerve, [
+        { x: 3.65, y: 0.0, theta: 0, thetaOn: true, stop: true }, // inside blue HUB
+        { x: 5.5, y: 0.0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rBlocked = generateTrajectory({ path: blockedWpPath, robot: swerve });
+      expect(rBlocked.ok).toBe(false);
+      expect(rBlocked.failureKind).toBe("infeasible-waypoint");
+
+      // 7) StayInLane through HUB -> infeasible-shape-obstacle
+      const throughHub = makePath(swerve, [
+        { x: 1.6, y: 0.0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 5.6, y: 0.0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rHubLane = generateTrajectory({
+        path: throughHub,
+        robot: swerve,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: 0.10, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(rHubLane.ok).toBe(false);
+      expect(rHubLane.failureKind).toBe("infeasible-shape-obstacle");
+
+      // 8) Progress callback fires in order and ends with "done"
+      const stages: GenerateProgressEvent[] = [];
+      const rProg = generateTrajectory({
+        path: basePath,
+        robot: swerve,
+        options: { onProgress: (ev) => stages.push(ev) },
+      });
+      expect(rProg.ok).toBe(true);
+      expect(stages[0]?.stage).toBe("preflight");
+      expect(stages.at(-1)?.stage).toBe("done");
+      expect(computeRouteSignature(rProg.bordeauxSamples, null)).toBe("clear");
+    });
+
+    it("honors directed cw/ccw moving turns, implicit stopped tangent turns, and deterministic repeatability", () => {
+      const swerve = makeSwerveRobot();
+
+      // 1) Directed cw vs ccw from 0 deg to 90 deg: ccw rotates +90 deg, cw rotates -270 deg
+      const ccwPath = makePath(
+        swerve,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true, rotationDirection: "ccw" },
+        ],
+        { headingMode: "manual" },
+      );
+      const cwPath = makePath(
+        swerve,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true, rotationDirection: "cw" },
+        ],
+        { headingMode: "manual" },
+      );
+      const rCcw = generateTrajectory({ path: ccwPath, robot: swerve });
+      const rCw = generateTrajectory({ path: cwPath, robot: swerve });
+      expect(rCcw.ok).toBe(true);
+      expect(rCw.ok).toBe(true);
+      const unwrappedDelta = (samples: readonly { headingRad: number }[]) => {
+        let sum = 0;
+        for (let i = 1; i < samples.length; i += 1) {
+          sum += wrapRadians(samples[i].headingRad - samples[i - 1].headingRad);
+        }
+        return sum;
+      };
+      expect(unwrappedDelta(rCcw.bordeauxSamples)).toBeCloseTo(Math.PI / 2, 1);
+      expect(unwrappedDelta(rCw.bordeauxSamples)).toBeCloseTo(-1.5 * Math.PI, 1);
+
+      // 2) Implicit stationary turn at a stopped 90-deg tangent corner
+      const lCorner = makePath(
+        swerve,
+        [
+          { x: -1.5, y: -0.5, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0.0, y: -0.5, theta: 0, thetaOn: false, stop: true, segType: "line" },
+          { x: 0.0, y: 1.2, theta: 90, thetaOn: true, stop: true },
+        ],
+        { headingMode: "tangent" },
+      );
+      const rCorner = generateTrajectory({ path: lCorner, robot: swerve });
+      expect(rCorner.ok).toBe(true);
+      expect(rCorner.bordeauxValidation.valid).toBe(true);
+      expect(rCorner.stationaryActions.some((a) => a.kind === "turn" && a.waypointIndex === 1)).toBe(true);
+
+      // 2b) Multi-segment tangent path crossing +-180 deg from rest to rest (no 360-deg jump or eps shrinkage)
+      const westTangent = makePath(
+        swerve,
+        [
+          { x: 2.5, y: 0.4, theta: 180, thetaOn: true, stop: true, segType: "bezier" },
+          { x: 0.5, y: 0.7, theta: 180, thetaOn: false, stop: false, segType: "bezier" },
+          { x: -1.6, y: 0.1, theta: 200, thetaOn: true, stop: true },
+        ],
+        { headingMode: "tangent" },
+      );
+      const rWest = generateTrajectory({ path: westTangent, robot: swerve });
+      expect(rWest.ok).toBe(true);
+      expect(rWest.bordeauxValidation.valid).toBe(true);
+      expect(Math.abs(unwrappedDelta(rWest.bordeauxSamples))).toBeLessThan(Math.PI * 0.75);
+
+      // 3) Deterministic repeatability: identical inputs produce bit-for-bit identical output
+      const rA = generateTrajectory({ path: ccwPath, robot: swerve });
+      const rB = generateTrajectory({ path: ccwPath, robot: swerve });
+      expect(rA.ok).toBe(true);
+      expect(rB.ok).toBe(true);
+      expect(rA.totalTimeS).toBe(rB.totalTimeS);
+      expect(rA.bordeauxSamples.length).toBe(rB.bordeauxSamples.length);
+      for (let i = 0; i < rA.bordeauxSamples.length; i += 1) {
+        expect(rA.bordeauxSamples[i].x).toBe(rB.bordeauxSamples[i].x);
+        expect(rA.bordeauxSamples[i].y).toBe(rB.bordeauxSamples[i].y);
+        expect(rA.bordeauxSamples[i].headingRad).toBe(rB.bordeauxSamples[i].headingRad);
+      }
+    });
+
+    it("converges stably across ULP perturbations on free-waypoint part rules and refuses malformed lookAt", () => {
+      const swerve = newRobot();
+      const times: number[] = [];
+      for (const eps of [0, 1e-14, -1e-14, 1e-12]) {
+        const p = makePath(swerve, [
+          { x: -1.6, y: -0.8, theta: 0, thetaOn: true, stop: true, segType: "bezier" },
+          { x: 0.4 + eps, y: 0.4, theta: 35, thetaOn: false, stop: false, segType: "bezier" },
+          { x: 1.8, y: -0.4, theta: 0, thetaOn: true, stop: true },
+        ]);
+        const r = generateTrajectory({
+          path: p,
+          robot: swerve,
+          options: {
+            drivingStyle: "auto",
+            obstacles: { enabled: false },
+            freeWaypointPositions: [1],
+            rules: [
+              {
+                kind: "keepPartNearPoint",
+                startWaypoint: 1,
+                endWaypoint: 1,
+                partOffsetM: { x: 0.42, y: 0 },
+                targetM: { x: 0.85, y: 0.4 },
+                maxRadiusM: 0.02,
+              },
+            ],
+          },
+        });
+        expect(r.ok).toBe(true);
+        expect(r.bordeauxValidation.valid).toBe(true);
+        expect(r.exportedForcesValid).toBe(true);
+        times.push(r.totalTimeS);
+      }
+      expect(Math.max(...times) - Math.min(...times)).toBeLessThan(1e-3);
+
+      // Missing segmentLookAt must be refused cleanly at preflight
+      const badLook = makePath(swerve, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segmentHeadingMode: "lookAt" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rBad = generateTrajectory({ path: badLook, robot: swerve, options: { obstacles: { enabled: false } } });
+      expect(rBad.ok).toBe(false);
+      expect(rBad.failureKind).toBe("infeasible-rules");
+    });
+  });
+
+  describe("Round-1 review blocker regressions", () => {
+    it("Blocker 1: validates final post-action samples (non-stopped startVel + terminal wait) and high-CG jiggle wheel loads", () => {
+      const robot = newRobot();
+      const pathA = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: false, segType: "line" },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true, wait: 0.2 },
+        ],
+        { startVel: 1.0, goalVel: 0, headingMode: "manual" },
+      );
+      const resA = generateTrajectory({ path: pathA, robot });
+      expect(resA.ok).toBe(true);
+      expect(resA.bordeauxValidation.valid).toBe(true);
+      const directVal = validateOptimizedTrajectory(
+        { path: pathA, robot },
+        resA.bordeauxSamples,
+        { angularKinematics: "sample", exportedTurns: true },
+      );
+      expect(directVal.violations).toHaveLength(0);
+
+      // High-CG diagonal jiggle must widen stroke duration so actual wheel load fraction stays >= 0.03
+      const highCgRobot: RobotConfig = {
+        ...robot,
+        heightM: 1.2,
+        driveModel: { ...robot.driveModel!, cgHeightM: 0.7 },
+      };
+      const pathB = makePath(
+        highCgRobot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          {
+            x: 1.5,
+            y: 0,
+            theta: 0,
+            thetaOn: true,
+            stop: true,
+            jiggle: { distanceM: 0.1, strokes: 2, startDeg: 45, stepDeg: 180, strokeTimeS: 0.3 },
+          },
+        ],
+        { headingMode: "manual" },
+      );
+      const resB = generateTrajectory({ path: pathB, robot: highCgRobot });
+      expect(resB.ok).toBe(true);
+      expect(resB.minWheelLoadFrac).toBeGreaterThanOrEqual(0.03);
+      const jgAct = resB.stationaryActions.find((a) => a.kind === "jiggle");
+      expect(jgAct).toBeDefined();
+      const strokeDurationS = (jgAct!.endTimeS - jgAct!.startTimeS) / 2;
+      const physB = resolvePhysics(pathB, highCgRobot, "bordeaux", resB.drivingStyle, resB.isMaxAll);
+      const actualLoadFrac = computeJiggleMinWheelLoadFrac(0.1, strokeDurationS, 2, 45, 180, physB);
+      expect(actualLoadFrac).toBeGreaterThanOrEqual(0.03);
+      // Independent first-principles check at 45 deg diagonal: aPeak = 16*d/T^2
+      const aPeak = (16 * 0.1) / (strokeDurationS * strokeDurationS);
+      const halfL = highCgRobot.driveModel!.wheelbaseM! / 2;
+      const halfW = highCgRobot.driveModel!.trackwidthM! / 2;
+      const indepLoadFrac = 1 - (0.7 / 9.80665) * (Math.abs(aPeak * Math.SQRT1_2) / halfL + Math.abs(aPeak * Math.SQRT1_2) / halfW);
+      expect(indepLoadFrac).toBeGreaterThanOrEqual(0.03);
+    });
+
+    it("Blocker 2: catches terminal KeepInRegion footprint violation during stationary turnInPlace", () => {
+      const robot = newRobot();
+      const path = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          {
+            x: 1.5,
+            y: 0,
+            theta: 0,
+            thetaOn: true,
+            stop: true,
+            turnInPlace: { headingDeg: 90, direction: "shortest" },
+          },
+        ],
+        { headingMode: "manual" },
+      );
+      const res = generateTrajectory({
+        path,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "keepInRegion",
+              shape: { kind: "rect", xMin: 1.0, xMax: 2.0, yMin: -0.5, yMax: 0.5 },
+              startWaypoint: 1,
+              endWaypoint: 1,
+            },
+          ],
+        },
+      });
+      expect(res.ok).toBe(false);
+      expect(res.failureKind).toBe("infeasible-rules");
+      expect(res.regionRuleMaxViolationM[0]).toBeGreaterThan(0.09);
+    });
+
+    it("Blocker 3: activates dynamic param rotation target when an earlier manual Bézier shortens", () => {
+      const robot = newRobot();
+      const path = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "bezier", segmentHeadingMode: "manual" },
+          { x: 0.0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "targets" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "manual",
+          targets: [{ anchor: "param", f: 0.6, deg: 90 }],
+        },
+      );
+      path.waypoints[0].nextC = { x: -1.0, y: 2.0 };
+      path.waypoints[1].prevC = { x: -0.5, y: 2.0 };
+
+      const res = generateTrajectory({ path, robot, options: { obstacles: { enabled: false } } });
+      expect(res.ok).toBe(true);
+      expect(res.remappingIterations).toBeGreaterThanOrEqual(2);
+      // Sample closest to f = 0.6 along the moving path must match 90 deg
+      const targetS = 0.6 * res.movingDistanceM;
+      let nearest = res.bordeauxSamples[0];
+      for (const s of res.bordeauxSamples) {
+        if (Math.abs(s.s - targetS) < Math.abs(nearest.s - targetS)) nearest = s;
+      }
+      expect(Math.abs(wrapRadians(nearest.headingRad - 90 * DEG))).toBeLessThan(2.5 * DEG);
+    });
+
+    it("Blocker 4: never silently drops close rotation targets and resolves boundary wp targets across stationary breaks", () => {
+      const robot = newRobot();
+      // 4A: Two close targets (2.4 mm apart) with 130 deg jump must never succeed while missing the 20 deg target
+      const closePath = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "targets",
+          targets: [
+            { anchor: "param", f: 0.5, deg: 20 },
+            { anchor: "param", f: 0.5008, deg: 150 },
+          ],
+        },
+      );
+      const resClose = generateTrajectory({ path: closePath, robot, options: { obstacles: { enabled: false } } });
+      if (resClose.ok) {
+        const s0 = 0.5 * resClose.movingDistanceM;
+        let near0 = resClose.bordeauxSamples[0];
+        for (const s of resClose.bordeauxSamples) {
+          if (Math.abs(s.s - s0) < Math.abs(near0.s - s0)) near0 = s;
+        }
+        expect(Math.abs(wrapRadians(near0.headingRad - 20 * DEG))).toBeLessThan(3.0 * DEG);
+      } else {
+        expect(resClose.ok).toBe(false);
+      }
+
+      // 4B: Boundary wp target {w:1, t:0, deg:45} on incoming targets seg arrives at 45 deg before turning in place to 90 deg
+      const seamPath = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "targets" },
+          {
+            x: 0.0,
+            y: 0,
+            theta: 0,
+            thetaOn: false,
+            stop: true,
+            segType: "line",
+            segmentHeadingMode: "targets",
+            turnInPlace: { headingDeg: 90, direction: "shortest" },
+          },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "targets",
+          targets: [{ anchor: "wp", w: 1, t: 0, f: 0.5, deg: 45 }],
+        },
+      );
+      const resSeam = generateTrajectory({ path: seamPath, robot, options: { obstacles: { enabled: false } } });
+      expect(resSeam.ok).toBe(true);
+      const arrSample = resSeam.bordeauxSamples[resSeam.waypointSampleIndices[1]];
+      expect(Math.abs(wrapRadians(arrSample.headingRad - 45 * DEG))).toBeLessThan(2.0 * DEG);
+      expect(Math.abs(wrapRadians(resSeam.bordeauxSamples.at(-1)!.headingRad - 90 * DEG))).toBeLessThan(2.0 * DEG);
+
+      // Conflict case: incoming seg is manual (not targets) while outgoing seg is targets with turnInPlace 90 deg
+      const seamConflict = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "manual" },
+          {
+            x: 0.0,
+            y: 0,
+            theta: 0,
+            thetaOn: false,
+            stop: true,
+            segType: "line",
+            segmentHeadingMode: "targets",
+            turnInPlace: { headingDeg: 90, direction: "shortest" },
+          },
+          { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true },
+        ],
+        {
+          headingMode: "targets",
+          targets: [{ anchor: "wp", w: 1, t: 0, f: 0.5, deg: 45 }],
+        },
+      );
+      const resSeamConflict = generateTrajectory({ path: seamConflict, robot, options: { obstacles: { enabled: false } } });
+      expect(resSeamConflict.ok).toBe(false);
+      expect(resSeamConflict.failureKind).toBe("infeasible-rules");
+    });
+
+    it("Blocker 5: unwraps chained directed rotations in anchor order (0 -> -90 cw -> -315 cw) without reversing", () => {
+      const robot = newRobot();
+      const path = makePath(
+        robot,
+        [
+          { x: -2.0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 2.0, y: 0, theta: 45, thetaOn: true, stop: true, rotationDirection: "cw" },
+        ],
+        {
+          headingMode: "targets",
+          targets: [{ anchor: "param", f: 0.5, deg: -90, rotationDirection: "cw" }],
+        },
+      );
+      const res = generateTrajectory({ path, robot, options: { obstacles: { enabled: false } } });
+      expect(res.ok).toBe(true);
+      const unwrapped: number[] = [res.bordeauxSamples[0].headingRad];
+      for (let i = 1; i < res.bordeauxSamples.length; i += 1) {
+        unwrapped.push(
+          unwrapped[i - 1] + wrapRadians(res.bordeauxSamples[i].headingRad - res.bordeauxSamples[i - 1].headingRad),
+        );
+      }
+      // Midpoint at f = 0.5 must be -90 deg (NOT -450 deg) and final heading must be -315 deg
+      const midIdx = res.bordeauxSamples.findIndex((s) => s.s >= 0.5 * res.movingDistanceM);
+      expect(unwrapped[midIdx] / DEG).toBeCloseTo(-90, 0);
+      expect(unwrapped.at(-1)! / DEG).toBeCloseTo(-315, 0);
+      // Must rotate clockwise throughout (never exceed +5 deg above previous minimum)
+      let minSeen = unwrapped[0];
+      for (const h of unwrapped) {
+        expect(h - minSeen).toBeLessThan(5 * DEG);
+        if (h < minSeen) minSeen = h;
+      }
+    });
+
+    it("Blocker 6: handles interior jiggle without throwing in Normal qualification and computes exact multi-jiggle executedDistanceM", () => {
+      const robot = newRobot();
+      const jiggle = { distanceM: 0.08, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.25 };
+      const singleInterior = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0.0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      const resSingle = generateTrajectory({ path: singleInterior, robot });
+      expect(resSingle.ok).toBe(true);
+      expect(resSingle.movingDistanceM).toBeCloseTo(3.0, 3);
+      expect(resSingle.executedDistanceM).toBeCloseTo(3.32, 3);
+
+      const doubleJiggle = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle },
+          { x: 0.0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      const resDouble = generateTrajectory({
+        path: doubleJiggle,
+        robot,
+        options: { curveSmoothing: "bounded-g2" },
+      });
+      expect(resDouble.ok).toBe(true);
+      expect(resDouble.movingDistanceM).toBeCloseTo(3.0, 3);
+      // 3.0 m moving + 2 jiggles * (2 strokes * 2 * 0.08 m) = 3.640000 m exact
+      expect(resDouble.executedDistanceM).toBeCloseTo(3.64, 3);
+    });
+
+    it("Blocker 7: certifies singleton terminal AimPartAtPoint with wait and preserves exact arrival heading into turnInPlace for zero-radius KeepPartNearPoint", () => {
+      const robot = newRobot();
+      // 7A: Singleton AimPartAtPoint at waypoint 1 with wait 0.2 s and 0.3 deg offset vs 0.1 deg tolerance
+      const aimPath = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, wait: 0.2 },
+        ],
+        { headingMode: "manual" },
+      );
+      const resAim = generateTrajectory({
+        path: aimPath,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "aimPartAtPoint",
+              startWaypoint: 1,
+              endWaypoint: 1,
+              targetM: { x: 2.5, y: Math.tan(0.3 * DEG) },
+              toleranceRad: 0.1 * DEG,
+            },
+          ],
+        },
+      });
+      expect(resAim.ok).toBe(false);
+      expect(resAim.failureKind).toBe("infeasible-rules");
+      expect(resAim.aimRuleMaxErrDeg[0]).toBeGreaterThanOrEqual(0.29);
+
+      // 7B: 180 deg terminal arrival + turnInPlace to 90 deg + intervalsPerSegment: 3 + zero-radius part at (0.7, 0)
+      const partPath = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          {
+            x: 1.5,
+            y: 0,
+            theta: 180,
+            thetaOn: true,
+            stop: true,
+            turnInPlace: { headingDeg: 90, direction: "shortest" },
+          },
+        ],
+        { headingMode: "manual" },
+      );
+      const resPart = generateTrajectory({
+        path: partPath,
+        robot,
+        options: {
+          intervalsPerSegment: 3,
+          rules: [
+            {
+              kind: "keepPartNearPoint",
+              startWaypoint: 1,
+              endWaypoint: 1,
+              partOffsetM: { x: 0.8, y: 0 },
+              targetM: { x: 0.7, y: 0 },
+              maxRadiusM: 0,
+            },
+          ],
+        },
+      });
+      expect(resPart.ok).toBe(true);
+      const arr = resPart.bordeauxSamples[resPart.waypointSampleIndices[1]];
+      const px = arr.x + Math.cos(arr.headingRad) * 0.8;
+      const py = arr.y + Math.sin(arr.headingRad) * 0.8;
+      expect(Math.hypot(px - 0.7, py)).toBeLessThan(1e-4);
+    });
+
+    it("Blocker 8: rejects malformed runtime enums, NaN anchors/markers, non-finite mesh/limits, and undersized circle KeepInRegion", () => {
+      const robot = newRobot();
+      const base = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+
+      // Invalid physicsMode casing must never silently bypass Bordeaux checks
+      const rMode = generateTrajectory({
+        path: base,
+        robot,
+        options: { physicsMode: "Bordeaux" as unknown as "bordeaux" },
+      });
+      expect(rMode.ok).toBe(false);
+      expect(rMode.failureKind).toBe("unsupported");
+
+      // Target with NaN waypoint index
+      const badTargetPath: PathDoc = {
+        ...base,
+        headingMode: "targets",
+        targets: [{ anchor: "wp", w: Number.NaN, f: 0.5, deg: 90 }],
+      };
+      expect(generateTrajectory({ path: badTargetPath, robot }).ok).toBe(false);
+
+      // Marker with NaN fraction
+      const badMarkerPath: PathDoc = {
+        ...base,
+        markers: [{ name: "bad", anchor: "param", f: Number.NaN }],
+      };
+      expect(generateTrajectory({ path: badMarkerPath, robot }).ok).toBe(false);
+
+      // Infinite intervalsPerSegment must fail immediately at preflight
+      const rInfIps = generateTrajectory({
+        path: base,
+        robot,
+        options: { intervalsPerSegment: Number.POSITIVE_INFINITY },
+      });
+      expect(rInfIps.ok).toBe(false);
+      expect(rInfIps.failureKind).toBe("unsupported");
+
+      // Infinite maxVel constraint
+      const infVelPath: PathDoc = {
+        ...base,
+        constraints: { ...base.constraints, maxVel: Number.POSITIVE_INFINITY },
+      };
+      expect(generateTrajectory({ path: infVelPath, robot }).ok).toBe(false);
+
+      // Circle KeepInRegion smaller than robot half-diagonal (~0.594 m)
+      const rSmallCircle = generateTrajectory({
+        path: base,
+        robot,
+        options: {
+          rules: [
+            {
+              kind: "keepInRegion",
+              shape: { kind: "circle", centerM: { x: 0, y: 0 }, radiusM: 0.4 },
+              startWaypoint: 0,
+              endWaypoint: 1,
+            },
+          ],
+        },
+      });
+      expect(rSmallCircle.ok).toBe(false);
+      expect(rSmallCircle.failureKind).toBe("infeasible-rules");
+    });
+
+    it("Blocker 9: rejects incompatible fixed waypoint on literal zero-width chord lane and certifies exact zero-width straight drawn lane", () => {
+      const robot = newRobot();
+      const offsetMid = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0.0, y: 0.0004, theta: 0, thetaOn: true, stop: false, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rBad = generateTrajectory({
+        path: offsetMid,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "chord", maxDistanceM: 0, startWaypoint: 0, endWaypoint: 2 }],
+        },
+      });
+      expect(rBad.ok).toBe(false);
+      expect(rBad.failureKind).toBe("infeasible-rules");
+
+      const exactLine = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rGood = generateTrajectory({
+        path: exactLine,
+        robot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "drawn", maxDistanceM: 0, startWaypoint: 0, endWaypoint: 1 }],
+        },
+      });
+      expect(rGood.ok).toBe(true);
+      expect(rGood.curveDeviation.maxFwdM).toBeLessThanOrEqual(1e-5);
+    });
+
+    it("Non-blocking #1: rotating robot-edge separating axis clearance derivative matches central finite differences", () => {
+      const verts = robotFootprintVertices(newRobot());
+      const box = { xMin: 0.35, xMax: 0.55, yMin: 0.2, yMax: 0.4 };
+      const h = 0.4;
+      const eps = 1e-6;
+      const c = rotatedFootprintBoxClearance(0, 0, h, verts, box);
+      const cp = rotatedFootprintBoxClearance(0, 0, h + eps, verts, box);
+      const cm = rotatedFootprintBoxClearance(0, 0, h - eps, verts, box);
+      const fd = (cp.clearanceM - cm.clearanceM) / (2 * eps);
+      const analytical = -c.nx * c.ryW + c.ny * c.rxW;
+      expect(analytical).toBeCloseTo(fd, 4);
+      expect(analytical).toBeGreaterThan(0.04);
+    });
+  });
+
+  describe("Round-2 review blocker regressions", () => {
+    const jig = (startDeg: number) => ({
+      distanceM: 0.08,
+      strokes: 2,
+      startDeg,
+      stepDeg: 180,
+      strokeTimeS: 0.25,
+    });
+
+    it("R2-Blocker 1: qualifies exported jiggle module forces and post-action moving seams with zero direct validation violations", () => {
+      const robot = newRobot();
+
+      // Terminal angled jiggle: exported rolling forces stay well within motor limits
+      const pTerm = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, jiggle: jig(15) },
+        ],
+        { headingMode: "manual" },
+      );
+      const rTerm = generateTrajectory({ path: pTerm, robot });
+      expect(rTerm.ok).toBe(true);
+      expect(rTerm.bordeauxValidation.valid).toBe(true);
+      expect(rTerm.exportedForcesValid).toBe(true);
+      const physTerm = resolvePhysics(pTerm, robot, "bordeaux", "balanced", false);
+      const directTerm = validateOptimizedTrajectory(physTerm.physInput, rTerm.bordeauxSamples, {
+        angularKinematics: "sample",
+        exportedTurns: true,
+      });
+      expect(directTerm.violations).toHaveLength(0);
+      const canon = buildCanonicalPathState(physTerm.physInput.path, rTerm.bordeauxSamples);
+      const dense = densifyRobotSamples(
+        rTerm.bordeauxSamples,
+        canon.points.map((pt) => pt.tangentRad),
+        canon.points.map((pt) => pt.curvatureInvM),
+      );
+      const modForces = buildModuleForces(physTerm.physInput.robot, dense.samples, dense.travelHeadings, dense.curvatures);
+      let maxAbsRollN = 0;
+      for (const row of modForces) {
+        for (const f of row) maxAbsRollN = Math.max(maxAbsRollN, Math.abs(f));
+      }
+      expect(maxAbsRollN).toBeLessThan(340);
+
+      // Interior jiggle + wait followed by departure: direct validation has zero seam violations
+      const pSeam = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig(90), wait: 0.15 },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      const rSeam = generateTrajectory({ path: pSeam, robot });
+      expect(rSeam.ok).toBe(true);
+      expect(rSeam.bordeauxValidation.valid).toBe(true);
+      expect(rSeam.exportedForcesValid).toBe(true);
+      const physSeam = resolvePhysics(pSeam, robot, "bordeaux", "balanced", false);
+      const directSeam = validateOptimizedTrajectory(physSeam.physInput, rSeam.bordeauxSamples, {
+        angularKinematics: "sample",
+        exportedTurns: true,
+      });
+      expect(directSeam.violations).toHaveLength(0);
+    });
+
+    it("R2-Blocker 2: directed cw and ccw spans prohibit local angular-velocity reversal", () => {
+      const robot = newRobot();
+      const pCw = makePath(
+        robot,
+        [
+          { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 2, y: 0, theta: -170, thetaOn: true, stop: true, rotationDirection: "cw" },
+        ],
+        {
+          targets: [{ anchor: "param", f: 0.5, deg: -5, rotationDirection: "cw" }],
+        },
+      );
+      const rCw = generateTrajectory({ path: pCw, robot, options: { obstacles: { enabled: false } } });
+      expect(rCw.ok).toBe(true);
+      let minSoFar = rCw.bordeauxSamples[0].headingRad;
+      for (const sm of rCw.bordeauxSamples) {
+        expect(sm.angularVelocityRadps).toBeLessThanOrEqual(0.025);
+        if (sm.headingRad < minSoFar) minSoFar = sm.headingRad;
+        expect((sm.headingRad - minSoFar) / DEG).toBeLessThanOrEqual(0.35);
+      }
+      expect(rCw.bordeauxSamples.at(-1)!.headingRad / DEG).toBeCloseTo(-170, 0);
+
+      const pCcw = makePath(
+        robot,
+        [
+          { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 2, y: 0, theta: 170, thetaOn: true, stop: true, rotationDirection: "ccw" },
+        ],
+        {
+          targets: [{ anchor: "param", f: 0.5, deg: 5, rotationDirection: "ccw" }],
+        },
+      );
+      const rCcw = generateTrajectory({ path: pCcw, robot, options: { obstacles: { enabled: false } } });
+      expect(rCcw.ok).toBe(true);
+      let maxSoFar = rCcw.bordeauxSamples[0].headingRad;
+      for (const sm of rCcw.bordeauxSamples) {
+        expect(sm.angularVelocityRadps).toBeGreaterThanOrEqual(-0.025);
+        if (sm.headingRad > maxSoFar) maxSoFar = sm.headingRad;
+        expect((maxSoFar - sm.headingRad) / DEG).toBeLessThanOrEqual(0.35);
+      }
+      expect(rCcw.bordeauxSamples.at(-1)!.headingRad / DEG).toBeCloseTo(170, 0);
+    });
+
+    it("R2-Blocker 3: preflight cleanly refuses null waypoints/loadBursts/previousSamples, NaN heightM, and unknown options while accepting valid custom footprints", () => {
+      const robot = newRobot();
+      const base = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true },
+      ]);
+
+      const nullWpPath = { ...base, waypoints: [base.waypoints[0], null as unknown as Waypoint] };
+      const rNullWp = generateTrajectory({ path: nullWpPath, robot, options: { obstacles: { enabled: false } } });
+      expect(rNullWp.ok).toBe(false);
+      expect(rNullWp.failureKind).toBe("infeasible-rules");
+
+      const nullBurstRobot: RobotConfig = {
+        ...robot,
+        driveModel: { ...robot.driveModel!, loadBursts: [null as unknown as { startTimeS: number; endTimeS: number; currentA: number }] },
+      };
+      const rNullBurst = generateTrajectory({ path: base, robot: nullBurstRobot, options: { obstacles: { enabled: false } } });
+      expect(rNullBurst.ok).toBe(false);
+      expect(rNullBurst.failureKind).toBe("infeasible-rules");
+
+      const rNullPrev = generateTrajectory({
+        path: base,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          previousSamples: [null as unknown as { x: number; y: number }, null as unknown as { x: number; y: number }],
+        },
+      });
+      expect(rNullPrev.ok).toBe(false);
+      expect(rNullPrev.failureKind).toBe("infeasible-rules");
+
+      const nanHeightRobot: RobotConfig = { ...robot, heightM: Number.NaN };
+      const trenchPath = makePath(robot, [
+        { x: 1.6, y: 3.35, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 5.6, y: 3.35, theta: 0, thetaOn: true, stop: true },
+      ]);
+      const rNanHeight = generateTrajectory({
+        path: trenchPath,
+        robot: nanHeightRobot,
+        options: {
+          rules: [{ kind: "stayInLane", reference: "chord", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 }],
+        },
+      });
+      expect(rNanHeight.ok).toBe(false);
+      expect(rNanHeight.failureKind).toBe("infeasible-rules");
+
+      const rUnknownOpt = generateTrajectory({
+        path: base,
+        robot,
+        options: { obstacles: { enabled: false }, shapeMode: "invalid" } as unknown as Record<string, unknown>,
+      });
+      expect(rUnknownOpt.ok).toBe(false);
+      expect(rUnknownOpt.failureKind).toBe("unsupported");
+
+      const polyRobot: RobotConfig = {
+        ...robot,
+        footprint: {
+          kind: "polygon",
+          verticesM: [
+            { x: -0.4, y: -0.4 },
+            { x: 0.4, y: -0.4 },
+            { x: 0.4, y: 0.4 },
+            { x: -0.4, y: 0.4 },
+          ],
+        },
+      };
+      const rPoly = generateTrajectory({ path: base, robot: polyRobot, options: { obstacles: { enabled: false } } });
+      expect(rPoly.ok).toBe(true);
+    });
+
+    it("R2-Blocker 4: drawn StayInLane certifies stationary jiggle actions at interior end and start waypoints", () => {
+      const robot = newRobot();
+      const pEndJig = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig(90) },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      const rEnd = generateTrajectory({
+        path: pEndJig,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          rules: [{ kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 }],
+        },
+      });
+      expect(rEnd.ok).toBe(false);
+      expect(rEnd.failureKind).toBe("infeasible-rules");
+
+      const pStartJig = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig(90) },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "manual" },
+      );
+      const rStart = generateTrajectory({
+        path: pStartJig,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          rules: [{ kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 }],
+        },
+      });
+      expect(rStart.ok).toBe(false);
+      expect(rStart.failureKind).toBe("infeasible-rules");
+    });
+
+    it("R2-Blocker 5: implicit 180-degree stationary turn honors implicitHalfTurnClockwise", () => {
+      const robot = newRobot();
+      const pHalf = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: false, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: false, stop: true, segType: "line", implicitHalfTurnClockwise: true },
+          { x: -1.0, y: 0, theta: 0, thetaOn: false, stop: true },
+        ],
+        { headingMode: "tangent" },
+      );
+      const rHalf = generateTrajectory({ path: pHalf, robot, options: { obstacles: { enabled: false } } });
+      expect(rHalf.ok).toBe(true);
+      const minDeg = Math.min(...rHalf.bordeauxSamples.map((s) => s.headingRad / DEG));
+      const maxDeg = Math.max(...rHalf.bordeauxSamples.map((s) => s.headingRad / DEG));
+      expect(maxDeg).toBeLessThanOrEqual(1.0);
+      expect(minDeg).toBeCloseTo(-180, 0);
+      expect(rHalf.bordeauxSamples.at(-1)!.headingRad / DEG).toBeCloseTo(-180, 0);
+    });
+
+    it("R2-Blocker 6: starting turnInPlace(90) on a tangent segment curves along tangent heading even at intervalsPerSegment=3", () => {
+      const robot = newRobot();
+      const pTan = makePath(
+        robot,
+        [
+          {
+            x: -1.5,
+            y: 0,
+            theta: 0,
+            thetaOn: true,
+            stop: true,
+            segType: "line",
+            turnInPlace: { headingDeg: 90, direction: "shortest" },
+          },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { headingMode: "tangent" },
+      );
+      const rTan = generateTrajectory({
+        path: pTan,
+        robot,
+        options: { obstacles: { enabled: false }, intervalsPerSegment: 3 },
+      });
+      expect(rTan.ok).toBe(true);
+      const canon = buildCanonicalPathState(pTan, rTan.bordeauxSamples);
+      let maxTanErrDeg = 0;
+      for (let i = 0; i < rTan.bordeauxSamples.length; i += 1) {
+        const sm = rTan.bordeauxSamples[i];
+        if (sm.velocityMps > 0.25) {
+          const errDeg = Math.abs(wrapRadians(sm.headingRad - canon.points[i].tangentRad)) / DEG;
+          if (errDeg > maxTanErrDeg) maxTanErrDeg = errDeg;
+        }
+      }
+      expect(maxTanErrDeg).toBeLessThan(3.0);
+    });
+
+    it("R2-Blocker 7: respectRanges: false ignores speed ranges consistently across solving and final certification", () => {
+      const robot = newRobot();
+      const pRng = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true },
+        ],
+        { ranges: [{ anchor: "param", f0: 0, f1: 1, maxVel: 1.2 }] },
+      );
+      const rIgnored = generateTrajectory({
+        path: pRng,
+        robot,
+        options: { obstacles: { enabled: false }, respectRanges: false },
+      });
+      expect(rIgnored.ok).toBe(true);
+      expect(rIgnored.bordeauxValidation.valid).toBe(true);
+      const maxSpd = Math.max(...rIgnored.bordeauxSamples.map((s) => s.velocityMps));
+      expect(maxSpd).toBeGreaterThan(2.5);
+    });
+  });
+});
