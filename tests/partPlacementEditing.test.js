@@ -10,11 +10,16 @@ import { flipRoutine } from '../src/renderer/lib/routineFlip';
 import { blankPath, buildWaypoints, createDemoProject } from '../src/core/project/defaults';
 import { encodeProjectFile } from '../src/core/project/fileFormat';
 import { robotFileContents, parseRobotFile } from '../src/core/project/robotFile';
-import { countPartUses, partOnField, placeWaypoints, setWaypointPart } from '../src/core/project/partPlacement';
+import { countPartUses, partOnField, placeWaypoints, setWaypointPart as choosePart } from '../src/core/project/partPlacement';
 import { FIELD_X_MAX, FIELD_X_MIN } from '../src/core/math/fieldBounds';
 import { updatePart } from '../src/core/robotParts';
 import { validateProject } from '../src/core/validation';
 
+/** Chooses a part, then moves its point as dragging does. */
+function setWaypointPart(path, index, part, on, point) {
+  const chosen = choosePart(path, index, part, on);
+  return point ? placeWaypoints({ ...chosen, waypoints: chosen.waypoints.map((waypoint, at) => at === index ? { ...waypoint, place: { ...waypoint.place, point } } : waypoint) }, on) : chosen;
+}
 const CLAW = { id: 'part_claw', name: 'Claw', centerM: { x: 0.45, y: 0.2 } };
 const SPOT = { x: 0.1, y: 1.9 };
 const robot = { ...createDemoProject().robot, parts: [CLAW] };
@@ -100,17 +105,6 @@ describe('linked waypoints', () => {
     expect(PathLinks.settle(after)).toBe(after);
   });
 
-  it('shares one point between two linked parts that arrive at different headings', () => {
-    const second = { ...path('b') };
-    second.waypoints = second.waypoints.map((waypoint, index) => index === 2 ? { ...waypoint, theta: 140 } : waypoint);
-    const both = project(link(placed('a'), 1), link(setWaypointPart(second, 2, CLAW.id, robot, SPOT), 2));
-    const after = PathLinks.settle(PathLinks.reconcile(both));
-    expect(after.paths.flatMap((doc) => misses(doc)).every((miss) => miss < 1e-6)).toBe(true);
-    expect(after.paths[1].waypoints[2].place.point).toEqual(after.paths[0].waypoints[1].place.point);
-    expect(after.paths[1].waypoints[2].x).not.toBeCloseTo(after.paths[0].waypoints[1].x, 1);
-    expect(PathLinks.linkedPartPoint(after, 'b', 2)).toEqual(SPOT);
-  });
-
   it('stops a drag where the linked part would leave the field, so the project still saves', () => {
     const start = PathLinks.settle(project(link(placed('a'), 1), link(path('b'), 2)));
     start.paths[0].waypoints[1].theta = 0;
@@ -137,19 +131,6 @@ describe('linked waypoints', () => {
     const moved = PathLinks.settle(replaceEditedPath(longer, moveWaypointTo(structuredClone(longer.paths[1]), 2, { x: 1, y: 2 })));
     expect(moved.paths[0].waypoints[1].place.point).not.toEqual(SPOT);
     expect(PathLinks.settle(replaceEditedPath(moved, longer.paths[1], points)).paths[0].waypoints[1].place.point).toEqual(SPOT);
-  });
-
-  it('undoes a move of a point two parts share, even where the robot ends up in the same place', () => {
-    const claw = (x) => ({ ...robot, parts: [{ ...CLAW, centerM: { x, y: 0 } }] }), point = { x: 1.5, y: 1.3 };
-    const end = (id) => { const doc = path(id); Object.assign(doc.waypoints[3], { place: { part: CLAW.id, point } }); return link(doc, 3); };
-    const start = PathLinks.settle({ ...project(end('a'), end('b')), robot: claw(0.5) });
-    const moved = PathLinks.settle(replaceEditedPath(start, moveWaypointTo(structuredClone(start.paths[1]), 3, { x: 1.75, y: 1.3 })));
-    expect(moved.paths[0].waypoints[3].place.point).toEqual({ x: 1.75, y: 1.3 });
-    const longer = PathLinks.settle({ ...moved, robot: claw(0.75) });
-    expect(longer.paths[1].waypoints[3].x).toBeCloseTo(start.paths[1].waypoints[3].x, 9);
-    const undone = PathLinks.settle(replaceEditedPath(longer, start.paths[1], PathLinks.linkedPartPoints(start, 'b')));
-    expect(undone.paths.map((doc) => doc.waypoints[3].place.point)).toEqual([point, point]);
-    expect(undone.paths.map((doc) => doc.waypoints[3].x)).toEqual([expect.closeTo(0.75, 9), expect.closeTo(0.75, 9)]);
   });
 
   it('does nothing at all without a placed part', () => {

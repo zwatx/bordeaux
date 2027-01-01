@@ -103,15 +103,17 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
   }
   const countOf = (count, noun) => count + ' ' + noun + (count === 1 ? '' : 's');
-  function normalizeProject(raw) {
-    return PathLinks.settle(PathLinks.reconcile(normalizeProjectData(raw)));
+  /** A project as the app uses it. `separated` names waypoints unlinked because their linked spot had several robot parts. */
+  function openProject(raw) {
+    const { project, separated } = PathLinks.separateParts(normalizeProjectData(raw));
+    return { project: PathLinks.settle(PathLinks.reconcile(project)), separated };
   }
   function duplicatePathForLibrary(source, name) {
     const duplicate = clone(source);
     duplicate.id = pathId();
     duplicate.name = name;
     duplicate.markers = duplicate.markers.map((marker) => ({ ...marker, id: markerId() }));
-    return duplicate;
+    return PathLinks.separateCopy(duplicate);
   }
   function currentPathLength(derivation) {
     const length = derivation?.current ? derivation.value?.sample?.length : null;
@@ -847,8 +849,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const routine = routines.find((candidate) => candidate.id === routineLibrary.activeRoutineId) || routines[0];
     // One chronological journal; each surface undoes only its own scope or project-wide changes.
     const history = useMemo(() => createUndoHistory(), []);
+    // About robot parts on linked waypoints: why a change wasn't made, or what it did that its control doesn't show.
+    const [partNotice, setPartNotice] = useState(null);
     const recordUndo = useCallback((entry) => {
       history.record(entry);
+      setPartNotice((shown) => shown?.refused ? null : shown);
       const action = deletionAction.current;
       if (action && history.peekUndo(action.scopes) !== action.entry) retireDeletion();
       force((x) => x + 1);
@@ -1284,10 +1289,14 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const cancelEdit = useCallback(() => {
       return editStore.cancel();
     }, [editStore]);
+    /** Makes one edit of the open path. Returns false, and says why, when a linked robot part rules it out. */
     const commit = useCallback((fn, waypointOrderChanged = false) => {
       cancelEdit();
+      const next = fn(editablePath(docRef.current)), refusal = PathLinks.partRefusal(projectRef.current, next);
+      if (refusal) { setPartNotice({ ...refusal, refused: true }); return false; }
       beginHistory(waypointOrderChanged);
-      writeEdit(fn(editablePath(docRef.current)));
+      writeEdit(next);
+      return true;
     }, [beginHistory, cancelEdit, writeEdit]);
     useEffect(() => {
       const draft = editStore.getSnapshot();
@@ -1318,7 +1327,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (entry.kind === 'path') {
         const path = current.paths.find((candidate) => candidate.id === entry.path.id);
         if (!path) return null;
-        writeDoc(withLibraryFields(entry.path, path), entry.partPoints);
+        const restored = withLibraryFields(entry.path, path), refusal = PathLinks.secondPartRefusal(current, { ...current, paths: current.paths.map((item) => item === path ? restored : item) });
+        if (refusal) { setPartNotice({ ...refusal, refused: true }); return null; }
+        writeDoc(restored, entry.partPoints);
         // Positional selections can point to another item after insertion, removal or waypoint reorder.
         const list = { wp: 'waypoints', seg: 'waypoints', rt: 'targets', em: 'markers', cr: 'ranges' }[sel.kind];
         if (list && path.id === docRef.current?.id && ((path[list] || []).length !== (entry.path[list] || []).length
@@ -1354,6 +1365,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         alert('“' + referenced.name + '” is used by ' + referencingRoutines(staying, referenced.id).map((item) => item.name).join(', ') + '. Change or remove those references before deleting the path.');
         return null;
       }
+      const refusal = PathLinks.secondPartRefusal(current, applied.project);
+      if (refusal) { setPartNotice({ ...refusal, refused: true }); return null; }
       setProject(applied.project);
       if (entry.change?.routines) { branchGeneration.current += 1; resetForRoutine(); }
       // Shared-position, folder and library entries keep the current path; project entries show the path they changed.
@@ -1511,8 +1524,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         setWaypointPreviewRequest({ doc: candidate, index: oldCount, plannerId, message, actionLabel: 'Place endpoint', placedTool: 'waypoint' });
         return;
       }
-      commit(() => candidate);
-      finishPlacement('waypoint');
+      if (commit(() => candidate)) finishPlacement('waypoint');
     }, [commit, finishPlacement, plannerId]);
     // Jiggle is no longer authored; a saved one can only be removed.
     const removeJiggle = useCallback(() => {
@@ -1520,8 +1532,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [commit]);
     const applyWaypointPreview = useCallback(() => {
       if (!waypointPreview?.derived) return;
-      commit(() => waypointPreview.doc);
-      if (waypointPreview.placedTool) finishPlacement(waypointPreview.placedTool);
+      if (commit(() => waypointPreview.doc) && waypointPreview.placedTool) finishPlacement(waypointPreview.placedTool);
       setWaypointPreviewRequest(null);
     }, [commit, finishPlacement, waypointPreview]);
     useEffect(() => { setWaypointPreviewRequest(null); }, [doc, robot, plannerId]);
@@ -1541,23 +1552,22 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         return d;
       });
     }, [commit]);
-    const setWpPart = useCallback((i, part) => commit((d) => {
-      // A linked waypoint that already has a part on a point shares that point, and going back to the center leaves the
-      // robot where the link keeps it.
-      const point = PathLinks.linkedPartPoint(projectRef.current, d.id, i), robot = projectRef.current.robot;
-      if (!point) return setWaypointPart(d, i, part, robot);
-      const waypoints = d.waypoints.slice(), { place: _place, ...rest } = waypoints[i];
-      waypoints[i] = rest;
-      return part === null ? { ...d, waypoints } : setWaypointPart({ ...d, waypoints }, i, part, robot, point);
-    }), [commit]);
+    const setWpPart = useCallback((i, part) => commit((d) => setWaypointPart(d, i, part, projectRef.current.robot)), [commit]);
+    /** Links a waypoint where no dialog says what a robot part does: this says why it can't be, or where the part went. */
+    const linkWaypoint = (before, pathId, index, targetPathId, targetIndex) => {
+      const { refusal, part, point } = PathLinks.linkOutcome(before, pathId, index, targetPathId, targetIndex);
+      if (refusal) { setPartNotice({ label: 'Couldn’t link these waypoints', detail: refusal, refused: true }); return before; }
+      const next = PathLinks.linkPosition(before, pathId, index, targetPathId, targetIndex, pathLinkId());
+      if (next === before) return before;
+      if (point) setPartNotice({ label: 'Linked. ' + part + '’s point moved to ' + UnitPrefs.format(point.x, 'm', 2) + ', ' + UnitPrefs.format(point.y, 'm', 2), brief: true,
+        detail: 'The robot is at the other waypoint now, and its part came along.' });
+      // An unnamed new group gets one name in the same change, so both points show it and one Undo removes it.
+      return PathLinks.nameNewSharedPoint(next, pathId, index);
+    };
     const setWaypointPositionLink = (index, target) => {
       const before = materializeProject();
       finishEdit();
-      let next = target
-        ? PathLinks.linkPosition(before, doc.id, index, target.pathId, target.index, pathLinkId())
-        : PathLinks.unlinkPosition(before, doc.id, index);
-      // An unnamed new group gets one name in the same change, so both points show it and one Undo removes it.
-      if (target && next !== before) next = PathLinks.nameNewSharedPoint(next, doc.id, index);
+      const next = target ? linkWaypoint(before, doc.id, index, target.pathId, target.index) : PathLinks.unlinkPosition(before, doc.id, index);
       return commitWaypointProject(before, next) ? 'applied' : 'unchanged';
     };
     const openPointLinks = (pathId, index) => {
@@ -1659,7 +1669,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     // retain their owner; a valid draft renders before the deletion reads the path.
     const deleteFeature = useCallback((remove) => {
       if (!preflightDeletion()) return false;
-      commit(remove); select(null, -1);
+      if (!commit(remove)) return false;
+      select(null, -1);
       return true;
     }, [preflightDeletion, commit, select]);
     const delWp = useCallback((i) => deleteFeature((d) => removeWaypoint(d, i)), [deleteFeature]);
@@ -1959,8 +1970,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const moveWpOrder = useCallback((i, direction) => {
       const target = i + direction;
       if (target < 0 || target >= docRef.current.waypoints.length) return;
-      commit((d) => reorderWaypoint(d, i, target), true);
-      select('wp', target);
+      if (commit((d) => reorderWaypoint(d, i, target), true)) select('wp', target);
     }, [commit, select]);
     const nudgeWp = useCallback((i, dx, dy) => commit((path) => {
       const waypoint = path.waypoints[i];
@@ -2064,6 +2074,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const name = uniquePathName(source.name + ' copy'), index = i + 1;
       const cp = duplicatePathForLibrary(source, name);
       setProject((pr) => { const paths = pr.paths.slice(); paths.splice(index, 0, cp); return { ...pr, paths }; });
+      if (cp.waypoints.some((waypoint, at) => waypoint.positionLink !== source.waypoints[at].positionLink)) setPartNotice({ label: 'The copy isn’t linked where it has a robot part',
+        detail: 'A linked spot holds one robot part, and “' + source.name + '” already has one there. “' + name + '” keeps its own part on the same point.' });
       resetForPath(index); return { index, name, id: cp.id, folderId: cp.folderId };
     };
     // Deletes one or several paths as one undoable change. Paths used by routines are refused before anything changes.
@@ -2226,6 +2238,11 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         const replacement = clone(agentCandidate.path); replacement.id = project.paths[nextIndex].id;
         const paths = project.paths.slice(), beforePath = paths[nextIndex]; paths[nextIndex] = replacement;
         nextProject = PathLinks.sync({ ...project, paths }, replacement.id, beforePath);
+        // The preview shows this path only, so a part another path has on a linked waypoint can't move along unseen.
+        const pulled = nextProject.paths.some((path, at) => at !== nextIndex && path.waypoints.some(({ place }, index) => place?.point !== project.paths[at].waypoints[index].place?.point));
+        const refusal = PathLinks.partRefusal(project, replacement) ?? (pulled && { label: 'Couldn’t apply this proposal',
+          detail: 'It moves a waypoint linked to a robot part in another path. Unlink that waypoint, or ask for a route that leaves it where it is.' });
+        if (refusal) { setPartNotice({ ...refusal, refused: true }); return; }
       } else {
         nextIndex = project.paths.length;
         nextProject = { ...project, paths: [...project.paths, clone(agentCandidate.path)] };
@@ -2396,9 +2413,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         if (!AUTO.authoredPathJump(before.routines.find((item) => item.id === before.activeRoutineId), jump)) return 'unchanged';
         const from = before.paths.find((path) => path.id === jump.fromPathId);
         if (!from?.waypoints.length || from.id === jump.toPathId || !before.paths.find((path) => path.id === jump.toPathId)?.waypoints.length) return 'unchanged';
-        let next = PathLinks.linkPosition(before, jump.toPathId, 0, from.id, from.waypoints.length - 1, pathLinkId());
-        if (next !== before) next = PathLinks.nameNewSharedPoint(next, jump.toPathId, 0);
-        return commitProjectChange(before, next, PROJECT_SCOPE) ? 'applied' : 'unchanged';
+        return commitProjectChange(before, linkWaypoint(before, jump.toPathId, 0, from.id, from.waypoints.length - 1), PROJECT_SCOPE) ? 'applied' : 'unchanged';
       },
     }), [routineOutcomes, routinePasses, routine, project.paths, robotProjectState.catalog, preflightDeletion, deletionEpoch, branchGeneration.current]);
     const selectRoutineStep = useCallback((id) => { commitFocusedDraft(); setRoutineSel(id); }, []);
@@ -2552,7 +2567,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       optimizer.reset();
       setComparison(null);
       const name = projectFolderName(location);
-      const next = normalizeProject(name ? { ...incoming, name } : incoming);
+      const { project: next, separated } = openProject(name ? { ...incoming, name } : incoming);
+      setPartNotice(separated.length ? { label: 'Unlinked ' + separated.join(', '),
+        detail: 'This project had several robot parts on one linked spot, which now holds one. Nothing moved, and every part is still on its point.' } : null);
       setProjectKey((key) => key + 1);
       setLibraryPreferenceKey(next.name + ':' + next.paths[0].id);
       const robotGeneration = ++robotRestoreGeneration.current;
@@ -3514,11 +3531,14 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         action: { label: 'Dismiss', onClick: () => setApplyError('') } },
       editingFailure && { id: 'planning', error: true, label: 'Couldn’t time this path', detail: editingFailure.message,
         action: { label: 'Try again', onClick: editing.retry } },
+      partNotice && { id: 'linked-part', error: Boolean(partNotice.refused), label: partNotice.label, detail: partNotice.detail, dismissKey: partNotice, open: !partNotice.brief,
+        ...(partNotice.brief ? { autoDismissMs: 8000, onExpire: () => setPartNotice((shown) => shown === partNotice ? null : shown) } : {}),
+        action: { label: 'Dismiss', onClick: () => setPartNotice(null) } },
       lookAtReplaced && lookAtReplaced.entry === history.peekUndo(scopes) && { id: 'look-at', label: lookAtReplacedLabel(lookAtReplaced), detail: lookAtReplacedText(lookAtReplaced),
         action: { label: 'Undo', onClick: undo } },
     ].filter(Boolean);
 
-    const routineNotices = fieldNotices.filter((notice) => ['robot-link', 'saved-paths', 'bdx-export', 'export'].includes(notice.id));
+    const routineNotices = fieldNotices.filter((notice) => ['robot-link', 'saved-paths', 'bdx-export', 'export', 'linked-part'].includes(notice.id));
 
     if (startup === 'pending' || !derivation.value) {
       return h('main', { className: 'editor-startup', 'aria-busy': true, 'aria-label': 'Preparing editor' },

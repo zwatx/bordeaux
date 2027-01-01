@@ -17,13 +17,18 @@ import { blankPath, buildWaypoints, createDemoProject } from "../src/core/projec
 import { decodeProjectValue, encodeProjectFile } from "../src/core/project/fileFormat";
 import { flipPath, type FieldFlipDirection } from "../src/core/project/flipField";
 import { projectDocuments } from "../src/core/project/folderLayout";
-import { partOnField, placeWaypoints, setWaypointPart, sharesPlacedPoint } from "../src/core/project/partPlacement";
+import { partOnField, placeWaypoints, setWaypointPart as choosePart, sharesPlacedPoint } from "../src/core/project/partPlacement";
 import { addPart, removePart, robotParts, updatePart } from "../src/core/robotParts";
 import type { BordeauxProject, ControlPoint, PathDoc, RobotConfig, Waypoint } from "../src/core/types";
 import { validateProject } from "../src/core/validation";
 import { bdxBindingsFromCatalog } from "../src/electron/bdxBindings";
 import { forceExportRobot } from "./fixtures/forceExportRobot";
 
+/** Chooses a part, then moves its point as dragging does. */
+function setWaypointPart(path: PathDoc, index: number, part: string | null, on: RobotConfig, point?: ControlPoint): PathDoc {
+  const chosen = choosePart(path, index, part, on);
+  return point ? placeWaypoints({ ...chosen, waypoints: chosen.waypoints.map((waypoint, at) => at === index ? { ...waypoint, place: { ...waypoint.place!, point } } : waypoint) }, on) : chosen;
+}
 /** Off to one side, so a mirrored path can't be right by luck. */
 const CLAW = { id: "part_claw", name: "Claw", centerM: { x: 0.45, y: 0.2 } };
 const SPOT = { x: 0.1, y: 1.9 };

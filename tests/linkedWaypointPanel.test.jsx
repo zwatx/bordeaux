@@ -65,9 +65,10 @@ describe('docked Linked row (static markup)', () => {
 describe('App setWaypointPositionLink (actual App source)', () => {
   const run = ({ linked, named, committed }) => {
     const before = { id: 'before' }, linkedProject = linked ? { id: 'linked' } : before, namedProject = { id: 'named' };
-    const links = { linkPosition: vi.fn(() => linkedProject), unlinkPosition: vi.fn(() => ({ id: 'unlinked' })), nameNewSharedPoint: vi.fn(() => (named ? namedProject : linkedProject)) };
+    const links = { linkPosition: vi.fn(() => linkedProject), unlinkPosition: vi.fn(() => ({ id: 'unlinked' })), linkOutcome: () => ({}), nameNewSharedPoint: vi.fn(() => (named ? namedProject : linkedProject)) };
     const commitWaypointProject = vi.fn(() => (committed ? { entry: true } : undefined));
-    const fn = new Function('materializeProject', 'finishEdit', 'PathLinks', 'doc', 'pathLinkId', 'commitWaypointProject', 'return ' + declared('setWaypointPositionLink').getText())(
+    const fn = new Function('materializeProject', 'finishEdit', 'PathLinks', 'doc', 'pathLinkId', 'commitWaypointProject',
+      'const linkWaypoint = ' + declared('linkWaypoint').getText() + '; return ' + declared('setWaypointPositionLink').getText())(
       () => before, vi.fn(), links, { id: 'a' }, () => 'new-group', commitWaypointProject);
     return { fn, links, commitWaypointProject, before };
   };

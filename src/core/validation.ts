@@ -868,7 +868,8 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
             else {
               validatePoint(issues, waypoint.place.point, `${wpBase}.place.point`, "Robot part point");
               const { point } = waypoint.place;
-              if (isRecord(point) && finite(point.x) && finite(point.y) && !pointInsideField({ x: point.x, y: point.y })) issues.push(issue(`${wpBase}.place.point`, "Robot part point must stay inside the FRC field bounds"));
+              // As for the waypoint itself: an older project can keep one in the strip today's field leaves out.
+              if (isRecord(point) && finite(point.x) && finite(point.y) && !(allowIncompletePaths ? pointInsideMigratedField : pointInsideField)({ x: point.x, y: point.y })) issues.push(issue(`${wpBase}.place.point`, "Robot part point must stay inside the FRC field bounds"));
             }
           }
           if (waypoint.implicitHalfTurnClockwise !== undefined && waypoint.implicitHalfTurnClockwise !== true) {

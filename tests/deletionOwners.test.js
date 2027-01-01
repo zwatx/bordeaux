@@ -21,10 +21,10 @@ const wait=id=>({id,type:'builtin',builtinId:'bordeaux.wait',arguments:{duration
 function harness(){
  const initial={schemaVersion:'1.0',name:'Test',robot:{},paths:[path('a'),path('b')],pathLinks:[],pathFolders:[{id:'f',name:'Folder'}],routines:[{id:'r',name:'First',nodes:[wait('one'),wait('two')]},{id:'s',name:'Second',nodes:[]}],activeRoutineId:'r'};
  const state={notice:null,valid:true,modal:false,scheduled:[],flush:()=>{},finish:()=>{},active:0};
- const ctx={PathLinks,useCallback:fn=>fn,clone:structuredClone,blankPath,blankRoutine,history:createUndoHistory(),PROJECT_SCOPE,ROUTINE_SCOPE,pathScope,captureProjectChange,deleteFolder,applyProjectEntry,withLibraryFields,routineState,withRoutineState,promoteRoutineProjectSchema,AUTO,referencingRoutines,
+ const ctx={PathLinks,setPartNotice(){},useCallback:fn=>fn,clone:structuredClone,blankPath,blankRoutine,history:createUndoHistory(),PROJECT_SCOPE,ROUTINE_SCOPE,pathScope,captureProjectChange,deleteFolder,applyProjectEntry,withLibraryFields,routineState,withRoutineState,promoteRoutineProjectSchema,AUTO,referencingRoutines,
  projectRef:{current:initial},documentEpoch:{current:1},deletionEpoch:1,deletionAction:{current:null},deletionSequence:{current:0},projectTransitionRef:{current:null},deletionContext:{current:{page:'auto',projectKey:1}},routine:initial.routines[0],robotProjectState:{catalog:null},activeIdx:0,
  document:{activeElement:null,querySelector:()=>state.modal?{}:null,querySelectorAll:()=>[]},force:vi.fn(),setDeletionNotice:n=>{state.notice=n;},setProject:p=>{ctx.projectRef.current=typeof p==='function'?p(ctx.projectRef.current):p;},setRoutineSel:vi.fn(),setSel:vi.fn(),setActiveIdx:n=>{state.active=typeof n==='function'?n(state.active):n;},playbackStore:{reset:vi.fn()},resetForRoutine:vi.fn(),alert:vi.fn(),
- flushProjectDraft:()=>{state.flush();return state.valid;},flushSync:fn=>fn(),finishEdit:()=>state.finish(),cancelEdit:()=>false,scopeKey:PROJECT_SCOPE,commit:vi.fn(),select:vi.fn(),
+ flushProjectDraft:()=>{state.flush();return state.valid;},flushSync:fn=>fn(),finishEdit:()=>state.finish(),cancelEdit:()=>false,scopeKey:PROJECT_SCOPE,commit:vi.fn(()=>true),select:vi.fn(),
  requestAnimationFrame:fn=>state.scheduled.push(fn),applyUndoEntryRef:{current:null},writeDoc:()=>{},editablePath:p=>p,
  branchGeneration:{current:0},catalogRef:{current:null},commandArguments,robotValueSchemasEqual,selectedRobotId,page:'auto',commitFocusedDraft:()=>{},setPage:vi.fn()};
  Object.defineProperty(ctx,'docRef',{get:()=>({current:ctx.projectRef.current.paths[state.active]})});
@@ -37,6 +37,7 @@ describe('actual App local deletion owners',()=>{
   const h=harness(),remove=vi.fn();h.state.valid=false;
   expect(h.deleteFeature(remove)).toBe(false);expect(h.ctx.commit).not.toHaveBeenCalled();expect(h.ctx.select).not.toHaveBeenCalled();
   h.state.valid=true;expect(h.deleteFeature(remove)).toBe(true);expect(h.ctx.commit).toHaveBeenCalledExactlyOnceWith(remove);expect(h.ctx.select).toHaveBeenCalledExactlyOnceWith(null,-1);
+  h.ctx.commit.mockReturnValue(false);expect(h.deleteFeature(remove)).toBe(false);expect(h.ctx.select).toHaveBeenCalledTimes(1);
  });
  it('moves notice-owned focus to persistent chrome before workspace replacement, without crossing a modal or unrelated owner',()=>{
   const h=harness(),noticeOwner={closest:selector=>selector==='.deletion-notice'?{}:null};

@@ -5,6 +5,7 @@ import { PM as RendererPM } from "../src/renderer/lib/pathMath";
 import { PM as SharedPM } from "../src/core/math/pm";
 import { buildWaypoints, createDemoProject } from "../src/core/project/defaults";
 import { commandForEvent, DEFAULT_RESOLVED_KEY_RULES } from "../src/core/keyBindings";
+import * as linkedPositions from "../src/core/project/linkedPositions";
 import * as partPlacement from "../src/core/project/partPlacement";
 import { loadRendererExport } from "./helpers/loadRendererExport";
 
@@ -20,7 +21,7 @@ function rendererPathLinks() {
   return loadRendererExport<{
     reconcile(project: any): any;
     sync(project: any, changedId: string, before: any): any;
-  }>(new URL("../src/renderer/lib/pathLinks.js", import.meta.url), "PathLinks", { context: partPlacement });
+  }>(new URL("../src/renderer/lib/pathLinks.js", import.meta.url), "PathLinks", { context: { ...partPlacement, ...linkedPositions } });
 }
 
 describe("renderer application", () => {

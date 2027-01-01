@@ -558,6 +558,22 @@ it.each(["wp", "seg", "em"])("Undo and Redo a waypoint reorder without moving a 
   expect(sel).toEqual(kind === "em" ? { kind, idx: 0 } : { kind: null, idx: -1 });
 });
 
+it("leaves the path, selection and history alone when a linked robot part rules an edit out, and says why", async () => {
+  const project = createDemoProject(), path = project.paths[0], other = { ...structuredClone(path), id: "b", name: "Other" }, history = createUndoHistory();
+  project.paths = [path, other];
+  for (const doc of project.paths) doc.waypoints[0].positionLink = "shared";
+  other.waypoints[0].place = { part: "arm", point: { x: 0, y: 0 } };
+  const docRef = { current: path }, sel = { kind: "wp", idx: 0 }, writeDoc = vi.fn(), setPartNotice = vi.fn();
+  const deps = { docRef, projectRef: { current: project }, editablePath, sel, select: (kind, idx) => Object.assign(sel, { kind, idx }), setPartNotice,
+    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, PathLinks, recordUndo: history.record };
+  deps.beginHistory = await callback(app, "beginHistory", deps);
+  const commit = await callback(app, "commit", deps);
+  expect(commit(draft => { draft.waypoints[0].place = { part: "arm", point: { x: 1, y: 1 } }; return draft; })).toBe(false);
+  expect(writeDoc).not.toHaveBeenCalled();
+  expect(history.size.past).toBe(0);
+  expect(setPartNotice).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ label: "One part per linked spot", refused: true }));
+});
+
 it("clears a waypoint selection when Undo turns a reversed path back", async () => {
   const project = createDemoProject(), path = project.paths[0], history = createUndoHistory();
   const writeDoc = next => { project.paths[0] = next; docRef.current = next; };

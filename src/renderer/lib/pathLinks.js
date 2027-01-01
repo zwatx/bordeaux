@@ -1,92 +1,35 @@
-import { clampWorldPoint } from '../../core/math/fieldBounds';
-import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/project/partPlacement';
+import { clampWorldPoint, pointInsideField } from '../../core/math/fieldBounds';
+import { connectedKeys, linkedSets, memberKey, positionGraph } from '../../core/project/linkedPositions';
+import { partPointAt, placeProjectWaypoints, usesPlacement } from '../../core/project/partPlacement';
+import { robotParts } from '../../core/robotParts';
+import { createPathLinkId } from '../../core/project/ids';
 
 // Project-local shared positions. Heading and tangent geometry belong to each waypoint.
   const positionChanged = (before, after) => !!before && !!after && (before.x !== after.x || before.y !== after.y);
 
-  // Worked-out positions carry rounding, which must not count as a move.
-  const moves = (before, after) => Math.hypot(before.x - after.x, before.y - after.y) > 1e-9;
-  const movesPoint = (waypoint, goal) => !!waypoint.place && moves(waypoint.place.point, goal.place.point);
-
-  // Whether an edit moved a waypoint. With a part on its point that is the point: the robot's own position follows from
-  // it, and can stay the same when the point moves, or change when it doesn't.
-  const edited = (before, after) => before?.place && after?.place ? positionChanged(before.place.point, after.place.point)
-    : positionChanged(before, after) || (!!before && !!after && positionChanged(waypointPoint(before), waypointPoint(after)));
-
-  // Retain the existing API name for endpoint-link callers; only position is shared, and with it a placed part's point.
+  // Retain the existing API name for endpoint-link callers; only position is shared.
   function copyPose(target, source) {
     const next = { ...target }, dx = source.x - target.x, dy = source.y - target.y;
     next.x = source.x; next.y = source.y;
-    if (next.place && source.place) next.place = { ...next.place, point: source.place.point };
     if (next.prevC) next.prevC = { x: next.prevC.x + dx, y: next.prevC.y + dy };
     if (next.nextC) next.nextC = { x: next.nextC.x + dx, y: next.nextC.y + dy };
     return next;
   }
 
-  function positionGraph(project) {
-    const members = new Map(), adjacent = new Map(), groups = new Map();
-    const join = (a, b) => {
-      if (!members.has(a) || !members.has(b)) return;
-      if (!adjacent.has(a)) adjacent.set(a, new Set());
-      if (!adjacent.has(b)) adjacent.set(b, new Set());
-      adjacent.get(a).add(b); adjacent.get(b).add(a);
-    };
-    project.paths.forEach((path, pi) => path.waypoints.forEach((waypoint, wi) => {
-      const key = pi + ':' + wi;
-      members.set(key, { pi, wi, waypoint });
-      if (!waypoint.positionLink) return;
-      const group = groups.get(waypoint.positionLink) || [];
-      if (group.length) join(group[0], key);
-      group.push(key); groups.set(waypoint.positionLink, group);
-    }));
-    const pathIndices = new Map(project.paths.map((path, index) => [path.id, index]));
-    (project.pathLinks || []).forEach((link) => {
-      const from = pathIndices.get(link.fromPathId) ?? -1;
-      const to = pathIndices.get(link.toPathId) ?? -1;
-      if (from >= 0 && to >= 0) join(from + ':' + (project.paths[from].waypoints.length - 1), to + ':0');
-    });
-    return { members, adjacent, groups };
-  }
-
-  // The placed waypoint a connected set follows: its first in project order, so opening a file picks the same one.
-  function placedLead(graph, keys) {
-    const placed = [...keys].map((key) => graph.members.get(key)).filter(({ waypoint }) => waypoint.place);
-    return placed.sort((a, b) => a.pi - b.pi || a.wi - b.wi)[0] || null;
-  }
-
-  /**
-   * Where each member of a connected set goes when one of them, `lead`, puts a robot part on a point. Every such member
-   * shares the point, and keeps its own part and heading. The others share the robot position of the lead. Both stay on
-   * the field, so moving a waypoint stops where the part's point would leave it.
-   */
-  function placedPositions(graph, keys, lead, source) {
-    const point = clampWorldPoint(source.place ? source.place.point
-      : { x: lead.place.point.x + source.x - lead.x, y: lead.place.point.y + source.y - lead.y });
-    const at = (waypoint) => ({ ...clampWorldPoint({ x: waypoint.x + point.x - waypoint.place.point.x, y: waypoint.y + point.y - waypoint.place.point.y }), place: { point } });
-    return new Map([...keys].map((key) => {
-      const { waypoint } = graph.members.get(key);
-      return [key, at(waypoint.place ? waypoint : lead)];
-    }));
-  }
-
   function propagate(project, graph, seeds) {
     const paths = project.paths.slice(), copiedPaths = new Set(), visited = new Set();
-    const placing = project.paths.some(usesPlacement);
     // Each connected set is visited once, including cycles mixing endpoint and position links.
     for (const { key, position } of seeds) {
       const queue = [key];
-      const keys = placing && !visited.has(key) && graph.members.has(key) ? connectedKeys(graph, [key]) : null;
-      const lead = keys && placedLead(graph, keys), positions = lead ? placedPositions(graph, keys, lead.waypoint, position) : null;
       for (let cursor = 0; cursor < queue.length; cursor += 1) {
         const current = queue[cursor];
         if (visited.has(current)) continue;
         const member = graph.members.get(current); if (!member) continue;
         visited.add(current);
         const { pi, wi } = member;
-        const goal = positions?.get(current) || position;
-        if (positions ? moves(paths[pi].waypoints[wi], goal) || movesPoint(paths[pi].waypoints[wi], goal) : positionChanged(paths[pi].waypoints[wi], goal)) {
+        if (positionChanged(paths[pi].waypoints[wi], position)) {
           if (!copiedPaths.has(pi)) { paths[pi] = { ...paths[pi], waypoints: paths[pi].waypoints.slice() }; copiedPaths.add(pi); }
-          paths[pi].waypoints[wi] = copyPose(paths[pi].waypoints[wi], goal);
+          paths[pi].waypoints[wi] = copyPose(paths[pi].waypoints[wi], position);
         }
         for (const next of graph.adjacent.get(current) || []) queue.push(next);
       }
@@ -94,26 +37,7 @@ import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/
     return copiedPaths.size ? { ...project, paths } : project;
   }
 
-  function connectedKeys(graph, seeds) {
-    const queue = seeds.slice(), visited = new Set();
-    for (let cursor = 0; cursor < queue.length; cursor += 1) {
-      const key = queue[cursor];
-      if (visited.has(key) || !graph.members.has(key)) continue;
-      visited.add(key);
-      for (const next of graph.adjacent.get(key) || []) queue.push(next);
-    }
-    return visited;
-  }
-
-  function* positionComponents(project) {
-    const graph = positionGraph(project), visited = new Set();
-    for (const key of graph.adjacent.keys()) {
-      if (visited.has(key)) continue;
-      const keys = connectedKeys(graph, [key]);
-      for (const member of keys) visited.add(member);
-      yield [...keys].map((member) => graph.members.get(member));
-    }
-  }
+  const positionComponents = (project) => linkedSets(positionGraph(project));
 
   function positionMembers(project, pathId, index) {
     const pi = project.paths.findIndex((path) => path.id === pathId), key = pi + ':' + index;
@@ -134,28 +58,44 @@ import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/
     return groups;
   }
 
+  const apart = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) > 1e-6;
+  const placedIn = (members) => members.filter(({ waypoint }) => waypoint.place);
+  const withWaypoint = (project, { pi, wi }, waypoint) => ({ ...project, paths: project.paths.map((path, at) => at !== pi ? path
+    : { ...path, waypoints: path.waypoints.map((item, index) => index === wi ? waypoint : item) }) });
+
+  /** Whether an edit made another waypoint the start (0) or end (-1) of a path, rather than moving the one there. */
+  function replacesEnd(before, after, end) {
+    const old = before.waypoints.at(end), now = after.waypoints.at(end);
+    if (!old || !now) return old !== now;
+    const has = (waypoints, position, except) => waypoints.some((waypoint) => waypoint !== except && !positionChanged(waypoint, position));
+    return positionChanged(old, now) && (before.waypoints.length !== after.waypoints.length || (has(before.waypoints, now, old) && has(after.waypoints, old, now)));
+  }
+
   /**
-   * The points robot parts are on elsewhere, for each waypoint of a path linked to one, as [index, point]. History keeps
-   * them, because such a waypoint's own position is only right for the robot and headings of its time.
+   * The points robot parts are on at each spot a path is linked to, as [index, point]. History keeps them, because a
+   * waypoint linked to one is only where the robot was at the time, which a change to the robot or a heading moves.
    */
   function linkedPartPoints(project, pathId) {
     if (!project.paths.some(usesPlacement)) return [];
-    const pi = project.paths.findIndex((path) => path.id === pathId), graph = positionGraph(project);
-    return (project.paths[pi]?.waypoints || []).flatMap((waypoint, wi) => {
-      const lead = waypoint.place ? null : placedLead(graph, connectedKeys(graph, [pi + ':' + wi]));
-      return lead ? [[wi, lead.waypoint.place.point]] : [];
+    const pi = project.paths.findIndex((path) => path.id === pathId);
+    return positionComponents(project).flatMap((members) => {
+      const own = members.find((member) => member.pi === pi), [holder] = placedIn(members);
+      return own && holder ? [[own.wi, holder.waypoint.place.point]] : [];
     });
   }
 
-  /** `points`, from linkedPartPoints when the path was last like this, puts linked parts back on those points. */
+  /**
+   * Carries an edit of one path to the waypoints linked to it. `points`, from linkedPartPoints when the path was last
+   * like this, puts linked parts back on those points. Settling then puts every robot where its part needs it.
+   */
   function sync(project, changedId, before, points = []) {
     const pi = project.paths.findIndex((path) => path.id === changedId);
     if (pi < 0 || !before) return project;
-    const current = project.paths[pi];
-    const seeds = points.filter(([index]) => current.waypoints[index]).map(([index, point]) => ({ key: pi + ':' + index, position: { ...current.waypoints[index], place: { point } } }));
+    const current = project.paths[pi], graph = positionGraph(project);
+    let seeds = [];
     const add = (index, position) => seeds.push({ key: pi + ':' + index, position });
     for (const [oldIndex, newIndex] of [[0, 0], [before.waypoints.length - 1, current.waypoints.length - 1]]) {
-      if (edited(before.waypoints[oldIndex], current.waypoints[newIndex])) add(newIndex, current.waypoints[newIndex]);
+      if (positionChanged(before.waypoints[oldIndex], current.waypoints[newIndex])) add(newIndex, current.waypoints[newIndex]);
     }
     const previousGroups = groupOccurrences(before);
     for (const [id, members] of groupOccurrences(current)) {
@@ -164,50 +104,126 @@ import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/
       // Indices may shift after insertion/deletion; compare occurrences within the same group.
       // A structural count change retains the prior anchor rather than broadcasting a new copy.
       if (members.length !== previous.length) { add(members[0].index, previous[0].waypoint); continue; }
-      const moved = members.find((member, index) => edited(previous[index].waypoint, member.waypoint));
+      const moved = members.find((member, index) => positionChanged(previous[index].waypoint, member.waypoint));
       if (moved) add(moved.index, moved.waypoint);
     }
-    return seeds.length ? propagate(project, positionGraph(project), seeds) : project;
+    if (!project.paths.some(usesPlacement)) return seeds.length ? propagate(project, graph, seeds) : project;
+
+    // Where a part is on a point, that point decides. Only moving a waypoint linked to it moves the point too.
+    const holders = [], unchanged = (place) => before.waypoints.some((waypoint) => waypoint.place?.part === place.part && !positionChanged(waypoint.place.point, place.point));
+    for (const members of linkedSets(graph)) {
+      const placed = placedIn(members), [holder] = placed, keys = new Set(members.map((member) => memberKey(member.pi, member.wi)));
+      if (!holder) continue;
+      const restored = points.find(([index]) => keys.has(pi + ':' + index));
+      const mine = seeds.filter(({ key }) => keys.has(key));
+      seeds = seeds.filter(({ key }) => !keys.has(key));
+      if (placed.length > 1) continue;
+      if (restored) {
+        // From where the robot was then, since a heading that follows a curve can have more than one answer.
+        seeds.push({ key: pi + ':' + restored[0], position: current.waypoints[restored[0]] });
+        holders.push({ holder, point: restored[1] });
+        continue;
+      }
+      const moved = mine.find(({ key, position }) => key !== memberKey(holder.pi, holder.wi) && position === graph.members.get(key).waypoint
+        && !(key === pi + ':0' && replacesEnd(before, current, 0)) && !(key === pi + ':' + (current.waypoints.length - 1) && replacesEnd(before, current, -1)));
+      if (moved && (holder.pi !== pi || unchanged(holder.waypoint.place))) { seeds.push(moved); holders.push({ holder }); }
+    }
+    let next = seeds.length ? propagate(project, graph, seeds) : project;
+    for (const { holder, point } of holders) next = pointAtRobot(next, holder, point);
+    return next;
   }
 
-  // One seed per connected set that has a placed waypoint. It comes first, because only it says where the robot belongs.
-  function placedSeeds(project, graph) {
-    if (!project.paths.some(usesPlacement)) return [];
-    const seeds = [], visited = new Set();
-    for (const key of graph.adjacent.keys()) {
-      if (visited.has(key)) continue;
-      const keys = connectedKeys(graph, [key]), lead = placedLead(graph, keys);
-      for (const member of keys) visited.add(member);
-      if (lead) seeds.push({ key: lead.pi + ':' + lead.wi, position: lead.waypoint });
-    }
-    return seeds;
+  /** Puts a placed waypoint's point where its part is with the robot at the waypoint, or on `point`. */
+  function pointAtRobot(project, { pi, wi }, point) {
+    const was = project.paths[pi].waypoints[wi];
+    // A part this robot doesn't have has no place on it, so its point stays as it is.
+    const to = point ?? partPointAt(project.paths[pi], wi, project.robot);
+    return !to || !positionChanged(was.place.point, to) ? project : withWaypoint(project, { pi, wi }, { ...was, place: { ...was.place, point: point ? to : clampWorldPoint(to) } });
   }
 
   /**
-   * The project with every placed robot part on its point and every position linked to one following it. Returns
-   * `project` itself when nothing moves, which is always so without a placed part. Linked paths can move each other's
-   * headings, so this repeats until they agree; a part's own point wins if they never do.
+   * The project with every placed robot part on its point and every waypoint linked to one where that robot is. Returns
+   * `project` itself when nothing moves, which is always so without a placed part.
    */
-  function settle(project) {
-    if (!project.paths.some(usesPlacement)) return project;
-    let current = project;
-    for (let pass = 0; pass < 6; pass += 1) {
-      const placed = placeProjectWaypoints(current), graph = positionGraph(placed);
-      current = propagate(placed, graph, placedSeeds(placed, graph));
-      if (current === placed) return current;
-    }
-    return placeProjectWaypoints(current);
+  const settle = placeProjectWaypoints;
+
+  const memberName = (project, { pi, wi }) => (wi === 0 ? 'Start' : wi === project.paths[pi].waypoints.length - 1 ? 'End' : 'Waypoint ' + wi) + ' · ' + project.paths[pi].name;
+  const partName = (project, { waypoint }) => robotParts(project.robot).find((part) => part.id === waypoint.place.part)?.name ?? 'a part this robot doesn’t have';
+
+  /** The waypoint elsewhere that holds the robot part of the spot a waypoint is linked to: its name and the part's. */
+  function linkedPart(project, pathId, index) {
+    const graph = positionGraph(project), key = memberKey(project.paths.findIndex((path) => path.id === pathId), index);
+    const holder = [...connectedKeys(graph, [key])].filter((member) => member !== key).map((member) => graph.members.get(member)).find(({ waypoint }) => waypoint.place);
+    return holder ? { waypoint: memberName(project, holder), part: partName(project, holder) } : null;
   }
 
-  /** The point a linked waypoint elsewhere already puts its robot part on, or null. */
-  function linkedPartPoint(project, pathId, index) {
-    const pi = project.paths.findIndex((path) => path.id === pathId), key = pi + ':' + index, graph = positionGraph(project);
-    const others = [...connectedKeys(graph, [key])].filter((member) => member !== key);
-    return placedLead(graph, others)?.waypoint.place.point || null;
+  /**
+   * Why an edit can't be made, or null. `edited` is the path as the edit leaves it, before anything linked to it follows.
+   * It would put a second part on a linked spot, or give a path whose end is linked to a part another end, which would
+   * carry the part or the path off to somewhere nobody chose.
+   */
+  function partRefusal(before, edited) {
+    const was = before.paths.find((path) => path.id === edited.id), now = edited;
+    const next = { ...before, paths: before.paths.map((path) => path === was ? edited : path) };
+    if (!was || !next.paths.some(usesPlacement)) return null;
+    for (const end of [0, -1]) {
+      if (!replacesEnd(was, now, end) || !(before.pathLinks || []).some((link) => (end ? link.fromPathId : link.toPathId) === edited.id)) continue;
+      const pi = before.paths.indexOf(was), wi = end ? was.waypoints.length - 1 : 0, graph = positionGraph(before);
+      const [holder] = placedIn([...connectedKeys(graph, [memberKey(pi, wi)])].map((key) => graph.members.get(key)));
+      if (!holder || (holder.pi === pi && holder.wi === wi)) continue;
+      const own = memberName(before, { pi, wi });
+      return { label: 'This end is linked to a robot part', detail: own + ' is linked to ' + memberName(before, holder) + ', which puts ' + partName(before, holder) + ' on its point, so another waypoint can’t become the '
+        + (end ? 'end' : 'start') + ' here. Unlink ' + own + ' first, or set ' + memberName(before, holder) + ' to Center.' };
+    }
+    return secondPartRefusal(before, next);
+  }
+
+  /** Why a change to the project, such as undoing one, can't be made: it would leave two parts on one linked spot. */
+  function secondPartRefusal(before, next) {
+    const second = (project) => positionComponents(project).map(placedIn).filter((placed) => placed.length > 1);
+    const [placed] = second(next);
+    if (!placed || second(before).length) return null;
+    // The one that was there already, then the one this edit brings.
+    const held = (member) => before.paths.find((path) => path.id === next.paths[member.pi].id)?.waypoints.some(({ place }) => place?.part === member.waypoint.place.part && !positionChanged(place.point, member.waypoint.place.point));
+    const first = placed.find(held) ?? placed[0], other = placed.find((member) => member !== first);
+    return { label: 'One part per linked spot', detail: memberName(next, first) + ' already puts ' + partName(next, first) + ' on its point, and ' + memberName(next, other)
+      + ' is linked to it. Set ' + memberName(next, first) + ' to Center or unlink ' + memberName(next, other) + ', then try again.' };
+  }
+
+  /** Lets a copied path keep its parts: where one shares its spot, the copy's waypoints there are linked only to each other. */
+  function separateCopy(path) {
+    for (const members of groupOccurrences(path).values()) {
+      if (!members.some(({ waypoint }) => waypoint.place)) continue;
+      const id = members.length > 1 ? createPathLinkId() : null;
+      for (const { waypoint } of members) if (id) waypoint.positionLink = id; else delete waypoint.positionLink;
+    }
+    return path;
+  }
+
+  /**
+   * A project from a development build can have several parts on one linked spot. Each of them is where its own part
+   * needs it, so all but the first are unlinked, along with any waypoint that isn't where the first puts the robot.
+   * Nothing moves. `separated` names them, for a notice.
+   */
+  function separateParts(project) {
+    const separated = [];
+    for (;;) {
+      const members = positionComponents(project).find((set) => placedIn(set).length > 1);
+      if (!members) return { project, separated };
+      const [first] = placedIn(members);
+      const leaving = members.filter((member) => member !== first && (member.waypoint.place || apart(member.waypoint, first.waypoint)));
+      for (const { pi, wi } of leaving) {
+        const path = project.paths[pi], { positionLink: _link, ...alone } = path.waypoints[wi];
+        separated.push(memberName(project, { pi, wi }));
+        const pathLinks = (project.pathLinks || []).filter((link) => !((wi === 0 && link.toPathId === path.id) || (wi === path.waypoints.length - 1 && link.fromPathId === path.id)));
+        project = { ...withWaypoint(project, { pi, wi }, alone), pathLinks };
+      }
+    }
   }
 
   function reconcile(project) {
-    const graph = positionGraph(project), seeds = placedSeeds(project, graph);
+    const graph = positionGraph(project);
+    let seeds = [];
     // Existing endpoint links retain their source-first load behavior.
     (project.pathLinks || []).forEach((link) => {
       const pi = project.paths.findIndex((path) => path.id === link.fromPathId);
@@ -216,18 +232,30 @@ import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/
       if (wi >= 0) seeds.push({ key: pi + ':' + wi, position: project.paths[pi].waypoints[wi] });
     });
     for (const members of graph.groups.values()) seeds.push({ key: members[0], position: graph.members.get(members[0]).waypoint });
+    // A linked spot with a robot part follows that part instead, when the project settles.
+    for (const members of project.paths.some(usesPlacement) ? linkedSets(graph) : []) {
+      if (placedIn(members).length) seeds = seeds.filter(({ key }) => !members.some((member) => memberKey(member.pi, member.wi) === key));
+    }
     return propagate(project, graph, seeds);
   }
 
-  function linkPosition(project, pathId, index, targetPathId, targetIndex, groupId) {
+  /** Links a waypoint to another: the linked project, or why it can't be. The destination never moves. */
+  function planLink(project, pathId, index, targetPathId, targetIndex, groupId) {
     const source = project.paths.find((path) => path.id === pathId)?.waypoints[index];
     const target = project.paths.find((path) => path.id === targetPathId)?.waypoints[targetIndex];
-    if (!source || !target || (pathId === targetPathId && index === targetIndex)) return project;
+    if (!source || !target || (pathId === targetPathId && index === targetIndex)) return { project };
     const id = target.positionLink || source.positionLink || groupId;
-    if (typeof id !== 'string' || !id.trim()) return project;
+    if (typeof id !== 'string' || !id.trim()) return { project };
     const sourceIndex = project.paths.findIndex((path) => path.id === pathId), targetPathIndex = project.paths.findIndex((path) => path.id === targetPathId);
-    const unlinked = positionGraph(project), lead = placedLead(unlinked, connectedKeys(unlinked, [targetPathIndex + ':' + targetIndex]));
-    const merged = connectedKeys(unlinked, [sourceIndex + ':' + index, targetPathIndex + ':' + targetIndex]);
+    const before = positionGraph(project), sourceKey = sourceIndex + ':' + index, targetKey = targetPathIndex + ':' + targetIndex;
+    const merged = connectedKeys(before, [sourceKey, targetKey]);
+    const placed = placedIn([...merged].map((key) => before.members.get(key)));
+    const staying = connectedKeys(before, [targetKey]), [holder] = placed, comes = holder && !staying.has(memberKey(holder.pi, holder.wi));
+    if (placed.length > 1) {
+      const there = placed.find(({ pi, wi }) => staying.has(memberKey(pi, wi))), here = placed.find((member) => member !== there);
+      return { project, refusal: memberName(project, here) + ' puts ' + partName(project, here) + ' on its point and ' + memberName(project, there) + ' puts ' + partName(project, there)
+        + ' on its own. One linked spot holds one part. Set one of them to Center first, or choose another point.' };
+    }
     const paths = project.paths.map((path, pi) => {
       let changed = false;
       const waypoints = path.waypoints.map((waypoint, wi) => {
@@ -237,8 +265,23 @@ import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/
       return changed ? { ...path, waypoints } : path;
     });
     const linked = { ...project, paths }, graph = positionGraph(linked);
-    return propagate(linked, graph, [{ key: graph.groups.get(id)[0], position: lead?.waypoint || target }]);
+    const next = propagate(linked, graph, [{ key: graph.groups.get(id)[0], position: target }]);
+    const destinationMoves = (after) => [...staying].some((key) => { const { pi, wi, waypoint } = before.members.get(key); return apart(waypoint, after.paths[pi].waypoints[wi]); });
+    if (!comes) {
+      // Neighbors on one spot leave a heading that follows the path nothing to follow, which would swing the robot away.
+      if (holder && destinationMoves(settle(next))) return { project, refusal: memberName(project, holder) + ' has ' + partName(project, holder) + ' on its point and follows its path, and this link would leave it no path to follow. Choose another point.' };
+      return { project: next, part: holder && partName(project, holder) };
+    }
+    // The part comes along with the robot, so its point moves by as much as the robot turns and travels.
+    const { place } = holder.waypoint, now = next.paths[holder.pi].waypoints[holder.wi];
+    const point = partPointAt(next.paths[holder.pi], holder.wi, project.robot) ?? { x: place.point.x + now.x - holder.waypoint.x, y: place.point.y + now.y - holder.waypoint.y };
+    const arrived = settle(pointAtRobot(next, holder, point));
+    if (pointInsideField(point) && !destinationMoves(arrived)) return { project: arrived, point, part: partName(project, holder) };
+    return { project, refusal: 'With the robot there, ' + partName(project, holder) + ' would be off the field. Choose another point, or set ' + memberName(project, holder) + ' to Center first.' };
   }
+  const linkPosition = (...link) => planLink(...link).project;
+  /** What linking does: why it can't be (`refusal`), the robot `part` on the linked spot, and the `point` that part moves to when it comes along. */
+  const linkOutcome = (project, pathId, index, targetPathId, targetIndex) => { const { refusal, part, point } = planLink(project, pathId, index, targetPathId, targetIndex, 'preview'); return { refusal, part, point }; };
 
   function unlinkPosition(project, pathId, index) {
     const pi = project.paths.findIndex((path) => path.id === pathId), waypoint = project.paths[pi]?.waypoints[index];
@@ -310,4 +353,4 @@ function nameNewSharedPoint(project, pathId, index) {
   return { ...project, paths };
 }
 
-export const PathLinks = { copyPose, sync, settle, linkedPartPoint, linkedPartPoints, reconcile, linkPosition, unlinkPosition, positionMembers, positionComponents, waypointName, linkChoices, nameNewSharedPoint };
+export const PathLinks = { copyPose, sync, settle, reconcile, linkPosition, linkOutcome, linkedPart, linkedPartPoints, partRefusal, secondPartRefusal, separateCopy, separateParts, unlinkPosition, positionMembers, positionComponents, waypointName, linkChoices, nameNewSharedPoint };
