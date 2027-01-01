@@ -872,10 +872,12 @@ export function RoutinePanel(props) {
     // A saved runtime-generation definition: no desktop generation, no supported delivery.
     if (node.type === 'generatedTrajectory') return { meta: 'Unsupported saved definition · Bordeaux cannot generate or preview it', problem: 'warn' };
     const jump = jumpByNode.get(node.id);
-    const warning = jump ? { meta: [continuityText(jump), issue?.message].filter(Boolean).join(' · '), problem: 'warn', jump: jump.size } : issue ? { meta: issue.message, problem: 'warn' } : null;
+    const hits = issue?.code === 'path-collision';
+    const warning = jump ? { hits, meta: [continuityText(jump), issue?.message].filter(Boolean).join(' · '), problem: 'warn', jump: jump.size } : issue ? { hits, meta: issue.message, problem: 'warn' } : null;
     if (node.type === 'path') {
       if (!paths.some((path) => path.id === node.ref)) return { meta: node.ref ? 'The referenced path is unavailable.' : 'Choose a path', problem: 'bad' };
-      if (seg) return warning ? { ...warning, dur: fmt(seg.t1 - seg.t0) } : { meta: UnitPrefs.format(seg.deriv.sample.length, 'm', 2), dur: fmt(seg.t1 - seg.t0) };
+      // What a path hits doesn't depend on the preview, which another step can hold up.
+      if (seg || hits) return warning ? { ...warning, dur: durationOf(node, seg) } : { meta: UnitPrefs.format(seg.deriv.sample.length, 'm', 2), dur: fmt(seg.t1 - seg.t0) };
       if (offPreview) return { meta: 'Skipped in this preview' };
       if (run.planningStatus === 'pending' || run.planningStatus === 'idle') return { meta: 'Preparing preview…' };
       if (run.planningStatus === 'error' || run.stopReason === 'invalid') return { meta: 'Preview unavailable' };
@@ -991,9 +993,10 @@ export function RoutinePanel(props) {
         // What a branching command reads, and when a repeat stops early, as quiet text after the name.
         flowMeta(node) && h('span', { className: 'rt-step-kind' }, flowMeta(node)),
         // A warning is a mark beside the name; its sentence is the tooltip and stays in the accessible name.
+        // Driving into the field is worth reading at a glance, so that one shows under the name as an error does.
         // A pose jump's mark is sized like the jump (AUTO.jumpSize), as on the field and in the inspector.
         info.problem === 'warn' && h('span', { className: 'rt-step-flag', 'data-jump': info.jump, 'aria-hidden': true }),
-        h('span', { className: 'rt-step-meta' + (A.isRoutineMotion(node) && node.invocation?.commandId ? ' motion' : '') + (info.problem ? ' ' + info.problem : '') },
+        h('span', { className: 'rt-step-meta' + (A.isRoutineMotion(node) && node.invocation?.commandId ? ' motion' : '') + (info.problem ? ' ' + info.problem : '') + (info.hits ? ' hits' : '') },
           isCollapsed ? plural(nestedCount, 'step') + ' inside' + (chosen ? ' · previewing ' + (kids.find((list) => routeIdOf(list.ref) === chosen.id)?.label || chosen.label) : '') : info.meta)),
       h('span', { className: 'rt-step-dur' + (info.dur === 'Untimed' || info.dur === 'Runtime' ? ' unknown' : info.dur?.startsWith('≈') ? ' estimate' : '') }, live ? h('span', { className: 'rt-step-live' }, live) : (info.dur || '')),
       h('span', { className: 'rt-step-tools' }, !readOnly && h('button', { className: 'rt-tool rt-more', type: 'button', tabIndex: -1, 'aria-haspopup': 'menu', 'aria-expanded': menu?.id === node.id, title: 'Step actions (⇧F10)',

@@ -8,8 +8,10 @@ import { blankPath, buildWaypoints, createDemoProject } from '../src/core/projec
 import { FieldStatus, isConfirmation } from '../src/renderer/components/FieldStatus';
 import { OptimizationPanel } from '../src/renderer/components/OptimizationPanel';
 import { ProjectChip } from '../src/renderer/components/ProjectChip';
+import { RoutinePanel } from '../src/renderer/components/RoutinePanel';
 import { createLibraryDurations } from '../src/renderer/lib/libraryDurations';
 import { collisionFact, collisionsOf, pathExportNotice, routineCollisionIssues } from '../src/renderer/lib/pathExportText';
+import { AUTO } from '../src/renderer/lib/routineModel';
 import { routineSummary } from '../src/renderer/lib/routineSummary';
 import { createUndoHistory, pathScope, undoScopes } from '../src/renderer/lib/undoHistory';
 
@@ -44,6 +46,12 @@ describe('a collision in a routine', () => {
     expect(routineCollisionIssues(routine, known)).toEqual([{ nodeId: 'two', code: 'path-collision', severity: 'warning', message: 'Path hits the blue HUB' }]);
     expect(routineSummary(routine, [clear, through], known, robot, null)).toMatchObject({ status: 'ready', severity: 'warn', problems: expect.arrayContaining(['Through hits the blue HUB']) });
     expect(routineSummary({ ...routine, nodes: [routine.nodes[0]] }, [clear, through], known, robot, null).severity).toBeNull();
+  });
+  it('names what the path hits under its step, even while another step holds up the preview', () => {
+    const issues = routineCollisionIssues(routine, { Through: { status: 'ready', collisions: [hubHit] } });
+    const markup = renderToStaticMarkup(React.createElement(RoutinePanel, { routine, paths: [clear, through], issues,
+      run: AUTO.buildRun(routine, [clear, through], robot, {}, 'profiledSpline', undefined, { status: 'error', values: {} }), running: false, acq: { outcomes: {} } }));
+    expect(markup).toMatch(/data-id="two"[\s\S]*?rt-step-meta warn hits">Path hits the blue HUB</);
   });
   it('covers the path a generated step falls back to', () => {
     const generated = { nodes: [{ id: 'go', type: 'generateAndFollow', fallback: { id: 'back', type: 'path', ref: 'Through' } }] };
