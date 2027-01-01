@@ -11,7 +11,7 @@ import { headingAt, buildAnchors } from "./headingAnchors";
 import { waypointHeadingSemantics } from "./waypointHeading";
 import { waypointFracs, effectiveRanges, featureFraction, directedHeadingSampleFractions, insertHeadingTargetSamples, remapWaypointRange } from "./pathRanges";
 import { metricColor, metricGradient, METRICS } from "./metricDisplay";
-import { headingTransitionWindows, headingTransitionGoals, smoothHeadingTransitions } from "../planners/headingTransitions";
+import { faceLookAtPoint, headingTransitionWindows, headingTransitionGoals, LOOK_AT_UNDER_ROBOT_M, smoothHeadingTransitions } from "../planners/headingTransitions";
 
 type ProfileConstraints = Omit<PathConstraints, "maxDecel"> & { maxDecel?: number };
 interface ProfileTurn {
@@ -44,7 +44,7 @@ interface VelocityProfile {
 }
 interface PathWarning {
   f: number;
-  kind: "curv" | "vel" | "rot" | "angaccel" | "lookAt";
+  kind: "curv" | "vel" | "rot" | "angaccel";
   sev: "high" | "med";
   text: string;
   seg?: number;
@@ -340,14 +340,21 @@ export function deriveHeadingGeometry(doc: PathDoc, robot: RobotConfig | null, p
     while (segment < nWp - 2 && pointIndex >= wpIdx[segment + 1]) segment++;
     const segmentMode = effectiveHeadingMode(segment);
     if (segmentMode === 'lookAt') {
-      const target = doc.waypoints[segment] && doc.waypoints[segment].segmentLookAt;
-      const dx = target ? target.x - p.x : 0, dy = target ? target.y - p.y : 0;
-      rawHead.push(Math.hypot(dx, dy) > 1e-6 ? Math.atan2(dy, dx) : (rawHead.length ? rawHead[rawHead.length - 1] : p.heading));
+      rawHead.push(p.heading); // Replaced below, once the whole stretch facing the point is known.
     } else {
       rawHead.push(segmentMode === 'tangent' ? p.heading : headingAt(f, segmentMode === 'targets' ? targetAnchors : manualAnchors));
     }
   });
   const segmentLaws = doc.waypoints.slice(0, -1).map((w, segment) => segmentModes[segment] === 'lookAt' ? 'lookAt:' + (w.segmentLookAt ? w.segmentLookAt.x : '') + ':' + (w.segmentLookAt ? w.segmentLookAt.y : '') : segmentModes[segment]);
+  for (let first = 0; first < segmentLaws.length; first++) {
+    const target = doc.waypoints[first].segmentLookAt;
+    if (segmentModes[first] !== 'lookAt' || !target) continue;
+    let next = first + 1;
+    while (next < segmentLaws.length && segmentLaws[next] === segmentLaws[first]) next++;
+    // A waypoint's sample belongs to the segment leaving it, except at the end of the path.
+    faceLookAtPoint(rawHead, pts, wpIdx[first], next < segmentLaws.length ? wpIdx[next] - 1 : pts.length - 1, target);
+    first = next - 1;
+  }
   const transitionBreaks = doc.waypoints.slice(0, -1).map((w) => !!w.turnInPlace);
   const headingTransitions = headingTransitionWindows(doc.waypoints, segmentLaws, transitionBreaks, wpFrac, total, "heading");
   const transitionGoals = headingTransitionGoals(segmentLaws, transitionBreaks, wpIdx, pts, {
@@ -368,7 +375,7 @@ export function deriveHeadingGeometry(doc: PathDoc, robot: RobotConfig | null, p
     if (incoming === 'manual' || incoming === 'targets') return headingAt(wpFrac[index], incoming === 'manual' ? manualAnchors : targetAnchors);
     if (incoming === 'lookAt') {
       const target = doc.waypoints[index - 1].segmentLookAt;
-      if (target && Math.hypot(target.x - point.x, target.y - point.y) > 1e-6) return Math.atan2(target.y - point.y, target.x - point.x);
+      if (target && Math.hypot(target.x - point.x, target.y - point.y) >= LOOK_AT_UNDER_ROBOT_M) return Math.atan2(target.y - point.y, target.x - point.x);
       return undefined;
     }
     return point.heading;
@@ -397,12 +404,6 @@ function derivePath(doc: PathDoc, robot: RobotConfig | null, perSeg?: number, op
   const prof = profile(pts, doc.constraints, sv, gv, { stopIdx, vmax, ranges: effRanges, headingTransitions, heading: head, dwell, turns });
   const mtr = metrics(pts, prof, anchors, mode);
   const warnings = analyze(pts, prof, mtr, robot || {});
-  doc.waypoints.slice(0, -1).forEach((w, segment) => {
-    if (w.segmentHeadingMode !== 'lookAt' || !w.segmentLookAt) return;
-    let nearest = Infinity;
-    for (let i = wpIdx[segment]; i <= wpIdx[segment + 1] && i < pts.length; i++) nearest = Math.min(nearest, Math.hypot(pts[i].x - w.segmentLookAt.x, pts[i].y - w.segmentLookAt.y));
-    if (nearest < 0.05) warnings.push({ f: wpFrac[segment], kind: 'lookAt', sev: 'high', text: 'Tracked field point lies on the driven segment' });
-  });
   // rotational diagnostics: flag contiguous rotation-limited stretches (memo §16)
   if (prof.rotLimited) {
     const rl = prof.rotLimited;

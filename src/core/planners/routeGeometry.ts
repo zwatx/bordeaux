@@ -198,7 +198,8 @@ const withoutLaw = (waypoint: Waypoint) => {
  * Keeps the optimizerAdded flag true to what it means after an edit from `before` to `after`.
  * An added waypoint the edit changed becomes an ordinary waypoint the user owns, so a later
  * Optimize keeps it. An unchanged one follows the heading and following laws of the waypoint
- * that starts its segment, so changing a segment's law changes it along the whole route.
+ * that starts its segment, so changing a segment's law changes it along the whole route. An edit
+ * that already gave it that waypoint's laws, as looking at a point for the whole path does, is no change of its own.
  * An added waypoint that became an end of the path is the user's too. Returns `after` itself
  * when there is nothing to change. Undo, redo and Apply restore whole paths and skip this.
  */
@@ -213,7 +214,7 @@ export function settleOptimizerWaypoints(before: PathDoc | undefined, after: Pat
     if (!waypoint.optimizerAdded) { owner = waypoint; return waypoint; }
     const previous = unchanged.get(withoutLaw(waypoint));
     const edited = !previous || index === 0 || index === count - 1 || !owner
-      || LAW_KEYS.some((key) => stable(previous[key]) !== stable(waypoint[key]));
+      || LAW_KEYS.some((key) => stable(previous[key]) !== stable(waypoint[key]) && stable(owner![key]) !== stable(waypoint[key]));
     if (edited) {
       changed = true;
       const { optimizerAdded: _added, ...owned } = waypoint;

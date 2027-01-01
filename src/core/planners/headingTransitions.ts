@@ -1,4 +1,4 @@
-import type { PathDoc, Waypoint } from "../types";
+import type { ControlPoint, PathDoc, Waypoint } from "../types";
 import { movingTurnDelta, wrapRadians } from "../math/angles";
 import { KNOT_MERGE_DISTANCE_M } from "../math/pathRanges";
 
@@ -92,6 +92,56 @@ function blendHeadings(headings: number[], points: readonly { s: number }[], sta
   const endSlope = bounded(end < headings.length - 1 ? slope(end, end + 1) : slope(end - 1, end));
   for (let index = start + 1; index < end; index += 1) {
     headings[index] = hermite((points[index].s - points[start].s) / span, span, startHeading, startSlope, endHeading, endSlope);
+  }
+}
+
+/** A look-at point this close is under the robot, where its direction swings too fast to follow or does not exist. */
+export const LOOK_AT_UNDER_ROBOT_M = 0.2;
+
+/** Nearest distance from a point to the path between two samples. */
+function distanceToInterval(a: ControlPoint, b: ControlPoint, point: ControlPoint): number {
+  const dx = b.x - a.x, dy = b.y - a.y, lengthSquared = dx * dx + dy * dy;
+  const along = lengthSquared > 0 ? clamp(((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared, 0, 1) : 0;
+  return Math.hypot(a.x + dx * along - point.x, a.y + dy * along - point.y);
+}
+
+/** Sample spans inside `first..last` where the robot drives over `point`, each with the samples just outside it. */
+export function spansOverLookAtPoint(points: readonly ControlPoint[], first: number, last: number, point: ControlPoint): { before: number; after: number }[] {
+  const spans: { before: number; after: number }[] = [];
+  for (let index = first; index < last; index += 1) {
+    if (distanceToInterval(points[index], points[index + 1], point) >= LOOK_AT_UNDER_ROBOT_M) continue;
+    const previous = spans.at(-1);
+    if (previous?.after === index) previous.after = index + 1;
+    else spans.push({ before: index, after: index + 1 });
+  }
+  return spans;
+}
+
+/**
+ * Headings that face `point` from samples `first..last`, written into `headings`. Where the robot drives over the
+ * point, it turns smoothly from facing the point ahead to facing it behind; where the path starts or ends over the
+ * point, it holds the facing it has on the way out or in.
+ */
+export function faceLookAtPoint(headings: number[], points: readonly { x: number; y: number; s: number }[], first: number, last: number, point: ControlPoint): void {
+  const clear = (index: number) => Math.hypot(point.x - points[index].x, point.y - points[index].y) >= LOOK_AT_UNDER_ROBOT_M;
+  const facing = (index: number) => Math.atan2(point.y - points[index].y, point.x - points[index].x);
+  for (let index = first; index <= last; index += 1) if (clear(index)) headings[index] = facing(index);
+  for (const { before, after } of spansOverLookAtPoint(points, first, last, point)) {
+    if (!clear(before) || !clear(after)) {
+      // With the whole stretch over the point there is no facing to hold, so the robot keeps its direction of travel.
+      const held = clear(before) ? headings[before] : clear(after) ? headings[after]
+        : Math.atan2(points[after].y - points[before].y, points[after].x - points[before].x);
+      for (let index = before; index <= after; index += 1) if (!clear(index)) headings[index] = held;
+      continue;
+    }
+    // Unwrapped from just before the span to just after it, so the turn takes the short way around.
+    const start = Math.max(first, before - 1), end = Math.min(last, after + 1);
+    const local: number[] = [headings[start]];
+    for (let index = start + 1; index <= end; index += 1) {
+      local.push(index > before && index < after ? local[index - start - 1] : unwrapFrom(local[index - start - 1], headings[index]));
+    }
+    blendHeadings(local, points.slice(start, end + 1), before - start, after - start);
+    for (let index = before + 1; index < after; index += 1) headings[index] = local[index - start];
   }
 }
 

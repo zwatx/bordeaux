@@ -1090,13 +1090,14 @@ describe("motion features", () => {
     expect(Math.abs(PM.angWrap(result.samples[boundary].headingRad - result.samples[boundary - 1].headingRad))).toBeLessThan(0.12);
   });
 
-  it.each(PLANNERS)("rejects a track point on the driven segment with %s", (plannerId) => {
+  it.each(PLANNERS)("turns past a track point on the driven segment with %s", (plannerId) => {
     const project = createDemoProject();
     const path = project.paths[0];
     path.waypoints[0].segmentHeadingMode = "lookAt";
     path.waypoints[0].segmentLookAt = { x: 4.6705, y: 4.0345 - 4 };
     const result = getPlanner(plannerId).generate({ path, robot: project.robot });
-    expect(result.diagnostics.some((issue) => issue.severity === "error" && issue.message.includes("lies on the driven segment"))).toBe(true);
+    expect(result.diagnostics.filter((issue) => issue.severity === "error")).toEqual([]);
+    expect(result.samples.length).toBeGreaterThan(2);
   });
 
   it("applies drive backward after resolving a tracked point", () => {

@@ -23,12 +23,16 @@ const BY_CODE = {
   'planner-error': 'Couldn’t time this path',
   'planner-fallback': 'Couldn’t time this path',
   'field-collision': 'Robot hits the field',
+  'look-at': 'Drives over the point it looks at',
+  'look-at-speed': 'Slows down to keep looking at the point',
 };
 
 // The way forward for a problem no zone or limit can fix.
 const ADVICE = {
   'optimization-review': 'Open Optimize and apply a new result or choose Use drawn path before exporting.',
   'field-collision': 'Optimize again or edit the path so the robot clears it.',
+  'look-at': 'It can’t face a point underneath it, so it turns smoothly past. Move the point or the path to avoid this.',
+  'look-at-speed': 'The path still works. To go faster, move the point away from the path or raise Turn speed.',
 };
 
 function limitedBy(constraint = '') {
@@ -71,6 +75,7 @@ export function plainProblem(issue, waypointCount = 0, units = UnitPrefs) {
       ? shown(issue.measured) + ' · expected ' + shown(issue.limit)
       : shown(issue.measured) + ' needed · limit ' + shown(issue.limit);
   } else if (issue.code === 'speed-step' && Number.isFinite(issue.measured)) values = 'Jumps ' + shown(issue.measured);
+  else if (issue.code === 'look-at-speed' && Number.isFinite(issue.measured)) values = 'Down to ' + shown(issue.measured);
 
   const whole = isWholeIssue(issue);
   let where = whole ? 'Whole path' : null;
