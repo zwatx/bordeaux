@@ -2,6 +2,7 @@ import { fieldCollisionIssues } from "../planners/fieldCollision";
 import { planPath, type PlanIssue } from "../planners/planPath";
 import { routinePathIds } from "../routineChildren";
 import type { BordeauxProject, PathDoc } from "../types";
+import { assertForceModel } from "./moduleForces";
 import { binaryFileName, buildRobotBinary, type BinaryBindings, type BuiltRobotBinary } from "./robotBinary";
 
 /** What a path that did export hits. A collision never stops an export. */
@@ -44,8 +45,8 @@ export function pathExportFailure(project: BordeauxProject, path: PathDoc, error
 
 /** Builds each path on its own, so one that can't be driven doesn't hold back the others. */
 export function buildPathExports(project: BordeauxProject, pathIds: readonly string[], bindings: BinaryBindings): PathExportOutcome[] {
-  // No path of a robot this format can't describe would export, which is a project problem.
-  if (project.robot.drive !== "swerve" && pathIds.length) buildRobotBinary(project, { kind: "path", id: pathIds[0] }, bindings);
+  // No path exports for a robot that isn't set up or isn't swerve. That is one problem with the robot, not one per path.
+  if (pathIds.length) assertForceModel(project.robot);
   return pathIds.map((id) => {
     const path = project.paths.find((item) => item.id === id);
     if (!path) throw new Error("Selected path is missing");

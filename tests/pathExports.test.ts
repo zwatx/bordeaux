@@ -62,10 +62,12 @@ describe("saving path files", () => {
     expect(report.leftOut[0].reason).toBe("Another path also saves as Left-side.bdx. Rename one of them.");
   });
 
-  it("fails as one project problem when the robot type can't be exported at all", () => {
+  it("fails as one project problem when the robot isn't set up or isn't swerve", () => {
     const value = project(drive("Left"), drive("Right"));
-    value.robot = { ...value.robot, drive: "tank" };
-    expect(() => settle(value)).toThrow("swerve paths only");
+    const { driveModel: _driveModel, ...unfinished } = value.robot;
+    for (const robot of [{ ...value.robot, drive: "tank" as const }, unfinished]) {
+      expect(() => settle({ ...value, robot })).toThrow("requires a complete, valid swerve drivetrain model");
+    }
   });
 
   it("keeps a broken path's last good file, reports it, and cleans up after the next complete save", async () => {
