@@ -9,7 +9,7 @@
  */
 
 export const COMMAND_IDS = [
-  'tool.select', 'tool.waypoint', 'tool.rotation', 'tool.command', 'tool.zone',
+  'tool.select', 'tool.waypoint', 'tool.rotation', 'tool.command', 'tool.zone', 'tool.lookAt',
   'view.fit', 'view.grid', 'view.tags', 'view.focusField', 'visit.next', 'visit.previous',
   'playback.toggle', 'edit.undo', 'edit.redo',
   'project.new', 'project.list', 'project.openFile', 'project.save', 'project.saveCopy',
@@ -24,6 +24,7 @@ export const COMMAND_LABELS = {
   'tool.rotation': 'Place rotation',
   'tool.command': 'Place command',
   'tool.zone': 'Create zone',
+  'tool.lookAt': 'Look at a point',
   'view.fit': 'Fit field',
   'view.grid': 'Toggle grid',
   'view.tags': 'Toggle AprilTags',
@@ -72,6 +73,8 @@ export const DEFAULT_KEY_RULES: readonly KeyRule[] = [
   { key: 'm', command: 'tool.command', when: 'pathsPage' },
   { key: '5', command: 'tool.zone', when: 'pathsPage' },
   { key: 'c', command: 'tool.zone', when: 'pathsPage' },
+  { key: '6', command: 'tool.lookAt', when: 'pathsPage' },
+  { key: 'l', command: 'tool.lookAt', when: 'pathsPage' },
   { key: 'f', command: 'view.fit', when: 'pathsPage' },
   { key: 'g', command: 'view.grid', when: 'pathsPage' },
   { key: 't', command: 'view.tags', when: 'pathsPage' },

@@ -13,6 +13,7 @@ import { CommandPowerEditor } from "./CommandPower";
 import { compareExactDecimals } from "../../core/robotCommands";
 import { MAX_GROUP_COMMANDS, markerUsesEventExtension } from "../../core/markerCommands";
 import { onTurnOf, wrapDegrees } from "../../core/math/angles";
+import { lookAtName, pathLookAt } from "../lib/pathLookAt";
 
   const h = React.createElement;
   const { Num, DraftText, Toggle, Seg, TurnDirection, Icon, Dropdown, ChoiceBrowser, constraintRangeSummary } = UI;
@@ -25,6 +26,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
     { v: 'dist', label: 'Distance', title: 'Keeps its distance from the start when the path changes' },
   ];
   const HEAD_MODES = [{ v: 'manual', label: 'Manual' }, { v: 'tangent', label: 'Tangent' }, { v: 'targets', label: 'Targets' }];
+  const FACING_MODES = [...HEAD_MODES, { v: 'lookAt', label: 'Look at', title: 'Look at a point on the field' }];
 
   const handleLen = (w, key) => Math.hypot(w[key].x - w.x, w[key].y - w.y);
   const segNorm = (t) => (t === 'line' || t === 'arc' || t === 'clothoid') ? t : 'bezier';
@@ -668,6 +670,7 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
     const isTank = drive === 'tank';
     const n = wps.length;
     const headingMode = isTank ? 'tangent' : (doc.headingMode || 'targets');
+    const aim = isTank ? null : pathLookAt(doc);
     const endpointJiggle = wps[n - 1] && wps[n - 1].jiggle;
     const firstHeadingMode = isTank ? 'tangent' : (wps[0]?.segmentHeadingMode || headingMode);
     const facingOffset = doc.driveBackward ? 180 : 0;
@@ -736,7 +739,8 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         isTank
           ? h('div', { className: 'hint' }, h(Icon, { name: 'info', size: 14 }), 'Tangent only.')
           : h(React.Fragment, null,
-              h(Seg, { value: headingMode, options: HEAD_MODES, ariaLabel: 'Default heading', onChange: (v) => actions.setHeadingMode(v) }),
+              h(Seg, { value: aim || props.lookAtPicking ? 'lookAt' : headingMode, options: FACING_MODES, ariaLabel: 'Default heading', className: 'seg-heading', onChange: (v) => actions.setHeadingMode(v) }),
+              aim && h('div', { className: 'seg-hint' }, 'Looks at ' + (lookAtName(aim.point) || 'the point on the field') + (aim.others.length ? ', except where a segment has its own facing.' : ' for the whole path.') + ' Drag the point to move it.'),
               initialFacing(),
               h('div', { className: 'inrow' },
                 h('span', { className: 'inrow-l' }, 'Drive backward'),
@@ -891,12 +895,12 @@ import { onTurnOf, wrapDegrees } from "../../core/math/angles";
         ], onChange: (v) => actions.setSegMeta(i, { segmentFollowMode: v === 'inherit' ? undefined : v }) }),
         !isTank && h(React.Fragment, null,
           h('div', { className: 'fieldlabel' }, 'Facing'),
-          h(Seg, { value: wps[i].segmentHeadingMode || headingMode, options: [...HEAD_MODES, { v: 'lookAt', label: 'Look at' }], ariaLabel: 'Heading on this segment', className: 'seg-heading', onChange: (v) => actions.setSegmentHeadingMode(i, v) })),
+          h(Seg, { value: wps[i].segmentHeadingMode || headingMode, options: FACING_MODES, ariaLabel: 'Heading on this segment', className: 'seg-heading', onChange: (v) => actions.setSegmentHeadingMode(i, v) })),
         !isTank && wps[i].segmentHeadingMode === 'lookAt' && wps[i].segmentLookAt && h(React.Fragment, null,
           h('div', { className: 'grid2 compact-fields' },
             h(Num, { label: 'Target X', value: wps[i].segmentLookAt.x, unit: 'm', min: FIELD_X_MIN, max: FIELD_X_MAX, onChange: (v) => actions.setSegmentLookAt(i, { x: v }) }),
             h(Num, { label: 'Target Y', value: wps[i].segmentLookAt.y, unit: 'm', min: FIELD_Y_MIN, max: FIELD_Y_MAX, onChange: (v) => actions.setSegmentLookAt(i, { y: v }) })),
-          h('div', { className: 'seg-hint' }, 'Drag target on field.')),
+          h('div', { className: 'seg-hint' }, aim?.segments.includes(i) && n > 2 ? 'Drag the point to move it for the whole path. X and Y here move it for this segment only.' : 'Drag target on field.')),
         h('div', { className: 'fieldlabel' }, 'Zones'),
         affecting.length === 0
           ? h('div', { className: 'seg-hint', style: { marginTop: '0' } }, 'None.')

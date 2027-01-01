@@ -74,6 +74,7 @@ import { markerInvocations } from "../../core/markerCommands";
 import { blankPath, buildWaypoints as buildWps, clampWorldPoint as clampWorld, clone, createStarterProject } from "../../core/project/defaults";
 import { blankProject, blankRoutine, routineState, uniqueItemName, withRoutineState } from "../lib/editorProject";
 import { alignWaypointHandles, duplicateWaypoint, facingOffsetDeg, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
+import { draggedLookAt, endFacingDeg, lookAtPath, moveLookAt, nearestHub, pathLookAt, pickedLookAt, setPathFacing } from "../lib/pathLookAt";
 import { createPlaybackStore } from "../lib/playbackStore";
 import { createPathHoverStore } from "../lib/pathHoverStore";
 import { useRoutinePlanning } from "../hooks/useRoutinePlanning";
@@ -158,8 +159,14 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   };
 
   // Editor tools by the key command that selects them (see src/core/keyBindings.ts).
-  const TOOL_FOR_COMMAND = { 'tool.select': 'select', 'tool.waypoint': 'waypoint', 'tool.rotation': 'rotation', 'tool.command': 'marker', 'tool.zone': 'range' };
+  const TOOL_FOR_COMMAND = { 'tool.select': 'select', 'tool.waypoint': 'waypoint', 'tool.rotation': 'rotation', 'tool.command': 'marker', 'tool.zone': 'range', 'tool.lookAt': 'lookAt' };
   const FIT = FIT_VIEW;
+
+  function lookAtReplacedText({ segments, turns }) {
+    return [segments && (segments === 1 ? '1 segment had its own facing.' : segments + ' segments had their own facing.'),
+      turns && (turns === 1 ? '1 turn in place was removed, because it would turn the robot away from the point.' : turns + ' turns in place were removed, because they would turn the robot away from the point.'),
+      'Undo brings ' + (segments + turns === 1 ? 'it' : 'them') + ' back.'].filter(Boolean).join(' ');
+  }
 
   const usePlayback = (store) => useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   /** One primitive derived from the playback clock; the caller re-renders only when that value changes, not every frame. */
@@ -471,7 +478,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const [headingSearch, setHeadingSearch] = useState(null);
     const [headingApplied, setHeadingApplied] = useState(null);
     const [metric, setMetric] = useState('velocity');
-    const [tool, setTool] = useState('select');
+    const [chosenTool, setTool] = useState('select');
+    // What aiming the whole path replaced, offered back while that edit is still the next Undo.
+    const [lookAtReplaced, setLookAtReplaced] = useState(null);
     const finishPlacement = useCallback((placedTool) => {
       setTool((current) => current === placedTool ? 'select' : current);
     }, []);
@@ -815,6 +824,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const [routineCollapsed, setRoutineCollapsed] = useState({});
 
     const robot = project.robot;
+    // A tank drive faces where it drives, so it has nothing to aim.
+    const canLookAt = robot.drive !== 'tank', tool = chosenTool === 'lookAt' && !canLookAt ? 'select' : chosenTool;
     const accent = ACCENT;
     useEffect(() => {
       if (waypointPreviewRequest) requestWaypointPreview(waypointPreviewer, waypointPreviewRequest, robot, plannerId);
@@ -1800,7 +1811,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
 
     const setSegMeta = useCallback((i, patch) => commit((d) => { Object.assign(d.waypoints[i], patch); return d; }), [commit]);
     const setSegmentHeadingMode = useCallback((i, mode) => commit((d) => {
-      const w = d.waypoints[i], next = d.waypoints[i + 1];
+      const w = d.waypoints[i], next = d.waypoints[i + 1], aim = pathLookAt(d);
+      // Back to looking at a point, on a path that has one, means that one.
+      if (mode === 'lookAt' && w.segmentHeadingMode !== 'lookAt' && aim) w.segmentLookAt = { ...aim.point };
       if (mode === 'inherit') delete w.segmentHeadingMode;
       else w.segmentHeadingMode = mode;
       if (mode === 'lookAt' && !w.segmentLookAt && next) {
@@ -1838,7 +1851,28 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (patch.headingDeg != null && i < d.waypoints.length - 1) { w.theta = patch.headingDeg; w.thetaOn = true; w.segmentHeadingMode = 'manual'; }
       return d;
     }), [commit]);
-    const setHeadingMode = useCallback((m) => commit((d) => { d.headingMode = m; return d; }), [commit]);
+    // Choosing "Look at a point" asks for the point first; the path changes once it is picked.
+    const setHeadingMode = useCallback((m) => {
+      if (m === 'lookAt') { select(null, -1); setTool('lookAt'); return; }
+      finishPlacement('lookAt');
+      const path = docRef.current;
+      if (pathLookAt(path) || (path.headingMode || 'targets') !== m) commit((d) => setPathFacing(d, m));
+    }, [commit, select, finishPlacement]);
+    const lookAt = useCallback((point) => {
+      const path = docRef.current;
+      finishPlacement('lookAt'); select(null, -1);
+      if (path.waypoints.length < 2) return;
+      let replaced = null;
+      commit((d) => { replaced = lookAtPath(d, point); return d; });
+      setLookAtReplaced(replaced.segments || replaced.turns ? { ...replaced, entry: history.peekUndo(scopeKey.split('\n')) } : null);
+    }, [commit, select, finishPlacement, history, scopeKey]);
+    const pickLookAt = useCallback((point) => lookAt(pickedLookAt(point)), [lookAt]);
+    const clearLookAt = useCallback(() => commit((d) => setPathFacing(d, d.headingMode || 'targets')), [commit]);
+    const movePathLookAt = useCallback((segments, point) => mutate((d) => moveLookAt(d, segments, draggedLookAt(point))), [mutate]);
+    const setPathLookAt = useCallback((patch) => {
+      const aim = pathLookAt(docRef.current);
+      if (aim) commit((d) => moveLookAt(d, aim.segments, { ...aim.point, ...patch }));
+    }, [commit]);
     const toggleDriveBackward = useCallback(() => commit((d) => { d.driveBackward = !d.driveBackward; return d; }), [commit]);
     // Reordering lives with the full inspector now that the plan page has no outline list.
     const moveWpOrder = useCallback((i, direction) => {
@@ -1893,13 +1927,13 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const inspActions = { setFollowMax, followFor: (key) => ({ on: (doc.constraints.followRobotMax || []).includes(key), set: (on) => setFollowMax(key, on), robotName: robots.find((item) => item.selected)?.name }), setWp, toggleTheta, setHandleLen, setHandleDir, delWp, setTarget, delTarget, setMarker, delMarker, setRange, setRangeAnchor, delRange, setConstraint, setDoc, select, setTool,
       addTargetMid, addMarkerMid, addRangeMid,
       setSegMeta, setSegmentHeadingMode, setSegmentLookAt, removeJiggle, faceWaypoint, duplicateWp, reversePath, canReversePath: reverseDistance != null && doc.waypoints.length >= 2, reorderWp, insertWp,
-      setStop, setWait, setTurnInPlace, setTurnInPlaceMeta, setHeadingMode, toggleDriveBackward, moveWpOrder,
+      setStop, setWait, setTurnInPlace, setTurnInPlaceMeta, setHeadingMode, lookAt, setPathLookAt, toggleDriveBackward, moveWpOrder,
       openInspector };
     const fieldActions = { addWaypoint, appendWaypoint, moveWaypoint, moveHandle, moveTargetTo, rotateTargetTo, moveMarkerTo, moveRangeHandle, beginEdit, finishEdit, cancelEdit,
       addTargetAt: (point, fraction) => { addTargetAt(point, fraction); finishPlacement('rotation'); },
       addMarkerAt: (point, fraction) => { addMarkerAt(point, fraction); finishPlacement('marker'); },
       addRange: (start, end) => { addRange(start, end); finishPlacement('range'); },
-      setWaypointHeading, moveSegmentLookAt, headingMenu, faceWaypoint, delWp, delTarget, delMarker, delRange,
+      setWaypointHeading, moveSegmentLookAt, movePathLookAt, pickLookAt, clearLookAt, headingMenu, faceWaypoint, delWp, delTarget, delMarker, delRange,
       openInspector,
       select };
 
@@ -1929,13 +1963,13 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const source = sourceId ? paths.find((path) => path.id === sourceId) : paths[activeIdx]; if (!source?.waypoints.length) return null;
       finishEdit();
       const name = uniquePathName('New path'), index = project.paths.length, path = blankPath(name, robot);
-      const start = source.waypoints[source.waypoints.length - 1], angle = (start.theta || 0) * Math.PI / 180;
+      const start = source.waypoints[source.waypoints.length - 1], theta = canLookAt ? endFacingDeg(source) : start.theta || 0, angle = (start.theta || 0) * Math.PI / 180;
       let end = clampWorld({ x: start.x + Math.cos(angle) * 2.8, y: start.y + Math.sin(angle) * 2.8 });
       if (Math.hypot(end.x - start.x, end.y - start.y) < 0.75) {
         const towardCenter = Math.atan2(-start.y, -start.x);
         end = clampWorld({ x: start.x + Math.cos(towardCenter) * 2.8, y: start.y + Math.sin(towardCenter) * 2.8 });
       }
-      path.waypoints = buildWps([{ x: start.x, y: start.y, theta: start.theta || 0 }, { x: end.x, y: end.y, theta: start.theta || 0 }]);
+      path.waypoints = buildWps([{ x: start.x, y: start.y, theta }, { x: end.x, y: end.y, theta }]);
       if (source.folderId) path.folderId = source.folderId;
       const link = { id: pathLinkId(), fromPathId: source.id, toPathId: path.id };
       setProject((pr) => ({ ...pr, paths: [...pr.paths, path], pathLinks: [...(pr.pathLinks || []).filter((item) => item.fromPathId !== source.id), link] }));
@@ -3226,7 +3260,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         if (textEditing) return;
         const command = keyCommand(e, { pathsPage: page === 'plan', routinesPage: page === 'auto', editableFocus: textEditing });
         const tool = TOOL_FOR_COMMAND[command];
-        if (tool) {
+        if (tool && (tool !== 'lookAt' || canLookAt)) {
           e.preventDefault();
           if (typeof e.target.blur === 'function') e.target.blur();
           setTool(tool);
@@ -3265,7 +3299,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       };
       window.addEventListener('keydown', onKey);
       return () => window.removeEventListener('keydown', onKey);
-    }, [undo, redo, sel, delWp, delTarget, delMarker, delRange, select, page, derivationCurrent, nudgeWp, nudgeFrac, playbackStore]);
+    }, [undo, redo, sel, delWp, delTarget, delMarker, delRange, select, page, derivationCurrent, nudgeWp, nudgeFrac, playbackStore, canLookAt]);
 
     // A control clicked with the mouse keeps focus without taking Space from playback.
     useEffect(() => trackFocusModality(), []);
@@ -3351,6 +3385,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         action: { label: 'Dismiss', onClick: () => setApplyError('') } },
       editingFailure && { id: 'planning', error: true, label: 'Couldn’t time this path', detail: editingFailure.message,
         action: { label: 'Try again', onClick: editing.retry } },
+      lookAtReplaced && lookAtReplaced.entry === history.peekUndo(scopes) && { id: 'look-at', label: 'Whole path now looks at the point', detail: lookAtReplacedText(lookAtReplaced),
+        action: { label: 'Undo', onClick: undo } },
     ].filter(Boolean);
 
 
@@ -3423,12 +3459,19 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
             // Ready means the current path's timing has arrived; editing never waits for it.
             h('div', { className: 'fieldcol', 'data-planning-ready': derivationCurrent && !derivation.pending },
               h('div', { style: { display: 'contents' }, inert: derivationCurrent ? undefined : '' },
-              h(Panels.ToolRail, { tool, setTool }),
+              h(Panels.ToolRail, { tool, setTool, canLookAt }),
               h(EditablePlaybackField, { ...scene, store: playbackStore, editStore, robot, insertionPreview: waypointPreview, proposalPreviews: agentProposal && agentProposal.status === 'ready' ? agentProposalPreview.previews : [], sel, tool, view, setView, alliance, showGrid, showTags, drive: robot.drive, accent, metric, actions: fieldActions, showHandles: true })),
               h('div', { className: 'field-notices' },
               h(FieldStatus, { key: doc.id, notices: fieldNotices }),
               unfinishedPath && !waypointPreview && tool === 'waypoint' && h('div', { className: 'stage-hint' },
                 'Click the field to place the ' + (doc.waypoints.length ? 'next waypoint.' : 'first waypoint.')),
+              tool === 'lookAt' && !waypointPreview && h('div', { className: 'insert-preview look-at-pick', inert: derivationCurrent ? undefined : '', role: 'region', 'aria-label': 'Look at a point' },
+                h('div', { className: 'insert-preview-copy' },
+                  h('b', null, 'Look at a point'),
+                  h('span', { role: 'status' }, unfinishedPath ? 'Place two waypoints first, then pick the point.' : 'Click the point the robot should face for the whole path.')),
+                h('div', { className: 'insert-preview-actions' },
+                  h('button', { type: 'button', onClick: () => setTool('select') }, 'Cancel'),
+                  !unfinishedPath && h('button', { className: 'primary', type: 'button', onClick: () => lookAt(nearestHub(doc).center) }, 'Use ' + nearestHub(doc).name))),
               waypointPreview && h('div', { className: 'insert-preview', inert: derivationCurrent ? undefined : '', role: 'region', 'aria-label': 'Preview waypoint insertion' },
                 h('div', { className: 'insert-preview-copy' },
                   h('b', null, waypointPreview.pending ? 'Preparing waypoint preview' : waypointPreview.error ? 'Waypoint preview unavailable' : 'Preview waypoint'),
@@ -3463,7 +3506,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
               actions: bandActions, edit: { begin: beginEdit, mutate, finish: finishEdit, cancel: cancelEdit, draft: editStore.getSnapshot, flushDraft: flushProjectDraft },
               playbackStore, stale: !derivationCurrent,
               metric,
-              robotProject: { ...robotProjectState, link: linkRobotProject }, moreOpen: inspectorOpen,
+              robotProject: { ...robotProjectState, link: linkRobotProject }, moreOpen: inspectorOpen, lookAtPicking: tool === 'lookAt',
               documentKey: projectKey,
               commandPickFor: commandPick && commandPick.documentKey === projectKey && commandPick.pathId === doc.id ? commandPick.markerId : null,
               onMore: () => (inspectorOpen ? closeInspector() : openInspector()) }))),
@@ -3488,7 +3531,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
                 onSelectPath: (id) => { const index = project.paths.findIndex((path) => path.id === id); if (index >= 0) setActive(index); },
                 onClose: closeOptimization,
               }) : inspectorOpen
-                ? h(ContextInspector, { power: commandPower, project, setWaypointPositionLink, openPointLinks, doc, sel, derived, repairMode: false, pending: false, actions: inspActions, drive: robot.drive, robot, robotProject: robotProjectState, onClose: closeInspector })
+                ? h(ContextInspector, { power: commandPower, project, setWaypointPositionLink, openPointLinks, doc, sel, derived, repairMode: false, pending: false, lookAtPicking: tool === 'lookAt', actions: inspActions, drive: robot.drive, robot, robotProject: robotProjectState, onClose: closeInspector })
                 : null),
             headMenu && h(UI.ContextMenu, { x: headMenu.x, y: headMenu.y, items: headMenu.items, returnFocus: headMenu.returnFocus, onClose: () => setHeadMenu(null) })));
   }

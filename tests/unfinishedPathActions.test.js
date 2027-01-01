@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { buildWaypoints, blankPath, clampWorldPoint, createDemoProject } from '../src/core/project/defaults';
 import { moveWaypointTo, reversePath as reversePathDraft, setWaypointFacing } from '../src/renderer/lib/pathEditing';
+import { endFacingDeg, lookAtPath } from '../src/renderer/lib/pathLookAt';
 import { PathLinks } from '../src/renderer/lib/pathLinks';
 import { ContextInspector } from '../src/renderer/components/ContextInspector';
 
@@ -25,7 +26,7 @@ function harness(count = 0) {
     project, robot: project.robot, activeIdx: 0, docRef: { current: empty }, reverseDistance: 0,
     materializeProject: () => ctx.project, finishEdit: vi.fn(), uniquePathName: value => value, blankPath,
     clampWorld: clampWorldPoint, buildWps: buildWaypoints, pathLinkId: () => 'link', resetForPath: vi.fn(),
-    FIELD_W: 16.54, FIELD_H: 8.07, editablePath: structuredClone, PathLinks,
+    FIELD_W: 16.54, FIELD_H: 8.07, editablePath: structuredClone, PathLinks, canLookAt: true, endFacingDeg,
     setProject: vi.fn(value => { ctx.project = typeof value === 'function' ? value(ctx.project) : value; }),
     commitProjectChange: vi.fn((_before, next) => { ctx.project = next; return true; }), useCallback: fn => fn,
     pathScope: id => 'path:' + id, PROJECT_SCOPE: 'project',
@@ -68,6 +69,12 @@ describe('unfinished path action admission', () => {
     const h = harness();
     expect(() => h.enableTargetsAtFraction(h.ctx.docRef.current, 0.5)).not.toThrow();
     expect(h.ctx.docRef.current.waypoints).toEqual([]);
+  });
+  it('starts an appended path facing what the source path looks at', () => {
+    const h = harness(), source = h.ctx.project.paths[1], end = source.waypoints.at(-1);
+    lookAtPath(source, { x: end.x, y: end.y - 2 });
+    h.appendPath('complete');
+    expect(h.ctx.project.paths.at(-1).waypoints.map(({ theta }) => theta)).toEqual([-90, -90]);
   });
   it('still allows append, linking, and facing from one actual waypoint', () => {
     const h = harness(1);

@@ -7,6 +7,7 @@ import { FIELD_IMAGE, FIELD_IMAGE_CENTER, FIELD_IMAGE_SCALE, worldToFieldImage, 
 import { PointerDrag } from "../hooks/usePointerDrag";
 import { PM } from "../lib/pathMath";
 import { facingOffsetDeg, tangentHandleUse } from "../lib/pathEditing";
+import { pathLookAt } from "../lib/pathLookAt";
 import { keyCommand } from "../lib/keyBindings";
 import { fieldWheelAction, fieldZoomLimits, pinchView, wheelPixels, zoomViewAbout } from "../lib/zoom";
 import { useFieldScrollMode } from "../lib/fieldScroll";
@@ -117,7 +118,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
   function fieldGestureValue(path, gesture) {
     const role = gesture.role, index = gesture.idx;
     const record = role === 'ct' ? path?.waypoints[index >> 1]
-      : role === 'wp' || role === 'head' || role === 'look' ? path?.waypoints[index]
+      : role === 'wp' || role === 'head' || role === 'look' || role === 'aim' ? path?.waypoints[index]
       : role === 'rt' || role === 'rth' ? path?.targets[index]
       : role === 'em' ? path?.markers[index] : path?.ranges?.[index];
     return JSON.stringify(record);
@@ -539,8 +540,11 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       // A finger, or a long press (a right press on a touchscreen Mac), beside a handle takes the nearest one, unless it
       // landed squarely on a handle, on the heading control (whose menu a right press opens), or a placement tool is
       // placing on empty field or a path.
+      // Picking what the path looks at takes the press wherever it lands: the point may lie on a path, a waypoint or a tag.
+      const picking = tool === 'lookAt' && !routine && e.button === 0 && role !== 'issue';
+      if (picking) { t = svgRef.current; role = 'bg'; }
       const macFinger = isFingerEvent(e), finger = macFinger || isDirectPointer(e);
-      const held = !routine && ((e.button === 2 && role !== 'head') || (e.button === 0 && finger && e.pointerType !== 'pen'));
+      const held = !routine && !picking && ((e.button === 2 && role !== 'head') || (e.button === 0 && finger && e.pointerType !== 'pen'));
       const placing = tool !== 'select' && (!role || role === 'bg' || role === 'seg' || role === 'ins');
       if (held && !placing && !(TOUCH_HANDLE_ROLES.has(role) && t.getBoundingClientRect && isHandleSized(t.getBoundingClientRect()))) {
         const handle = touchHandleAt(e, macFinger);
@@ -583,6 +587,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         let removed = false;
         if (['wp', 'head', 'ct'].includes(role) && actions.delWp) { actions.delWp(role === 'ct' ? idx >> 1 : idx); removed = true; }
         else if ((role === 'seg' || role === 'look') && actions.delWp) { actions.delWp(idx + 1); removed = true; }
+        else if (role === 'aim' && actions.clearLookAt) { actions.clearLookAt(); removed = true; }
         else if ((role === 'rt' || role === 'rth') && actions.delTarget) { actions.delTarget(idx); removed = true; }
         else if (role === 'em' && actions.delMarker) { actions.delMarker(idx); removed = true; }
         else if ((role === 'cr' || role === 'rs' || role === 're') && actions.delRange) { actions.delRange(idx); removed = true; }
@@ -639,10 +644,12 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         else if (role === 'rs' || role === 're') actions.select('cr', idx);
         else if (role === 'rth') actions.select('rt', idx);
         else if (role === 'look') actions.select('seg', idx);
+        // The path's point belongs to the whole path, so its properties are the path's.
+        else if (role === 'aim') { actions.select(null, -1); next.segments = pathLookAt(doc)?.segments || [idx]; }
         else if (role === 'cr') actions.select('cr', idx);
         else if (role === 'wp' || role === 'rt' || role === 'em') actions.select(role, idx);
         const kind = role === 'ct' ? 'wp' : role === 'rs' || role === 're' || role === 'cr' ? 'cr' : role === 'rth' ? 'rt' : role === 'look' ? 'seg' : role;
-        next.selectionKey = kind + ':' + (role === 'ct' ? idx >> 1 : idx);
+        next.selectionKey = role === 'aim' ? 'null:-1' : kind + ':' + (role === 'ct' ? idx >> 1 : idx);
         startPointer(e, next);
         return;
       }
@@ -651,7 +658,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         return;
       }
       const visit = role === 'ins' ? resolveVisit(world, { cycle: tool === 'select' }) : null;
-      startPointer(e, { role: 'bg', onPath: role === 'ins', segment: visit && visit.seg, visit, insertWaypoint: e.altKey, start: { cx: e.clientX, cy: e.clientY }, vb0: { ...view }, world, moved: false, mid: false });
+      startPointer(e, { role: 'bg', onPath: role === 'ins', segment: visit && visit.seg, visit, insertWaypoint: e.altKey && !picking, start: { cx: e.clientX, cy: e.clientY }, vb0: { ...view }, world, moved: false, mid: false });
     };
 
     const startPointer = (event, next) => {
@@ -734,6 +741,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         else if (d.role === 'rt') { const visit = projectVisit(world, d.lastF); if (visit) d.lastF = visit.f; actions.moveTargetTo(d.idx, world, visit && visit.f); }
         else if (d.role === 'rth') actions.rotateTargetTo(d.idx, world, e.shiftKey);
         else if (d.role === 'look') actions.moveSegmentLookAt(d.idx, p);
+        else if (d.role === 'aim') actions.movePathLookAt(d.segments, p);
         else if (d.role === 'em') { const visit = projectVisit(world, d.lastF); if (visit) d.lastF = visit.f; actions.moveMarkerTo(d.idx, world, visit && visit.f); }
         else if (d.role === 'rs' || d.role === 're') {
           const visit = projectVisit(world, d.lastF), raw = visit ? visit.f : PM.nearestFraction(world.x, world.y, pts);
@@ -784,6 +792,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         else if (tool === 'waypoint') actions.appendWaypoint(d.world);
         else if (tool === 'rotation') actions.addTargetAt(d.world, d.visit && d.visit.f);
         else if (tool === 'marker') actions.addMarkerAt(d.world, d.visit && d.visit.f);
+        else if (tool === 'lookAt') actions.pickLookAt(d.world);
         else if (tool === 'select') {
           if (d.onPath) {
             const visit = d.visit || resolveVisit(d.world, { cycle: true });
@@ -1352,22 +1361,29 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
           h('circle', { cx: c.x, cy: c.y, r: P(3), fill: col, 'data-role': 'rt', 'data-idx': i })));
       });
 
-      // Selected look-at segment — one draggable field target with sparse guide rays.
-      if (!isTank && sel.kind === 'seg') {
-        const segment = sel.idx, source = doc.waypoints[segment];
-        if (source && source.segmentHeadingMode === 'lookAt' && source.segmentLookAt && derived.wpFrac) {
-          const tc = W2P(source.segmentLookAt), lo = derived.wpFrac[segment] || 0, hi = derived.wpFrac[segment + 1] || lo;
-          [0.18, 0.5, 0.82].forEach((part, guide) => {
-            const point = PM.pointAtFraction(lo + (hi - lo) * part, pts), pc = W2P(point);
-            els.push(h('line', { key: 'look-guide-' + guide, x1: pc.x, y1: pc.y, x2: tc.x, y2: tc.y, stroke: accent, strokeWidth: P(1), strokeOpacity: 0.18, strokeDasharray: `${P(4)} ${P(5)}`, style: { pointerEvents: 'none' } }));
+      // What the robot looks at: the path's point, always shown, and a selected segment's own point. One draggable mark
+      // each, with sparse guide rays from the segments that face it while the path or one of them is selected.
+      if (!isTank && derived.wpFrac) {
+        const aim = pathLookAt(doc), selected = sel.kind === 'seg' ? doc.waypoints[sel.idx] : null;
+        const lookMark = (role, index, at, segments) => {
+          const tc = W2P(at);
+          segments.forEach((segment) => {
+            const lo = derived.wpFrac[segment] || 0, hi = derived.wpFrac[segment + 1] || lo;
+            (segments.length > 2 ? [0.5] : [0.18, 0.5, 0.82]).forEach((part) => {
+              const pc = W2P(PM.pointAtFraction(lo + (hi - lo) * part, pts));
+              els.push(h('line', { key: role + '-guide-' + segment + '-' + part, x1: pc.x, y1: pc.y, x2: tc.x, y2: tc.y, stroke: accent, strokeWidth: P(1), strokeOpacity: 0.18, strokeDasharray: `${P(4)} ${P(5)}`, style: { pointerEvents: 'none' } }));
+            });
           });
-          els.push(h('g', { key: 'look-target', transform: `translate(${tc.x} ${tc.y})`, style: { cursor: 'grab' } },
-            h('circle', { r: P(15), fill: 'transparent', 'data-role': 'look', 'data-idx': segment }),
-            h('circle', { r: P(7), fill: 'rgba(14,16,20,0.88)', stroke: accent, strokeWidth: P(1.7), 'data-role': 'look', 'data-idx': segment }),
-            h('circle', { r: P(2.2), fill: accent, 'data-role': 'look', 'data-idx': segment }),
-            h('line', { x1: -P(11), y1: 0, x2: P(11), y2: 0, stroke: accent, strokeWidth: P(1.2), 'data-role': 'look', 'data-idx': segment }),
-            h('line', { x1: 0, y1: -P(11), x2: 0, y2: P(11), stroke: accent, strokeWidth: P(1.2), 'data-role': 'look', 'data-idx': segment })));
-        }
+          const part = { 'data-role': role, 'data-idx': index };
+          els.push(h('g', { key: role + '-target', transform: `translate(${tc.x} ${tc.y})`, style: { cursor: 'grab' } },
+            h('circle', { r: P(15), fill: 'transparent', ...part }),
+            h('circle', { r: P(7), fill: 'rgba(14,16,20,0.88)', stroke: accent, strokeWidth: P(1.7), ...part }),
+            h('circle', { r: P(2.2), fill: accent, ...part }),
+            h('line', { x1: -P(11), y1: 0, x2: P(11), y2: 0, stroke: accent, strokeWidth: P(1.2), ...part }),
+            h('line', { x1: 0, y1: -P(11), x2: 0, y2: P(11), stroke: accent, strokeWidth: P(1.2), ...part })));
+        };
+        if (aim) lookMark('aim', aim.segments[0], aim.point, !sel.kind ? aim.segments : selected && aim.segments.includes(sel.idx) ? [sel.idx] : []);
+        if (selected?.segmentHeadingMode === 'lookAt' && selected.segmentLookAt && !aim?.segments.includes(sel.idx)) lookMark('look', sel.idx, selected.segmentLookAt, [sel.idx]);
       }
 
       const waypointOrder = doc.waypoints.map((w, i) => ({ w, i }));
@@ -1771,7 +1787,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
 
     const vb = `${view.x} ${view.y} ${view.w} ${view.h}`;
 
-    const cursor = drag.current && drag.current.moved && drag.current.role === 'bg' ? 'grabbing' : undefined;
+    const cursor = drag.current && drag.current.moved && drag.current.role === 'bg' ? 'grabbing' : tool === 'lookAt' ? 'crosshair' : undefined;
 
     return h('svg', {
       ref: svgRef, className: 'fieldsvg', tabIndex: routine ? undefined : 0, 'aria-label': 'Path field', onKeyDown: onFieldKeyDown, viewBox: vb, preserveAspectRatio: 'xMidYMid meet',
