@@ -1,7 +1,7 @@
 import { fieldCollisionIssues } from "../planners/fieldCollision";
 import { planPath, type PlanIssue } from "../planners/planPath";
-import { routineChildLists } from "../routineChildren";
-import type { BordeauxProject, AutonomousRoutine, PathDoc, RoutineNode } from "../types";
+import { routinePathIds } from "../routineChildren";
+import type { BordeauxProject, PathDoc } from "../types";
 import { binaryFileName, buildRobotBinary, type BinaryBindings, type BuiltRobotBinary } from "./robotBinary";
 
 /** What a path that did export hits. A collision never stops an export. */
@@ -57,18 +57,6 @@ export function buildPathExports(project: BordeauxProject, pathIds: readonly str
       return { ...base, ...pathExportFailure(project, path, error) };
     }
   });
-}
-
-/** Every path a routine can follow, including the fallback of a generated one. */
-export function routinePathIds(routine: Pick<AutonomousRoutine, "nodes"> | undefined): Set<string> {
-  const ids = new Set<string>(), pending: RoutineNode[][] = [routine?.nodes ?? []];
-  while (pending.length) {
-    for (const node of pending.pop()!) {
-      if (node.type === "path" && typeof node.ref === "string") ids.add(node.ref);
-      for (const list of routineChildLists(node)) pending.push(list.nodes);
-    }
-  }
-  return ids;
 }
 
 /** Splits outcomes into the files to write and a report. Paths that share a file name would overwrite each other, so neither is written. */
