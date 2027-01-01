@@ -1,5 +1,5 @@
 import { clampWorldPoint } from '../../core/math/fieldBounds';
-import { placeProjectWaypoints, usesPlacement } from '../../core/project/partPlacement';
+import { placeProjectWaypoints, usesPlacement, waypointPoint } from '../../core/project/partPlacement';
 
 // Project-local shared positions. Heading and tangent geometry belong to each waypoint.
   const positionChanged = (before, after) => !!before && !!after && (before.x !== after.x || before.y !== after.y);
@@ -7,6 +7,11 @@ import { placeProjectWaypoints, usesPlacement } from '../../core/project/partPla
   // Worked-out positions carry rounding, which must not count as a move.
   const moves = (before, after) => Math.hypot(before.x - after.x, before.y - after.y) > 1e-9;
   const movesPoint = (waypoint, goal) => !!waypoint.place && moves(waypoint.place.point, goal.place.point);
+
+  // Whether an edit moved a waypoint. With a part on its point that is the point: the robot's own position follows from
+  // it, and can stay the same when the point moves, or change when it doesn't.
+  const edited = (before, after) => before?.place && after?.place ? positionChanged(before.place.point, after.place.point)
+    : positionChanged(before, after) || (!!before && !!after && positionChanged(waypointPoint(before), waypointPoint(after)));
 
   // Retain the existing API name for endpoint-link callers; only position is shared, and with it a placed part's point.
   function copyPose(target, source) {
@@ -150,7 +155,7 @@ import { placeProjectWaypoints, usesPlacement } from '../../core/project/partPla
     const seeds = points.filter(([index]) => current.waypoints[index]).map(([index, point]) => ({ key: pi + ':' + index, position: { ...current.waypoints[index], place: { point } } }));
     const add = (index, position) => seeds.push({ key: pi + ':' + index, position });
     for (const [oldIndex, newIndex] of [[0, 0], [before.waypoints.length - 1, current.waypoints.length - 1]]) {
-      if (positionChanged(before.waypoints[oldIndex], current.waypoints[newIndex])) add(newIndex, current.waypoints[newIndex]);
+      if (edited(before.waypoints[oldIndex], current.waypoints[newIndex])) add(newIndex, current.waypoints[newIndex]);
     }
     const previousGroups = groupOccurrences(before);
     for (const [id, members] of groupOccurrences(current)) {
@@ -159,7 +164,7 @@ import { placeProjectWaypoints, usesPlacement } from '../../core/project/partPla
       // Indices may shift after insertion/deletion; compare occurrences within the same group.
       // A structural count change retains the prior anchor rather than broadcasting a new copy.
       if (members.length !== previous.length) { add(members[0].index, previous[0].waypoint); continue; }
-      const moved = members.find((member, index) => positionChanged(previous[index].waypoint, member.waypoint));
+      const moved = members.find((member, index) => edited(previous[index].waypoint, member.waypoint));
       if (moved) add(moved.index, moved.waypoint);
     }
     return seeds.length ? propagate(project, positionGraph(project), seeds) : project;

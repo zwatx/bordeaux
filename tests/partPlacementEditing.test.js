@@ -139,6 +139,19 @@ describe('linked waypoints', () => {
     expect(PathLinks.settle(replaceEditedPath(moved, longer.paths[1], points)).paths[0].waypoints[1].place.point).toEqual(SPOT);
   });
 
+  it('undoes a move of a point two parts share, even where the robot ends up in the same place', () => {
+    const claw = (x) => ({ ...robot, parts: [{ ...CLAW, centerM: { x, y: 0 } }] }), point = { x: 1.5, y: 1.3 };
+    const end = (id) => { const doc = path(id); Object.assign(doc.waypoints[3], { place: { part: CLAW.id, point } }); return link(doc, 3); };
+    const start = PathLinks.settle({ ...project(end('a'), end('b')), robot: claw(0.5) });
+    const moved = PathLinks.settle(replaceEditedPath(start, moveWaypointTo(structuredClone(start.paths[1]), 3, { x: 1.75, y: 1.3 })));
+    expect(moved.paths[0].waypoints[3].place.point).toEqual({ x: 1.75, y: 1.3 });
+    const longer = PathLinks.settle({ ...moved, robot: claw(0.75) });
+    expect(longer.paths[1].waypoints[3].x).toBeCloseTo(start.paths[1].waypoints[3].x, 9);
+    const undone = PathLinks.settle(replaceEditedPath(longer, start.paths[1], PathLinks.linkedPartPoints(start, 'b')));
+    expect(undone.paths.map((doc) => doc.waypoints[3].place.point)).toEqual([point, point]);
+    expect(undone.paths.map((doc) => doc.waypoints[3].x)).toEqual([expect.closeTo(0.75, 9), expect.closeTo(0.75, 9)]);
+  });
+
   it('does nothing at all without a placed part', () => {
     const plain = project(link(path('a'), 1), path('b'));
     expect(PathLinks.settle(plain)).toBe(plain);
