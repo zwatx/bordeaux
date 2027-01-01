@@ -34,7 +34,8 @@ describe("Slow here", () => {
   });
 
   it("names the entry speed instead of adding a zone that would silently override it", () => {
-    const { input, issue } = problem([[7.37, 1.53], [7.07, 1.53]], { startVel: 4 });
+    const waypoints = buildWaypoints([{ x: 7.37, y: 1.53 }, { x: 7.07, y: 1.53, stop: true }, { x: 5.87, y: 1.53 }]);
+    const { input, issue } = problem([], { waypoints, startVel: 4 });
     expect(issue.f0).toBe(0);
     // A zone over the start does clear the problem, but only by changing the speed the path was given to start at.
     expect(withSlowZone(input, 0, issue.f1, 1.4)).toEqual([]);

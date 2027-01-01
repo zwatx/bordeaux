@@ -263,6 +263,7 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
     sub = length > 0 ? UnitPrefs.format(length, 'm', 2) : null;
     const aim = isTank ? null : pathLookAt(doc);
     const startStopped = Boolean(wps[0]?.stop), endStopped = Boolean(wps[n - 1]?.stop);
+    const shownC = PM.shownConstraints ? PM.shownConstraints(doc.constraints, robot, doc) : doc.constraints;
     body = h(React.Fragment, null,
       h('div', { className: 'pp-row pp-text-row' },
         h('label', { className: 'pp-row-label', htmlFor: 'band-path-name' }, 'Name'),
@@ -278,8 +279,8 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
           h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.lookAt(aim.point) }, aim.others.length === 1 ? 'Aim it too' : 'Aim them too')),
         doc.driveBackward && h(Note, null, 'Driving backward, so the back of the robot faces the point.'),
         aim.others.length === 0 && doc.targets?.length > 0 && h(Note, null, doc.targets.length === 1 ? 'The rotation target is kept for when Facing changes back.' : doc.targets.length + ' rotation targets are kept for when Facing changes back.')),
-      h(Num, { label: 'Corner accel', value: doc.constraints.maxCentripetalAccel ?? doc.constraints.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: ceilings.maxCentripetalAccel, appDefault: appDefaultLimit(doc.constraints, 'maxCentripetalAccel'), ceilingName: 'corner acceleration', follow: actions.followFor && { ...actions.followFor('maxCentripetalAccel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxCentripetalAccel: v }) }),
-      h(Num, { label: 'Turn speed', value: doc.constraints.maxAngVel, unit: '°/s', step: 1, format: formatAngularLimit, min: 1, ceiling: ceilings.maxAngVel, appDefault: appDefaultLimit(doc.constraints, 'maxAngVel'), ceilingName: 'turn speed', follow: actions.followFor && { ...actions.followFor('maxAngVel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxAngVel: v }) }),
+      h(Num, { label: 'Corner accel', value: shownC.maxCentripetalAccel ?? shownC.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: ceilings.maxCentripetalAccel, appDefault: appDefaultLimit(doc.constraints, 'maxCentripetalAccel'), ceilingName: 'corner acceleration', follow: actions.followFor && { ...actions.followFor('maxCentripetalAccel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxCentripetalAccel: v }) }),
+      h(Num, { label: 'Turn speed', value: shownC.maxAngVel, unit: '°/s', step: 1, format: formatAngularLimit, min: 1, ceiling: ceilings.maxAngVel, appDefault: appDefaultLimit(doc.constraints, 'maxAngVel'), ceilingName: 'turn speed', follow: actions.followFor && { ...actions.followFor('maxAngVel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxAngVel: v }) }),
       startStopped ? h(Row, { label: 'Entry speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', 0) }, 'Stopped'))
         : h(Num, { label: 'Entry speed', value: doc.startVel || 0, unit: 'm/s', min: 0, max: limits.maxVel, onChange: (v) => actions.setDoc({ startVel: v }) }),
       n > 1 && (endStopped ? h(Row, { label: 'Exit speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', n - 1) }, 'Stopped'))

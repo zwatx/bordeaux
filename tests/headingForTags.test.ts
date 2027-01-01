@@ -35,9 +35,9 @@ const diagonal = (patch: Partial<PathDoc> = {}): PathDoc => ({
   ...blankPath("Diagonal"),
   headingMode: "targets",
   waypoints: buildWaypoints([
-    { x: 2.059, y: 2.8215, theta: 180, thetaOn: true, segType: "bezier" },
-    { x: -0.011, y: -0.0085, theta: 0, thetaOn: false, segType: "bezier" },
-    { x: -2.141, y: -2.8785, theta: 270, thetaOn: true, segType: "bezier" },
+    { x: 2.059, y: 2.8215, theta: 180, thetaOn: true, segType: "bezier", prevC: { x: 2.6386, y: 3.6139 }, nextC: { x: 1.4794, y: 2.0291 } },
+    { x: -0.011, y: -0.0085, theta: 0, thetaOn: false, segType: "bezier", prevC: { x: 1.165, y: 1.5875 }, nextC: { x: -1.187, y: -1.6045 } },
+    { x: -2.141, y: -2.8785, theta: 270, thetaOn: true, segType: "bezier", prevC: { x: -1.5446, y: -2.0749 }, nextC: { x: -2.7374, y: -3.6821 } },
   ]),
   ...patch,
 });

@@ -320,18 +320,114 @@ export function nearestFraction(wx: number, wy: number, pts: readonly Pick<Geome
   return pts.length > 1 ? pts[best].s / pts[pts.length - 1].s : 0;
 }
 
-// auto control handles for a fresh waypoint (smooth Catmull-Rom-ish)
+export const AUTO_HANDLE_SPAN_RATIO = 0.28;
+export const AUTO_HANDLE_LEG_CAP = 0.3;
+export const MIN_AUTO_HANDLE_M = 1e-8;
+
+// auto control handles for a fresh waypoint (smooth Catmull-Rom-ish, capped per adjacent leg)
 export function autoHandles(waypoints: readonly ControlPoint[], i: number) {
   const w = waypoints[i];
-  const prev = waypoints[i - 1] || w, next = waypoints[i + 1] || w;
+  const hasPrev = i > 0, hasNext = i < waypoints.length - 1;
+  const prev = hasPrev ? waypoints[i - 1] : w;
+  const next = hasNext ? waypoints[i + 1] : w;
   let dx = next.x - prev.x, dy = next.y - prev.y;
-  const len = Math.hypot(dx, dy) || 1;
-  dx /= len; dy /= len;
-  const handle = Math.max(0.6, len * 0.28);
+  let span = Math.hypot(dx, dy);
+  if (span < 1e-9) {
+    if (hasNext) { dx = next.x - w.x; dy = next.y - w.y; span = Math.hypot(dx, dy); }
+    if (span < 1e-9 && hasPrev) { dx = w.x - prev.x; dy = w.y - prev.y; span = Math.hypot(dx, dy); }
+  }
+  if (span < 1e-9) { dx = 1; dy = 0; }
+  else { dx /= span; dy /= span; }
+
+  const prevLen = hasPrev ? Math.hypot(w.x - prev.x, w.y - prev.y) : 0;
+  const nextLen = hasNext ? Math.hypot(next.x - w.x, next.y - w.y) : 0;
+  const base = span * AUTO_HANDLE_SPAN_RATIO;
+  const prevLeg = hasPrev ? prevLen : nextLen;
+  const nextLeg = hasNext ? nextLen : prevLen;
+  // Interior moving waypoints need a tiny positive floor (10 nm) so coincident neighbors
+  // stay collinear for project validation; endpoints stay at 0 on zero-length legs so
+  // stationary coincident paths remain genuinely zero-length and zero-duration.
+  const floor = hasPrev && hasNext ? MIN_AUTO_HANDLE_M : 0;
+  let hPrev = prevLeg > 0 ? Math.max(floor, Math.min(base, prevLeg * AUTO_HANDLE_LEG_CAP)) : floor;
+  let hNext = nextLeg > 0 ? Math.max(floor, Math.min(base, nextLeg * AUTO_HANDLE_LEG_CAP)) : floor;
+  // Balance uneven adjacent legs by sqrt(long/short) so sample()'s unweighted curvature
+  // average keeps relative lateral bulge bounded (~5%) on both the short and long legs.
+  if (hasPrev && hasNext && prevLen > 0 && nextLen > 0) {
+    const ratio = Math.sqrt(prevLen / nextLen);
+    if (prevLen > nextLen) hPrev = Math.max(floor, Math.min(hPrev, hNext * ratio));
+    else if (nextLen > prevLen) hNext = Math.max(floor, Math.min(hNext, hPrev / ratio));
+  }
   return {
-    prevC: { x: w.x - dx * handle, y: w.y - dy * handle },
-    nextC: { x: w.x + dx * handle, y: w.y + dy * handle },
+    prevC: { x: w.x - dx * hPrev, y: w.y - dy * hPrev },
+    nextC: { x: w.x + dx * hNext, y: w.y + dy * hNext },
   };
+}
+
+/**
+ * Clamps an automatic neighbor control point's perpendicular offset from a joint's tangent
+ * line when an authored handle on the opposite side is longer than the synthesized handle.
+ * Keeping |perp| <= synthLen^2 / authoredLen bounds sample()'s curvature transfer onto the
+ * authored leg while keeping the short synthesized leg capped at 30% of its chord.
+ */
+export function clampAutoControlForJoint(
+  joint: ControlPoint,
+  dirX: number,
+  dirY: number,
+  neighbor: ControlPoint,
+  ctrl: ControlPoint,
+  synthLen: number,
+  authoredLen: number,
+  legLen: number,
+): ControlPoint | null {
+  if (!(synthLen > 0 && authoredLen > synthLen && legLen > 0)) return null;
+  const signedPerp = dirX * (ctrl.y - joint.y) - dirY * (ctrl.x - joint.x);
+  const maxPerp = (synthLen * synthLen) / authoredLen;
+  if (!(Math.abs(signedPerp) > maxPerp)) return null;
+  const clampedPerp = Math.sign(signedPerp) * maxPerp;
+  const cap = legLen * AUTO_HANDLE_LEG_CAP;
+  let sProj = Math.max(0, (ctrl.x - joint.x) * dirX + (ctrl.y - joint.y) * dirY);
+  let candidate = {
+    x: joint.x + dirX * sProj - dirY * clampedPerp,
+    y: joint.y + dirY * sProj + dirX * clampedPerp,
+  };
+  if (Math.hypot(neighbor.x - candidate.x, neighbor.y - candidate.y) < cap * 0.5) {
+    const nbrProj = (neighbor.x - joint.x) * dirX + (neighbor.y - joint.y) * dirY;
+    sProj = Math.max(0, nbrProj - cap);
+    candidate = {
+      x: joint.x + dirX * sProj - dirY * clampedPerp,
+      y: joint.y + dirY * sProj + dirX * clampedPerp,
+    };
+  }
+  return Math.hypot(neighbor.x - candidate.x, neighbor.y - candidate.y) > 1e-6 ? candidate : null;
+}
+
+/**
+ * Length for an automatically synthesized handle opposite an already-authored handle at a
+ * moving joint. Caps at 30% of its leg on straight runs and uses the neighboring control
+ * point's perpendicular offset from the joint tangent so sample()'s unweighted curvature
+ * averaging stays bounded on both adjacent segments.
+ */
+export function pairedAutoHandleLength(
+  legLen: number,
+  authoredLen: number,
+  neighborPerpDist: number,
+  authoredPerpDist = 0,
+): number {
+  if (!(authoredLen > 0)) return 0;
+  const floor = Math.min(authoredLen, MIN_AUTO_HANDLE_M);
+  if (!(legLen > 0)) return floor;
+  const cap = legLen * AUTO_HANDLE_LEG_CAP;
+  const bendFloor = neighborPerpDist > 0 ? Math.sqrt(neighborPerpDist * authoredLen) : 0;
+  if (authoredLen <= cap) {
+    // Allow stretching above authoredLen (up to cap) to absorb large neighbor curvature,
+    // without amplifying curvature from the authored side onto the synthesized leg.
+    const maxFromAuthored = authoredPerpDist > 1e-9
+      ? authoredLen * Math.sqrt(Math.max(1, legLen / authoredPerpDist))
+      : cap;
+    const upper = Math.min(cap, Math.max(authoredLen, maxFromAuthored));
+    return Math.max(floor, Math.min(upper, Math.max(authoredLen, bendFloor)));
+  }
+  return Math.max(floor, Math.min(authoredLen, Math.max(cap, bendFloor)));
 }
 
 // Path type belongs to the SEGMENT between two waypoints. The list stays honest:

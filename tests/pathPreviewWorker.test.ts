@@ -243,8 +243,8 @@ describe("path preview worker final optimization", () => {
     const path = project.paths[0];
     path.headingMode = "targets";
     path.waypoints = buildWaypoints([
-      { x: 5, y: 7.5, theta: 0, thetaOn: true, segmentHeadingMode: "tangent" },
-      { x: 9.4, y: 5.4, theta: 0, thetaOn: true, segmentHeadingMode: "tangent" },
+      { x: 5, y: 7.5, theta: 0, thetaOn: true, segmentHeadingMode: "tangent", prevC: { x: 4.08748, y: 4.0215 }, nextC: { x: 5.91252, y: 4.0215 } },
+      { x: 9.4, y: 5.4, theta: 0, thetaOn: true, segmentHeadingMode: "tangent", prevC: { x: 7.659, y: 4.0215 }, nextC: { x: 8.859, y: 4.0215 } },
       {
         x: 6.5,
         y: 5.35,
@@ -252,8 +252,10 @@ describe("path preview worker final optimization", () => {
         thetaOn: true,
         segmentHeadingMode: "targets",
         headingTransition: { placement: "split", rotationPriority: "translation", distanceM: 0.75 },
+        prevC: { x: 7.80452, y: 4.0215 },
+        nextC: { x: 5.19548, y: 4.0215 },
       },
-      { x: 3.6, y: 5.34, theta: -42, thetaOn: true },
+      { x: 3.6, y: 5.34, theta: -42, thetaOn: true, prevC: { x: 4.412, y: 4.0215 }, nextC: { x: 2.788, y: 4.0215 } },
     ]);
 
     const shared = getPlanner("profiledSpline").generate({ path, robot: project.robot, samplesPerSegment: 56 });

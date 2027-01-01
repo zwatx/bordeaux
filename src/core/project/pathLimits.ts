@@ -27,7 +27,7 @@ export function limitsAboveRobot(project: BordeauxProject, robot: RobotConfig = 
   for (const path of project.paths) {
     const constraints = path.constraints;
     if (!constraints) continue;
-    const followed = new Set(constraints.followRobotMax ?? []);
+    const followed = new Set([...(constraints.followRobotMax ?? []), ...(constraints.followRobotDefault ?? [])]);
     const ceilings = robotLimitCeilings(planningRobotForPath(robot, path));
     const accelCeiling = Math.min(ceilings.maxAccel ?? Infinity, ceilings.maxDecel ?? Infinity);
     const checks: [FollowableLimit, number | undefined, number | undefined][] = [

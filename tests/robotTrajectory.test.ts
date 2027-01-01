@@ -109,8 +109,8 @@ describe("Robot trajectory export", () => {
       { x: 1, y: 1, segType: "clothoid" },
       { x: 5, y: 5, segType: "clothoid" },
       { x: 10, y: 2, segType: "clothoid" },
-      { x: 12, y: 6, segType: "bezier" },
-      { x: 12, y: 6, segType: "line" },
+      { x: 12, y: 6, segType: "bezier", prevC: { x: 8.259, y: 3.4215 }, nextC: { x: 8.259, y: 4.6215 } },
+      { x: 12, y: 6, segType: "line", prevC: { x: 7.659, y: 4.0215 }, nextC: { x: 8.859, y: 4.0215 } },
     ]);
 
     const sections = buildRobotTrajectory(project, generatedCatalog()).document.paths[0].followSections;

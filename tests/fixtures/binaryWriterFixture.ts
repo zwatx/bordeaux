@@ -12,7 +12,15 @@ export function binaryWriterFixture(curved = false, withEvents = true) {
   // The frozen files hold this line, whatever a new path starts as.
   path.waypoints = buildWaypoints([{ ...rotateBlueOriginPoint({ x: 2.2, y: 4 }), theta: 180, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 5, y: 4 }), theta: 180 }]);
   if (curved) {
-    path.waypoints = buildWaypoints([{ ...rotateBlueOriginPoint({ x: 2.2, y: 4 }), theta: 270, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 3.5, y: 5 }), theta: 180, segType: "bezier" }, { ...rotateBlueOriginPoint({ x: 5, y: 4 }), theta: 90 }]);
+    // Explicit handles preserve the historical curve checked into labview/tests/fixtures/binary/.
+    path.waypoints = buildWaypoints([
+      { ...rotateBlueOriginPoint({ x: 2.2, y: 4 }), theta: 270, segType: "bezier",
+        prevC: { x: 6.54607439346276, y: 0.40032645650981585 }, nextC: { x: 5.59492560653724, y: -0.331326456509815 } },
+      { ...rotateBlueOriginPoint({ x: 3.5, y: 5 }), theta: 180, segType: "bezier",
+        prevC: { x: 5.5545, y: -0.9654999999999996 }, nextC: { x: 3.9865000000000004, y: -0.9654999999999996 } },
+      { ...rotateBlueOriginPoint({ x: 5, y: 4 }), theta: 90,
+        prevC: { x: 3.7697301766027063, y: -0.298320117735137 }, nextC: { x: 2.771269823397294, y: 0.36732011773513784 } },
+    ]);
     path.followMode = "time"; path.waypoints[0].segmentFollowMode = "time";
   }
   const declaration = { schemaVersion: "bordeaux-labview-catalog/1", catalogId: "test-only.binary-fixtures", commands: [{

@@ -1,11 +1,11 @@
-import { autoHandles, sample } from "../../core/math/geometry";
+import { AUTO_HANDLE_LEG_CAP, AUTO_HANDLE_SPAN_RATIO, autoHandles, clampAutoControlForJoint, pairedAutoHandleLength, sample } from "../../core/math/geometry";
 import { featureFraction, remapWaypointRange } from "../../core/math/pathRanges";
 import { waypointHeadingSemantics } from "../../core/math/waypointHeading";
 import { deriveHeadingGeometry } from "../../core/math/pm";
-import { clampWorldPoint, clone } from "../../core/project/defaults";
+import { buildWaypoints, clampWorldPoint, clone } from "../../core/project/defaults";
 import { alignedWaypointHandles } from "../../core/project/waypointHandles";
 import { keepLookAt, pathLookAt } from "./pathLookAt";
-import type { ControlPoint, PathDoc, RotationDirection, Waypoint } from "../../core/types";
+import type { ControlPoint, PathDoc, RotationDirection, SegmentType, Waypoint } from "../../core/types";
 
 type EditablePath = PathDoc & { _selAfter?: number };
 
@@ -119,6 +119,22 @@ export function removeWaypoint(path: PathDoc, index: number): PathDoc {
   return path;
 }
 
+function repairInteriorWaypointHandles(waypoints: Waypoint[], index: number): void {
+  const w = waypoints[index];
+  if (!w || w.stop || index <= 0 || index >= waypoints.length - 1) return;
+  const inLen = Math.hypot(w.x - w.prevC.x, w.y - w.prevC.y);
+  const outLen = Math.hypot(w.nextC.x - w.x, w.nextC.y - w.y);
+  if (inLen <= 1e-9 || outLen <= 1e-9) {
+    const hd = autoHandles(waypoints, index);
+    w.prevC = hd.prevC;
+    w.nextC = hd.nextC;
+    w.linked = true;
+    w.corner = false;
+  } else if (!w.linked || w.corner) {
+    alignWaypointHandles(w);
+  }
+}
+
 export function duplicateWaypoint(path: EditablePath, index: number): EditablePath {
   const oldCount = path.waypoints.length, aim = pathLookAt(path), oldEnd = path.waypoints[oldCount - 1];
   const src = clone(path.waypoints[index]);
@@ -132,6 +148,8 @@ export function duplicateWaypoint(path: EditablePath, index: number): EditablePa
   path.waypoints.splice(index + 1, 0, src);
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
   const hd = autoHandles(path.waypoints, index + 1); src.prevC = hd.prevC; src.nextC = hd.nextC;
+  repairInteriorWaypointHandles(path.waypoints, index);
+  repairInteriorWaypointHandles(path.waypoints, index + 1);
   path.waypoints[0].thetaOn = true; path.waypoints[path.waypoints.length - 1].thetaOn = true;
   keepLookAt(path, aim, oldEnd);
   path._selAfter = index + 1; return path;
@@ -259,5 +277,116 @@ export function reorderWaypoint(path: EditablePath, from: number, to: number): E
   remapWaypointRanges(path, indexMap);
   keepLookAt(path, aim, lastWaypoint);
   clearStartTurn(path);
+  repairInteriorWaypointHandles(w, to);
+  repairInteriorWaypointHandles(w, from);
   w[0].thetaOn = true; w[w.length - 1].thetaOn = true; path._selAfter = to; return path;
+}
+
+/**
+ * True when an endpoint's incoming handle still matches an automatically generated endpoint handle
+ * (collinear with the incoming chord at the auto handle ratio, or degenerate/coincident).
+ */
+function isAutoEndpointHandle(before: Waypoint, end: Waypoint): boolean {
+  if (!end.prevC) return true;
+  const inX = end.x - end.prevC.x, inY = end.y - end.prevC.y;
+  const inLen = Math.hypot(inX, inY);
+  if (inLen <= 1e-6) return true;
+  const chX = end.x - before.x, chY = end.y - before.y;
+  const chLen = Math.hypot(chX, chY);
+  if (chLen <= 1e-6) return true;
+  const cos = (inX * chX + inY * chY) / (inLen * chLen);
+  if (cos < 0.9999) return false;
+  return Math.abs(inLen - chLen * AUTO_HANDLE_SPAN_RATIO) <= Math.max(1e-5, chLen * 1e-5);
+}
+
+/**
+ * Appends a new endpoint at `rawPoint` onto `path`. Recomputes both handles at the promoted
+ * endpoint when it still carries an unedited auto endpoint handle (or a degenerate duplicate
+ * handle), while preserving manually authored incoming handles and keeping both adjacent segments
+ * bounded in progress and curvature.
+ */
+export function appendWaypointToPath(
+  path: EditablePath,
+  rawPoint: ControlPoint,
+): { appended: boolean; index: number; segmentType: SegmentType } {
+  const point = clampWorldPoint(rawPoint);
+  const wps = path.waypoints, oldCount = wps.length;
+  if (!oldCount) {
+    wps.push(buildWaypoints([{ x: point.x, y: point.y, theta: 0, segType: "bezier" }])[0]);
+    path._selAfter = 0;
+    return { appended: true, index: 0, segmentType: "bezier" };
+  }
+  const end = wps[oldCount - 1], before = wps[oldCount - 2] || end, aim = pathLookAt(path);
+  const dx = point.x - end.x, dy = point.y - end.y, distance = Math.hypot(dx, dy);
+  if (distance < 0.05) return { appended: false, index: oldCount - 1, segmentType: end.segType || before.segType || "bezier" };
+
+  const ux = dx / distance, uy = dy / distance;
+  const segmentType: SegmentType = end.segType || before.segType || "bezier";
+  const endpointJiggle = end.jiggle ? { ...end.jiggle } : null;
+  delete end.jiggle;
+  end.segType = segmentType;
+  // The new segment continues the last one's facing, unless the path looks at a point: then that one (keepLookAt).
+  if (before.segmentHeadingMode && !aim) end.segmentHeadingMode = before.segmentHeadingMode;
+  else delete end.segmentHeadingMode;
+  if (before.segmentFollowMode) end.segmentFollowMode = before.segmentFollowMode;
+  else delete end.segmentFollowMode;
+  if (before.segmentLookAt && !aim) end.segmentLookAt = { ...before.segmentLookAt };
+  else delete end.segmentLookAt;
+
+  const next: Waypoint = {
+    x: point.x,
+    y: point.y,
+    prevC: { x: point.x, y: point.y },
+    nextC: { x: point.x, y: point.y },
+    linked: true,
+    thetaOn: true,
+    theta: end.theta || 0,
+    stop: false,
+  };
+  if (endpointJiggle) next.jiggle = endpointJiggle;
+  wps.push(next);
+
+  const nextHandles = autoHandles(wps, oldCount);
+  next.prevC = nextHandles.prevC;
+  next.nextC = nextHandles.nextC;
+
+  if (oldCount === 1 || (!end.stop && isAutoEndpointHandle(before, end))) {
+    const endHandles = autoHandles(wps, oldCount - 1);
+    end.prevC = endHandles.prevC;
+    end.nextC = endHandles.nextC;
+    if (!end.stop) { end.linked = true; end.corner = false; }
+  } else if (end.stop) {
+    const handle = distance * AUTO_HANDLE_SPAN_RATIO;
+    end.nextC = { x: end.x + ux * handle, y: end.y + uy * handle };
+  } else {
+    // Preserve manually authored end.prevC while bounding both the new leg's progress
+    // and any curvature averaged back into the incoming authored segment by sample().
+    const inX = end.x - end.prevC.x, inY = end.y - end.prevC.y;
+    const inLen = Math.hypot(inX, inY);
+    const tx = inX / inLen, ty = inY / inLen;
+    const newPerp = Math.abs(tx * (next.prevC.y - end.y) - ty * (next.prevC.x - end.x));
+    const beforeCtrl = before.nextC ?? before;
+    const inPerp = Math.abs(tx * (beforeCtrl.y - end.y) - ty * (beforeCtrl.x - end.x));
+    const cap = distance * AUTO_HANDLE_LEG_CAP;
+    const endHandle = inLen <= cap
+      ? pairedAutoHandleLength(distance, inLen, newPerp, inPerp)
+      : cap;
+    end.nextC = { x: end.x + tx * endHandle, y: end.y + ty * endHandle };
+    end.linked = true;
+    end.corner = false;
+
+    if (endHandle < inLen) {
+      const candidate = clampAutoControlForJoint(end, tx, ty, next, next.prevC, endHandle, inLen, distance);
+      if (candidate) {
+        const ax = next.x - candidate.x, ay = next.y - candidate.y;
+        next.prevC = candidate;
+        next.nextC = { x: next.x + ax, y: next.y + ay };
+      }
+    }
+  }
+
+  keepLookAt(path, aim, end);
+  remapWaypointRanges(path, Array.from({ length: oldCount }, (_, index) => index));
+  path._selAfter = oldCount;
+  return { appended: true, index: oldCount, segmentType };
 }

@@ -280,6 +280,20 @@ describe("renderer numeric drafts", () => {
     expect(harness.onChange).toHaveBeenCalledExactlyOnceWith(3);
   });
 
+  it("keeps a robot-default limit untouched on blur, and fixes it when the same displayed number is typed", () => {
+    const visit = (typeSame: boolean) => {
+      const harness = numericDraftHarness("Num", { value: 4, ceiling: 5, follow: { on: false, defaulted: true, set() {} } });
+      let input = harness.render();
+      (input.props.onFocus as Function)({ target: { select() {} } }); input = harness.render();
+      expect(input.props.value).toBe("4");
+      if (typeSame) { (input.props.onInput as Function)({ target: { value: "4" } }); input = harness.render(); }
+      (input.props.onBlur as Function)({ target: { value: input.props.value } });
+      return harness.onChange;
+    };
+    expect(visit(false)).not.toHaveBeenCalled();
+    expect(visit(true)).toHaveBeenCalledExactlyOnceWith(4);
+  });
+
   it("uses angular formatting for a scrub preview and commits the exact preview once", () => {
     const harness = numericDraftHarness("Num", { value: 0.01, step: 0.001, unit: "°/s", format: formatAngularLimit });
     harness.render(); harness.startScrub(); harness.moveScrub(4);
@@ -610,5 +624,52 @@ describe("renderer numeric drafts", () => {
     (control.props.onKeyDown as Function)({ key: 'Enter', preventDefault() {}, stopPropagation() {}, currentTarget: { value: String(value), blur } });
     expect(blur).toHaveBeenCalledOnce();
     expect(changed).toHaveBeenCalledExactlyOnceWith(value);
+  });
+});
+
+describe("ConstraintsBody paired angular acceleration", () => {
+  it("sets both maxAngAccel and maxAngDecel when editing Max α", () => {
+    const setC = vi.fn();
+    const numCalls: Array<Record<string, unknown>> = [];
+    const element = (type: unknown, props: Record<string, unknown>, ...children: unknown[]): ElementNode => ({ type, props: props ?? {}, children });
+    const Num = (props: Record<string, unknown>) => { numCalls.push(props); return element("div", props); };
+    const editors = loadRendererExport<Record<string, (props: Record<string, unknown>) => ElementNode>>(
+      new URL("../src/renderer/components/ContextInspector.jsx", import.meta.url),
+      "ContextConstraintsEditors",
+      {
+        context: {
+          React: { Fragment: Symbol("Fragment"), createElement: element, useEffect: () => undefined, useState: (initial: unknown) => [initial, () => undefined] },
+          AUTO: {},
+          PM: { MAX_SPEED_LIMIT: 20, MAX_ACCEL_LIMIT: 40 },
+          UnitPrefs: { format: (v: number, u: string) => `${v} ${u}` },
+          formatAngularLimit,
+          appDefaultLimit: () => undefined,
+          UI: { Num, DraftText: () => null, Toggle: () => null, Seg: () => null, TurnDirection: () => null, Icon: () => null, Dropdown: () => null, ChoiceBrowser: () => null, constraintRangeSummary: () => "" },
+          FIELD_DIMS: { FIELD_W: 17.548, FIELD_H: 8.052 },
+        },
+        replacements: [[
+          "export { ContextInspector, CommandLoopEditor, CommandParameterEditor, DeleteAction, InspectorShell, commandArguments, parameterValueError, safeControlId };",
+          "window.ContextConstraintsEditors = { ConstraintsBody };",
+        ]],
+      },
+    );
+    const tree = editors.ConstraintsBody({
+      c: { maxVel: 3.8, maxAccel: 8, maxDecel: 8, maxAngVel: 360, maxAngAccel: 540, maxAngDecel: 540, maxJerk: 0, maxAngJerk: 0 },
+      setC,
+      moreLimits: true,
+      setMoreLimits: () => undefined,
+    });
+    const collect = (node: unknown) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) { node.forEach(collect); return; }
+      const el = node as ElementNode;
+      if (el.type === Num) Num(el.props);
+      el.children?.forEach(collect);
+    };
+    collect(tree);
+    const maxAlpha = numCalls.find((props) => props.label === "Max α");
+    expect(maxAlpha).toBeDefined();
+    (maxAlpha!.onChange as (v: number) => void)(1000);
+    expect(setC).toHaveBeenCalledExactlyOnceWith({ maxAngAccel: 1000, maxAngDecel: 1000 });
   });
 });

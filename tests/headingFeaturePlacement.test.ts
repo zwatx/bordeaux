@@ -205,7 +205,11 @@ describe("heading targets and Zones", () => {
   });
 
   it("plans a Zone saved as distances like the same one saved as fractions", () => {
-    const planned = input([{ x: 0, y: 0, theta: 40 }, { x: 1.2, y: 1.5, theta: -60 }, { x: 3.9, y: 0.2, theta: -130 }]);
+    const planned = input([
+      { x: 0, y: 0, theta: 40, prevC: { x: -0.3748170285326545, y: -0.46852128566581813 }, nextC: { x: 0.3748170285326545, y: 0.46852128566581813 } },
+      { x: 1.2, y: 1.5, theta: -60, prevC: { x: 0.10799999999999987, y: 1.444 }, nextC: { x: 2.292, y: 1.556 } },
+      { x: 3.9, y: 0.2, theta: -130, prevC: { x: 3.1439999999999997, y: 0.5640000000000001 }, nextC: { x: 4.656, y: -0.16400000000000003 } },
+    ]);
     const { length } = PM.sample(planned.path.waypoints, 56, true);
     const [f0, f1] = [0.47, 0.74];
     const timeWith = (anchor: "dist" | "wp") => plan({ ...planned, path: { ...planned.path,

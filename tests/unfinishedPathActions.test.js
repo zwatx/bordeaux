@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { buildWaypoints, blankPath, clampWorldPoint, createDemoProject } from '../src/core/project/defaults';
-import { moveWaypointTo, remapWaypointRanges, reversePath as reversePathDraft, setWaypointFacing } from '../src/renderer/lib/pathEditing';
+import { appendWaypointToPath, moveWaypointTo, remapWaypointRanges, reversePath as reversePathDraft, setWaypointFacing } from '../src/renderer/lib/pathEditing';
 import { endFacingDeg, keepLookAt, lookAtPath, pathLookAt } from '../src/renderer/lib/pathLookAt';
 import { planPath } from '../src/core/planners/planPath';
 import { PathLinks } from '../src/renderer/lib/pathLinks';
@@ -32,7 +32,7 @@ function harness(count = 0) {
     commitProjectChange: vi.fn((_before, next) => { ctx.project = next; return true; }), useCallback: fn => fn,
     pathScope: id => 'path:' + id, PROJECT_SCOPE: 'project',
     commit: vi.fn(fn => { ctx.docRef.current = fn(structuredClone(ctx.docRef.current)); }),
-    moveWaypointTo, setWaypointFacing, reversePathDraft,
+    moveWaypointTo, setWaypointFacing, reversePathDraft, appendWaypointToPath,
     PM: { reversePathAnchors: vi.fn(value => value), waypointFracs: () => [] },
     derived: { sample: { pts: [] }, wpFrac: [] },
   };

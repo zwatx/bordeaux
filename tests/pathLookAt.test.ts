@@ -291,6 +291,7 @@ describe("a point the robot can't keep facing", () => {
     lookAtPath(path, BLUE);
     path.constraints.maxAngVel = 30;
     delete path.constraints.followRobotMax;
+    delete path.constraints.followRobotDefault;
     const result = planned(path), issue = result.issues.find((item) => item.code === "look-at-speed");
     expect(issue).toMatchObject({ severity: "warning" });
     expect(plainProblem(issue, 4)).toMatchObject({ text: "Slows down to keep looking at the point" });
@@ -302,6 +303,7 @@ describe("a point the robot can't keep facing", () => {
       const path = straight({ x: 3, y: 2.8 });
       path.constraints.maxAngVel = 200;
       delete path.constraints.followRobotMax;
+      delete path.constraints.followRobotDefault;
       if (maxVel) path.ranges = [{ f0: 0.35, f1: 0.65, anchor: "param", maxVel, name: "Slow" }];
       return planned(path).issues.map((issue) => issue.code);
     };
