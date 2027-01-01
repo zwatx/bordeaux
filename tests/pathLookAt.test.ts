@@ -290,10 +290,23 @@ describe("a point the robot can't keep facing", () => {
     const path = curve();
     lookAtPath(path, BLUE);
     path.constraints.maxAngVel = 30;
+    delete path.constraints.followRobotMax;
     const result = planned(path), issue = result.issues.find((item) => item.code === "look-at-speed");
     expect(issue).toMatchObject({ severity: "warning" });
     expect(plainProblem(issue, 4)).toMatchObject({ text: "Slows down to keep looking at the point" });
     expect(worst(aimErrors(result.samples, BLUE))).toBeLessThan(0.1);
+  });
+
+  it("does not blame the point for a speed zone, so Slow here stays available on an aimed path", () => {
+    const codes = (maxVel?: number) => {
+      const path = straight({ x: 3, y: 2.8 });
+      path.constraints.maxAngVel = 200;
+      delete path.constraints.followRobotMax;
+      if (maxVel) path.ranges = [{ f0: 0.35, f1: 0.65, anchor: "param", maxVel, name: "Slow" }];
+      return planned(path).issues.map((issue) => issue.code);
+    };
+    expect(codes()).toContain("look-at-speed");
+    for (const maxVel of [2, 1, 0.5]) expect(codes(maxVel)).not.toContain("look-at-speed");
   });
 
   it("says nothing on an ordinary path around the HUB", () => {

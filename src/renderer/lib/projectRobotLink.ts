@@ -12,3 +12,22 @@ export function withRobotLink(project: BordeauxProject, link: ProjectEditorState
 export function reconcileSavedRobotLink(current: BordeauxProject, captured: BordeauxProject, canonical?: BordeauxProject): BordeauxProject {
   return canonical && sameRobotLink(current.editor, captured.editor) ? withRobotLink(current, canonical.editor) : current;
 }
+
+type RobotCodeState = { status: string; operation: string | null; error: string; notice: string; linkError?: string; kept?: Pick<RobotCodeState, "status" | "error" | "notice">; catalog: { projectName?: string } | null };
+
+/** Choosing other robot code: what is linked now stays underneath, for a canceled or failed choice to return to. */
+export function choosingRobotCode<T extends RobotCodeState>(state: T): T {
+  const { status, error, notice } = state;
+  return { ...state, status: "loading", operation: "scan", error: "", notice: "", linkError: "", kept: { status, error, notice } };
+}
+/** Returns to the robot code linked before the choice. `linkError` says why the chosen one was not used; empty when canceled. */
+export function keepRobotCode<T extends RobotCodeState>(state: T, linkError = ""): T {
+  return { ...state, ...state.kept, operation: null, kept: undefined, linkError };
+}
+/** The notice for a choice that was not used, or null. Its one visible line already says why. */
+export function robotLinkNotice(state: RobotCodeState): { label: string; detail: string } | null {
+  if (!state.linkError) return null;
+  const reason = state.linkError.replace(/^Selected robot project: /, "");
+  return state.catalog ? { label: `Robot code not changed. ${reason}`, detail: `Still linked to ${state.catalog.projectName || "the previous project"}. ${reason}` }
+    : { label: `Robot code not linked. ${reason}`, detail: reason };
+}

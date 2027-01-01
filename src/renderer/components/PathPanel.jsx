@@ -7,7 +7,8 @@ import { UnitPrefs, formatAngularLimit } from '../lib/unitPreferences';
 import { commandArguments } from './ContextInspector';
 import { commandLabel } from './PathTimeline';
 import { fAtT, featureFraction, featurePositionPatch, tAtF, zoneFractions } from './pathTimelineModel';
-import { plainProblem } from './planProblems';
+import { plainProblem, slowAdvice } from './planProblems';
+import { appDefaultLimit } from '../../core/project/pathLimits';
 import { UI } from './ui';
 import { lookAtName, pathLookAt } from '../lib/pathLookAt';
 import { onTurnOf, wrapDegrees } from '../../core/math/angles';
@@ -38,7 +39,7 @@ function Note({ children }) {
   return h('div', { className: 'pp-note' }, children);
 }
 
-export function PathPanel({ doc, sel, derived, tl, robot, drive, project, actions, robotProject, issue, issueStale, onFixIssue, onClearIssue, onMore, moreOpen, playbackStore, problems, commandPickFor, documentKey, lookAtPicking = false, stale = false }) {
+export function PathPanel({ doc, sel, derived, tl, robot, drive, project, actions, robotProject, issue, issueStale, slowHere, onFixIssue, onClearIssue, onMore, moreOpen, playbackStore, problems, commandPickFor, documentKey, lookAtPicking = false, stale = false }) {
   const heading = React.useRef(null);
   const bodyRef = React.useRef(null), live = React.useRef(null), pendingFocus = React.useRef(null);
   React.useEffect(() => () => pendingFocus.current?.(), []);
@@ -123,7 +124,9 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
       plain.values && h('p', { className: 'pp-problem-line num' }, plain.values),
       plain.by && h('p', { className: 'pp-problem-line' }, 'Limit: ' + plain.by),
       plain.advice && h('p', { className: 'pp-problem-line' }, plain.advice),
-      plain.fixable && onFixIssue && h('button', { type: 'button', className: 'qbtn pp-action', onClick: () => onFixIssue(issue) }, 'Slow here'),
+      slowHere?.checking && h('p', { className: 'pp-problem-line muted', role: 'status' }, 'Checking if slowing down helps…'),
+      slowHere && 'cause' in slowHere && h('p', { className: 'pp-problem-line', role: 'status' }, slowAdvice(slowHere.cause)),
+      slowHere?.zone && onFixIssue && h('button', { type: 'button', className: 'qbtn pp-action', onClick: onFixIssue }, 'Slow here'),
       plain.engine && h('details', { className: 'pp-details' }, h('summary', null, 'Details'), h('p', null, plain.engine)));
   } else if (sel.kind === 'wp' && wps[sel.idx]) {
     const i = sel.idx, w = wps[i], isStart = i === 0, isEnd = i === n - 1;
@@ -275,8 +278,8 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
           h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.lookAt(aim.point) }, aim.others.length === 1 ? 'Aim it too' : 'Aim them too')),
         doc.driveBackward && h(Note, null, 'Driving backward, so the back of the robot faces the point.'),
         aim.others.length === 0 && doc.targets?.length > 0 && h(Note, null, doc.targets.length === 1 ? 'The rotation target is kept for when Facing changes back.' : doc.targets.length + ' rotation targets are kept for when Facing changes back.')),
-      h(Num, { label: 'Corner accel', value: doc.constraints.maxCentripetalAccel ?? doc.constraints.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: ceilings.maxCentripetalAccel, ceilingName: 'corner acceleration', follow: actions.followFor && { ...actions.followFor('maxCentripetalAccel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxCentripetalAccel: v }) }),
-      h(Num, { label: 'Turn speed', value: doc.constraints.maxAngVel, unit: '°/s', step: 1, format: formatAngularLimit, min: 1, ceiling: ceilings.maxAngVel, ceilingName: 'turn speed', follow: actions.followFor && { ...actions.followFor('maxAngVel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxAngVel: v }) }),
+      h(Num, { label: 'Corner accel', value: doc.constraints.maxCentripetalAccel ?? doc.constraints.maxAccel, unit: 'm/s²', min: 0.1, max: PM.MAX_ACCEL_LIMIT, ceiling: ceilings.maxCentripetalAccel, appDefault: appDefaultLimit(doc.constraints, 'maxCentripetalAccel'), ceilingName: 'corner acceleration', follow: actions.followFor && { ...actions.followFor('maxCentripetalAccel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxCentripetalAccel: v }) }),
+      h(Num, { label: 'Turn speed', value: doc.constraints.maxAngVel, unit: '°/s', step: 1, format: formatAngularLimit, min: 1, ceiling: ceilings.maxAngVel, appDefault: appDefaultLimit(doc.constraints, 'maxAngVel'), ceilingName: 'turn speed', follow: actions.followFor && { ...actions.followFor('maxAngVel'), toggle: false }, onChange: (v) => actions.setConstraint({ maxAngVel: v }) }),
       startStopped ? h(Row, { label: 'Entry speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', 0) }, 'Stopped'))
         : h(Num, { label: 'Entry speed', value: doc.startVel || 0, unit: 'm/s', min: 0, max: limits.maxVel, onChange: (v) => actions.setDoc({ startVel: v }) }),
       n > 1 && (endStopped ? h(Row, { label: 'Exit speed' }, h('button', { type: 'button', className: 'pp-text-btn', onClick: () => actions.select('wp', n - 1) }, 'Stopped'))

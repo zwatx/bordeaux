@@ -413,7 +413,11 @@ import { filterPickerItems } from "../lib/pickerSearch";
   // screen readers.
   // `follow` ({ on, set(on), robotName }) adds a Max toggle: on, the limit follows the selected robot's `ceiling`, so it
   // shows the ceiling and switching robots never loses a value; typing a number fixes it again (the caller's onChange).
-  function Num({ label, value, onChange, unit, imperialUnit, step = 0.01, min, max, precision = 2, format = (number) => number.toFixed(precision), projectDraft = true, ceiling, ceilingName = 'value', follow }) {
+  // `appDefault` is the number the app starts this limit at. Nobody typed it, so above the ceiling the field shows the
+  // ceiling, as planning does, without a mark; the stored number stays until something is typed.
+  function Num({ label, value, onChange, unit, imperialUnit, step = 0.01, min, max, precision = 2, format = (number) => number.toFixed(precision), projectDraft = true, ceiling, ceilingName = 'value', follow, appDefault }) {
+    const following = Boolean(follow?.on) && Number.isFinite(ceiling);
+    const atCeiling = following || (Number.isFinite(ceiling) && typeof value === 'number' && value === appDefault && value > ceiling);
     const id = useId();
     const [edit, setEdit] = useState(null);
     const [scrub, setScrub] = useState(null);
@@ -421,8 +425,8 @@ import { filterPickerItems } from "../lib/pickerSearch";
     const cancelEdit = useRef(false);
     const typed = useRef(false);
     const scrubbing = useRef(false);
-    // A scrub starts from what the box shows: the robot's ceiling while the limit follows it.
-    const latest = useRef(value); latest.current = follow?.on && Number.isFinite(ceiling) ? ceiling : value;
+    // A scrub starts from what the box shows.
+    const latest = useRef(value); latest.current = atCeiling ? ceiling : value;
     // Without a draft the field shows rounded text; committing that text would change the stored value.
     const draft = useRef(edit); draft.current = edit;
     const ref = useRef(null);
@@ -434,12 +438,12 @@ import { filterPickerItems } from "../lib/pickerSearch";
     }, [unitSystem]);
     /** Commits a text draft; returns the stored value, or null when it is invalid. */
     const resolveEdit = (raw) => {
-      // A followed limit shows the robot's ceiling, so the draft is read against that, never the old stored number.
-      const next = committedDraftValue(raw, following ? ceiling : value, displayValue, (parsed) => UnitPrefs.toCanonical(parsed, unit, imperialUnit), { min, max });
+      // A field showing the robot's ceiling reads the draft against that, never the stored number.
+      const next = committedDraftValue(raw, atCeiling ? ceiling : value, displayValue, (parsed) => UnitPrefs.toCanonical(parsed, unit, imperialUnit), { min, max });
       if (next == null) { setError('Enter a finite number.'); return null; }
       setError('');
-      // While following, a typed value fixes the limit at what was typed; leaving the field untouched keeps it following.
-      if (following ? typed.current : !Object.is(next, value)) onChange(next);
+      // There, a typed value fixes the limit at what was typed; leaving the field untouched keeps what is stored.
+      if (atCeiling ? typed.current : !Object.is(next, value)) onChange(next);
       return next;
     };
     const commitEdit = (raw) => resolveEdit(raw) != null;
@@ -477,14 +481,14 @@ import { filterPickerItems } from "../lib/pickerSearch";
         },
         cancel: finish });
     };
-    const shown = Boolean(follow?.on) && Number.isFinite(ceiling) ? ceiling : value;
+    const type = (e) => { cancelEdit.current = false; typed.current = true; setEdit(e.target.value); if (error) setError(''); };
+    const shown = atCeiling ? ceiling : value;
     const displayValue = typeof shown === 'number' ? UnitPrefs.fromCanonical(shown, unit, imperialUnit) : shown;
     const disp = scrub != null ? format(UnitPrefs.fromCanonical(scrub, unit, imperialUnit))
       : edit != null ? edit : (typeof displayValue === 'number' ? format(displayValue) : displayValue);
-    const following = Boolean(follow?.on) && Number.isFinite(ceiling);
     const ceilingText = Number.isFinite(ceiling) ? format(UnitPrefs.fromCanonical(ceiling, unit, imperialUnit)) + (unit ? ' ' + UnitPrefs.label(unit, imperialUnit) : '') : '';
     const owner = follow?.robotName ? follow.robotName + '\u2019s' : 'Your robot\u2019s';
-    const capped = !following && typeof value === 'number' && Number.isFinite(ceiling) && value > ceiling + 1e-9
+    const capped = !atCeiling && typeof value === 'number' && Number.isFinite(ceiling) && value > ceiling + 1e-9
       ? owner + ' max ' + ceilingName + ' is ' + ceilingText : '';
     return h('div', { className: 'numrow' },
       label != null && h('label', { className: 'numlbl', htmlFor: id, onPointerDown: start() }, label),
@@ -492,7 +496,9 @@ import { filterPickerItems } from "../lib/pickerSearch";
         h('input', {
           id, ref, className: 'numinput', value: disp, inputMode: 'decimal', 'aria-describedby': [unit && id + '-unit', capped && id + '-cap', error && id + '-error'].filter(Boolean).join(' ') || undefined,
           'data-project-draft': projectDraft ? true : undefined, 'aria-invalid': !!error,
-          onChange: (e) => { cancelEdit.current = false; typed.current = true; setEdit(e.target.value); if (error) setError(''); },
+          onChange: type,
+          // React sends no change for text identical to what is shown, such as 3 typed over a shown ceiling of 3.
+          onInput: atCeiling ? type : undefined,
           onFocus: (e) => { cancelEdit.current = false; if (edit == null) typed.current = false; if (edit == null) setEdit(typeof displayValue === 'number' ? String(displayValue) : displayValue); requestAnimationFrame(() => { if (document.activeElement === e.target) e.target.select(); }); },
           // Tab during a scrub leaves the value to the scrub's release or cancellation.
           onBlur: (e) => { if (scrubbing.current) return; const committed = cancelEdit.current || edit == null || commitEdit(e.target.value); cancelEdit.current = false; if (committed) setEdit(null); },

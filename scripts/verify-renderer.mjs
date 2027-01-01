@@ -91,9 +91,11 @@ import path from "node:path";
 // 1,063,650 B with those fixes (2026-12-31); 1041 KiB keeps about 2.3 KiB of headroom.
 // Dragging field handles with a finger on a touchscreen Mac (a scroll after the cursor jumps to the finger) measures
 // 1,066,322 B (2026-12-31); 1043 KiB keeps about 1.6 KiB of headroom.
+// Keeping the robot code link after a wrong choice, checking "Slow here" before offering it and reading untouched limits
+// against the robot measure 1,068,647 B (2026-12-31); 1045 KiB keeps about 1.4 KiB of headroom.
 // Looking at a point for a whole path (the tool, its point on the field, the path's Facing and its notes) measures
-// 1,074,147 B against 1,066,557 B before it (2026-12-31); 1051 KiB keeps about 2 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1051 * 1024;
+// 1,076,772 B against 1,068,647 B before it (2026-12-31); 1053 KiB keeps about 1.5 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1053 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
@@ -115,9 +117,10 @@ const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1051 * 1024;
 // Both together, the AprilTag layout and the search that keeps the drawn shape, measure 254,072 B (2026-11-25);
 // 250 KiB keeps about 2 KiB of headroom.
 // Command load windows in path and routine power estimates measure 257,809 B (2026-11-26); 254 KiB keeps about 2 KiB.
-// Turning past a point under the robot, and its two notes, measure 260,324 B against 258,885 B before them
-// (2026-12-31); 256 KiB keeps about 1.8 KiB of headroom.
-const WORKER_JAVASCRIPT_BUDGET_BYTES = 256 * 1024;
+// The planner check behind "Slow here" measures 260,039 B (2026-12-31); 256 KiB keeps about 2 KiB.
+// Turning past a point under the robot, and its two notes, measure 261,821 B against 260,039 B before them
+// (2026-12-31); 258 KiB keeps about 2.3 KiB of headroom.
+const WORKER_JAVASCRIPT_BUDGET_BYTES = 258 * 1024;
 // Native Windows chrome and the stable project/section header use a bounded 148 KiB CSS allowance.
 // Preserve the reviewed 4 KiB increment for point links and the inset Windows menu.
 // Direction controls, the routine scrubber and compact-label fixes measure 157,863 B.
