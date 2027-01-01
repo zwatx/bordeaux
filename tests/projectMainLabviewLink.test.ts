@@ -523,14 +523,16 @@ async function linkedRenderer() {
   f.sandbox.dialog = { showOpenDialog: vi.fn(async () => chosen) };
   const restored = await f.handlers.get("robotProject:restore")!(null, f.context);
   const text = await fs.promises.readFile("src/renderer/app/App.jsx", "utf8"), ast = ts.createSourceFile("App.jsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-  const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode,
+  const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode, hostCommandList: false, reloadHostCommands: undefined, withRefreshFailure: (catalog: unknown) => catalog,
     persistenceQueue: createPersistenceQueue(), robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: f.context }, projectRef: { current: project },
     robotProjectState: { status: "unlinked" }, setExportError() {}, setProject() {}, operationErrorMessage: (error: Error) => error.message,
     window: { bordeauxAPI: { linkRobotProject: (context: unknown) => f.handlers.get("robotProject:link")!(null, context),
-      openRecentRobotProject: (id: string, context: unknown) => f.handlers.get("robotProject:openRecent")!(null, id, context) } } };
+      openRecentRobotProject: (id: string, context: unknown) => f.handlers.get("robotProject:openRecent")!(null, id, context),
+      buildRobotCatalog: vi.fn(async () => { throw new Error("Link a LabVIEW project before building its command catalog"); }),
+      refreshRobotProject: vi.fn(async () => { throw new Error("Link a LabVIEW project first"); }) } } };
   // As the app's render does.
   renderer.setRobotProjectState = (value: any) => { renderer.robotProjectState = typeof value === "function" ? value(renderer.robotProjectState) : value; renderer.robotCodeLoading.current = renderer.robotProjectState.status === "loading"; };
-  for (const name of ["applyRobotProjectConnection", "linkRobotProject", "openRecentRobotProject"]) {
+  for (const name of ["applyRobotProjectConnection", "linkRobotProject", "openRecentRobotProject", "refreshRobotProject", "buildRobotCatalog"]) {
     let declaration: ts.VariableDeclaration | undefined;
     const visit = (node: ts.Node) => { if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) declaration = node; ts.forEachChild(node, visit); };
     visit(ast); if (!declaration?.initializer) throw new Error(`Missing actual ${name}`);
@@ -597,6 +599,10 @@ it("leaves a saved link loading when the native menu asks for another choice", a
   const { f, renderer, restored } = await linkedRenderer();
   renderer.setRobotProjectState({ status: "loading", operation: "scan", catalog: null, error: "", notice: "" });
   const generation = renderer.robotRestoreGeneration.current;
+  // A build or refresh that fails now would mark the link as failed while main is still loading it.
+  await renderer.buildRobotCatalog(); await renderer.refreshRobotProject();
+  expect(renderer.window.bordeauxAPI.buildRobotCatalog).not.toHaveBeenCalled(); expect(renderer.window.bordeauxAPI.refreshRobotProject).not.toHaveBeenCalled();
+  expect(renderer.robotProjectState.status).toBe("loading");
   await renderer.linkRobotProject(); await renderer.openRecentRobotProject(restored.bookmarkId);
   expect(f.sandbox.dialog.showOpenDialog).not.toHaveBeenCalled();
   expect(renderer.robotRestoreGeneration.current).toBe(generation);

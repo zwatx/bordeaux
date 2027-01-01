@@ -635,7 +635,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, []);
 
     // One choice at a time, and none while the saved link loads, as the project menu's disabled items already say. The
-    // native Robot menu stays enabled, and a second choice would drop the answer to a link main has already changed.
+    // native Robot menu stays enabled, and a second choice would drop the answer to a link main has already changed. A
+    // build or refresh waits too: its failure would end the loading state early and let such a choice in.
     const robotCodeLoading = useRef(false);
     robotCodeLoading.current = robotProjectState.status === 'loading';
     const linkRobotProject = useCallback(async () => {
@@ -719,7 +720,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const reloadHostCommands = useCallback(() => restoreRobotCode(null, ++robotRestoreGeneration.current), [restoreRobotCode]);
     const refreshRobotProject = useCallback(async (rescan = false) => {
       if (hostCommandList) return reloadHostCommands();
-      if (!window.bordeauxAPI || typeof window.bordeauxAPI.refreshRobotProject !== 'function') return;
+      if (!window.bordeauxAPI || typeof window.bordeauxAPI.refreshRobotProject !== 'function' || robotCodeLoading.current) return;
       const generation = robotRestoreGeneration.current;
       // Like Build, a refresh keeps the link and its catalog; only the operation marks the pending work.
       setRobotProjectState((current) => ({ ...current, operation: 'refresh', error: '', notice: '' }));
@@ -777,7 +778,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [usedCommandKey, projectKey, robotProjectState.catalog, robotProjectState.status, robotProjectState.operation]);
 
     const buildRobotCatalog = useCallback(async () => {
-      if (!window.bordeauxAPI || typeof window.bordeauxAPI.buildRobotCatalog !== 'function') return;
+      if (!window.bordeauxAPI || typeof window.bordeauxAPI.buildRobotCatalog !== 'function' || robotCodeLoading.current) return;
       const generation = robotRestoreGeneration.current;
       setRobotProjectState((current) => ({ ...current, operation: 'build', error: '', notice: '' }));
       try {
