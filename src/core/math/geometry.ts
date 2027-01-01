@@ -1,4 +1,5 @@
 import { wrapRadians } from "./angles";
+import { computeLocalAutoHandles } from "./autoHandles";
 import type { ControlPoint, Waypoint } from "../types";
 
 export interface GeometryPoint extends ControlPoint {
@@ -320,18 +321,9 @@ export function nearestFraction(wx: number, wy: number, pts: readonly Pick<Geome
   return pts.length > 1 ? pts[best].s / pts[pts.length - 1].s : 0;
 }
 
-// auto control handles for a fresh waypoint (smooth Catmull-Rom-ish)
-export function autoHandles(waypoints: readonly ControlPoint[], i: number) {
-  const w = waypoints[i];
-  const prev = waypoints[i - 1] || w, next = waypoints[i + 1] || w;
-  let dx = next.x - prev.x, dy = next.y - prev.y;
-  const len = Math.hypot(dx, dy) || 1;
-  dx /= len; dy /= len;
-  const handle = Math.max(0.6, len * 0.28);
-  return {
-    prevC: { x: w.x - dx * handle, y: w.y - dy * handle },
-    nextC: { x: w.x + dx * handle, y: w.y + dy * handle },
-  };
+// auto control handles for a fresh waypoint (scale-invariant unit bisector)
+export function autoHandles(waypoints: readonly (ControlPoint & Partial<Pick<Waypoint, "segType" | "stop" | "prevC" | "nextC">>)[], i: number) {
+  return computeLocalAutoHandles(waypoints, i);
 }
 
 // Path type belongs to the SEGMENT between two waypoints. The list stays honest:

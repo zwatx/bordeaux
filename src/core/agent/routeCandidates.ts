@@ -1,5 +1,6 @@
 import { officialToAppPoint, officialToAppRect, REBUILT_2026_FIELD, REBUILT_2026_INITIAL_FUEL_REGION, REBUILT_2026_TRENCH_CLEARANCE_M } from "../field/rebuilt2026";
 import { resolveProjectFieldTerm } from "../field/vocabulary";
+import { stripAutoHandles } from "../math/autoHandles";
 import { pointInsideField } from "../math/fieldBounds";
 import { PM } from "../math/pm";
 import { orderedWaypointSampleIndices } from "../planners/waypointSamples";
@@ -227,6 +228,7 @@ function routePath(project: BordeauxProject, base: PathDoc, name: string, points
     capHandle("prevC", index - 1);
     capHandle("nextC", index + 1);
   });
+  stripAutoHandles(waypoints);
   const intake = project.robot.planning?.intake;
   if (requestedCollectionSpans.length > 0 && !intake) throw new Error("Configure the robot's intake location, direction, capture width, and collection speed before planning FUEL collection.");
   if (finishHeadingDeg !== undefined) {

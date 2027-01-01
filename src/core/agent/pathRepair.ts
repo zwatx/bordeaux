@@ -1,4 +1,5 @@
 import { FIELD_H, clampWorldPoint } from "../math/fieldBounds";
+import { recomputeAutoHandles, releaseSplitHandlesAround } from "../math/autoHandles";
 import { clone } from "../project/defaults";
 import { planningPathConstraints } from "../robotLimits";
 import type { BordeauxProject, PathConstraints, PathDoc } from "../types";
@@ -58,6 +59,7 @@ function geometryRepair(path: PathDoc, finding: PathAnalysisFinding, direction: 
   const repaired = clone(path);
   const index = finding.sample.nearestWaypointIndex;
   if (index <= 0 || index >= repaired.waypoints.length - 1) return null;
+  const before = repaired.waypoints.map((w) => ({ prevC: { ...w.prevC }, nextC: { ...w.nextC } }));
   const waypoint = repaired.waypoints[index];
   const moved = clampWorldPoint({ x: waypoint.x, y: waypoint.y + direction * Math.min(1.6, FIELD_H * 0.2) });
   const dx = moved.x - waypoint.x;
@@ -68,7 +70,15 @@ function geometryRepair(path: PathDoc, finding: PathAnalysisFinding, direction: 
     prevC: { x: waypoint.prevC.x + dx, y: waypoint.prevC.y + dy },
     nextC: { x: waypoint.nextC.x + dx, y: waypoint.nextC.y + dy },
   };
-  return { path: repaired, fields: [`waypoints[${index}].y`, `waypoints[${index}].prevC`, `waypoints[${index}].nextC`] };
+  releaseSplitHandlesAround(repaired.waypoints, [index]);
+  recomputeAutoHandles(repaired.waypoints);
+  const fields = [`waypoints[${index}].y`, `waypoints[${index}].prevC`, `waypoints[${index}].nextC`];
+  repaired.waypoints.forEach((w, wi) => {
+    if (wi === index) return;
+    if (w.prevC.x !== before[wi].prevC.x || w.prevC.y !== before[wi].prevC.y) fields.push(`waypoints[${wi}].prevC`);
+    if (w.nextC.x !== before[wi].nextC.x || w.nextC.y !== before[wi].nextC.y) fields.push(`waypoints[${wi}].nextC`);
+  });
+  return { path: repaired, fields };
 }
 
 export function generateRepairCandidates(

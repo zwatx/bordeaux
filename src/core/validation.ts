@@ -696,7 +696,7 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
   const issues: ValidationIssue[] = [];
   if (!isRecord(project)) return { ok: false, issues: [issue("$", "Project must be a JSON object")] };
 
-  if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === project.schemaVersion)) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2, 1.3 or 1.4"));
+  if (!["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"].some(version => version === project.schemaVersion)) issues.push(issue("$.schemaVersion", "Schema version must be 1.0, 1.1, 1.2, 1.3, 1.4 or 1.5"));
   if (!isRecord(project.field)) issues.push(issue("$.field", "Field reference is required"));
   else {
     if (project.field.id !== ACTIVE_FIELD_REFERENCE.id) issues.push(issue("$.field.id", "Field ID is not supported"));
@@ -803,6 +803,27 @@ function validateProjectInner(project: unknown, allowIncompletePaths = false): V
           if (waypoint.corner !== undefined && typeof waypoint.corner !== "boolean") issues.push(issue(`${wpBase}.corner`, "Corner must be true or false"));
           if (waypoint.optimizerAdded !== undefined && (waypoint.optimizerAdded !== true || waypoint.stop === true || wi === 0 || wi === waypointCount - 1)) {
             issues.push(issue(`${wpBase}.optimizerAdded`, "Only a moving interior waypoint can be marked as added by Optimize"));
+          }
+          if (waypoint.autoHandles !== undefined) {
+            if (!isRecord(waypoint.autoHandles)) {
+              issues.push(issue(`${wpBase}.autoHandles`, "Automatic handle metadata must be an object"));
+            } else {
+              const ah = waypoint.autoHandles;
+              const keys = Object.keys(ah);
+              const validMode = (mode: unknown) =>
+                mode === "full" || mode === "length" || mode === "split" || mode === "split-length";
+              const hasSide = ah.prev !== undefined || ah.next !== undefined;
+              const invalidKey = keys.some((key) =>
+                key === "prev" || key === "next"
+                  ? !validMode(ah[key])
+                  : key === "flipFold"
+                    ? ah[key] !== true
+                    : true,
+              );
+              if (!hasSide || invalidKey) {
+                issues.push(issue(`${wpBase}.autoHandles`, "Automatic handle metadata must specify prev and/or next as full, length, split, or split-length"));
+              }
+            }
           }
           validateOptionalFinite(issues, waypoint.wait, `${wpBase}.wait`, "Waypoint wait", { nonnegative: true });
           if (finite(waypoint.wait) && waypoint.wait > 0 && waypoint.stop !== true) {

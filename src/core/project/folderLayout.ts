@@ -11,6 +11,8 @@ import type { BordeauxProject, PathDoc, RobotConfig } from "../types";
 import { MAX_FILE_NAME_BYTES, portableFileStem } from "../portableFileName";
 import { utf8ByteLength } from "../bytes";
 import { prepareProjectFile, storedProject } from "./fileFormat";
+import { RESERVED_PATH_ENVELOPE_KEYS } from "./normalize";
+import { pathUsesAutoHandles } from "../math/autoHandles";
 import { routineUsesMotion } from "./routineSchema";
 import { projectRobots } from "./robots";
 import { robotFileContents, robotFileDetails } from "./robotFile";
@@ -101,7 +103,15 @@ export function projectDocuments(project: BordeauxProject, previousFiles?: Recor
     const file = prior && reusable && !used.has(prior.toLowerCase()) ? prior : "";
     if (file) used.add(file.toLowerCase());
     const contents = extension === "robot" ? robotFileContents(item.name, (item as { robot: RobotConfig }).robot)
-      : `${JSON.stringify(extension === "path" ? { version: "2.0", field: project.field, ...(project.fieldMigration && { fieldMigration: project.fieldMigration }), robot: robotFileDetails(project.robot), ...standalonePathEstimates(item as PathDoc, project.robot) } : { format: routineUsesMotion(item) ? "bordeaux-routine/2" : "bordeaux-routine/1", ...item }, null, 2)}\n`;
+      : extension === "path" ? (() => {
+        const body = { ...(standalonePathEstimates(item as PathDoc, project.robot) as unknown as Record<string, unknown>) };
+        for (const reserved of RESERVED_PATH_ENVELOPE_KEYS) delete body[reserved];
+        return `${JSON.stringify({ version: pathUsesAutoHandles(item) ? "2.2" : "2.0", field: project.field, ...(project.fieldMigration && { fieldMigration: project.fieldMigration }), robot: robotFileDetails(project.robot), ...body }, null, 2)}\n`;
+      })()
+      : (() => {
+        const { format: _fmt, schemaVersion: _sv, paths: _ps, version: _ver, waypoints: _wps, ...body } = item as unknown as Record<string, unknown>;
+        return `${JSON.stringify({ format: routineUsesMotion(item) ? "bordeaux-routine/2" : "bordeaux-routine/1", ...body }, null, 2)}\n`;
+      })();
     return { key, stem, extension, file, contents };
   });
   for (const document of documents) {

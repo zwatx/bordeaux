@@ -117,8 +117,8 @@ describe.each(["swerve", "tank"] as const)("applying a detour on a %s robot", (d
   it("keeps every required waypoint as authored (2)", () => {
     expect(required(applied)).toHaveLength(3);
     required(applied).forEach((waypoint, index) => {
-      const { prevC: _prev, nextC: _next, linked: _linked, corner: _corner, ...kept } = waypoint;
-      const { prevC: _p, nextC: _n, linked: _l, corner: _c, ...authored } = original.waypoints[index];
+      const { prevC: _prev, nextC: _next, linked: _linked, corner: _corner, autoHandles: _auto, ...kept } = waypoint;
+      const { prevC: _p, nextC: _n, linked: _l, corner: _c, autoHandles: _a, ...authored } = original.waypoints[index];
       expect(kept).toEqual(authored);
     });
     expect(applied.waypoints.at(-2)).toMatchObject({ stop: true, wait: 0.137, positionLink: "shared-a", positionName: "Pickup" });

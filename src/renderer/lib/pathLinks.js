@@ -1,3 +1,4 @@
+import { recomputeAutoHandles, releaseSplitHandlesAround } from "../../core/math/autoHandles";
 // Project-local shared positions. Heading and tangent geometry belong to each waypoint.
   const positionChanged = (before, after) => !!before && !!after && (before.x !== after.x || before.y !== after.y);
 
@@ -36,7 +37,7 @@
   }
 
   function propagate(project, graph, seeds) {
-    const paths = project.paths.slice(), copiedPaths = new Set(), visited = new Set();
+    const paths = project.paths.slice(), copiedPaths = new Set(), changedWaypoints = new Map(), visited = new Set();
     // Each connected set is visited once, including cycles mixing endpoint and position links.
     for (const { key, position } of seeds) {
       const queue = [key];
@@ -47,11 +48,30 @@
         visited.add(current);
         const { pi, wi } = member;
         if (positionChanged(paths[pi].waypoints[wi], position)) {
-          if (!copiedPaths.has(pi)) { paths[pi] = { ...paths[pi], waypoints: paths[pi].waypoints.slice() }; copiedPaths.add(pi); }
+          if (!copiedPaths.has(pi)) {
+            paths[pi] = {
+              ...paths[pi],
+              waypoints: paths[pi].waypoints.map((w) => ({
+                ...w,
+                prevC: w.prevC && { ...w.prevC },
+                nextC: w.nextC && { ...w.nextC },
+                ...(w.autoHandles ? { autoHandles: { ...w.autoHandles } } : {}),
+              })),
+            };
+            copiedPaths.add(pi);
+          }
           paths[pi].waypoints[wi] = copyPose(paths[pi].waypoints[wi], position);
+          let set = changedWaypoints.get(pi);
+          if (!set) { set = new Set(); changedWaypoints.set(pi, set); }
+          set.add(wi);
         }
         for (const next of graph.adjacent.get(current) || []) queue.push(next);
       }
+    }
+    for (const pi of copiedPaths) {
+      const changed = changedWaypoints.get(pi);
+      if (changed && changed.size) releaseSplitHandlesAround(paths[pi].waypoints, [...changed]);
+      recomputeAutoHandles(paths[pi].waypoints);
     }
     return copiedPaths.size ? { ...project, paths } : project;
   }

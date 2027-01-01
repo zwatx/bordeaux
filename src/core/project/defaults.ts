@@ -1,4 +1,4 @@
-import { autoHandles } from "../math/geometry";
+import { recomputeAutoHandles, setAutoHandleModes, stripAutoHandles } from "../math/autoHandles";
 import { FIELD_H, FIELD_W, clampWorldPoint, rotateBlueOriginPoint } from "../math/fieldBounds";
 import { ACTIVE_FIELD_REFERENCE } from "../field/rebuilt2026";
 import { createPathId, createRoutineId } from "./ids";
@@ -38,20 +38,27 @@ export function clone<T>(value: T): T {
 }
 
 export function buildWaypoints(raw: RawWaypoint[]): Waypoint[] {
-  const out = raw.map((w) => ({
-    linked: true,
-    thetaOn: false,
-    theta: 0,
-    stop: false,
-    ...w,
-    ...clampWorldPoint(w),
-  })) as Waypoint[];
-
-  out.forEach((w, i) => {
-    const handles = autoHandles(out, i);
-    w.prevC = w.prevC ?? handles.prevC;
-    w.nextC = w.nextC ?? handles.nextC;
+  const out = raw.map((w) => {
+    const clamped = clampWorldPoint(w);
+    const waypoint = {
+      linked: true,
+      thetaOn: false,
+      theta: 0,
+      stop: false,
+      ...w,
+      ...clamped,
+      prevC: w.prevC ? { ...w.prevC } : { x: clamped.x, y: clamped.y },
+      nextC: w.nextC ? { ...w.nextC } : { x: clamped.x, y: clamped.y },
+    } as Waypoint;
+    if (w.autoHandles) {
+      setAutoHandleModes(waypoint, w.autoHandles.prev, w.autoHandles.next, Boolean(w.autoHandles.flipFold));
+    } else if (!w.optimizerAdded) {
+      setAutoHandleModes(waypoint, w.prevC ? undefined : "full", w.nextC ? undefined : "full");
+    }
+    return waypoint;
   });
+
+  recomputeAutoHandles(out);
 
   if (out.length) {
     out[0].thetaOn = true;
@@ -112,6 +119,8 @@ export function createDemoProject(): BordeauxProject {
     nodes: [],
   };
   const path = blankPath("New path");
+  // Keep the bare 1.0 fixture free of schema-1.5 automatic handle metadata.
+  stripAutoHandles(path.waypoints);
   return {
     schemaVersion: "1.0",
     field: { ...ACTIVE_FIELD_REFERENCE },
@@ -126,13 +135,16 @@ export function createDemoProject(): BordeauxProject {
   };
 }
 
-/** The project the app starts a user with: the demo project with a robot whose physical limits apply. `createDemoProject` stays the bare fixture. */
+/** The project the app starts a user with: a robot whose physical limits apply and automatic-curve metadata. `createDemoProject` stays the bare 1.0 fixture. */
 export function createStarterProject(): BordeauxProject {
   const robot = newRobot();
   const project = createDemoProject();
+  const path = blankPath("New path", robot);
   return {
     ...project,
+    schemaVersion: "1.5",
     robot,
-    paths: project.paths.map((path) => ({ ...path, constraints: defaultPathConstraints(robot) })),
+    paths: [path],
+    editor: { activePathId: path.id },
   };
 }

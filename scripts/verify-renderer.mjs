@@ -99,7 +99,11 @@ import path from "node:path";
 // measure 1,087,930 B against 1,076,772 B before them (2026-12-31); 1064 KiB keeps about 1.6 KiB of headroom.
 // Safer path defaults, following robot defaults, the Max all toggle and paired Max alpha editing measure 1,091,304 B
 // against 1,087,930 B before them (2027-01-01); 1067 KiB keeps about 1.3 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1067 * 1024;
+// Automatic curves on short/uneven legs (per-handle authorship including split provenance and foldback orientation,
+// scale-invariant recomputation, local quintic neighbor protection, legacy-boundary fallback, edit-action safety
+// and schema 1.5/2.2 gating) measure 1,117,479 B against 1,091,304 B before them (2027-01-01); 1093 KiB keeps about
+// 1.7 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1093 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
@@ -124,7 +128,9 @@ const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1067 * 1024;
 // The planner check behind "Slow here" measures 260,039 B (2026-12-31); 256 KiB keeps about 2 KiB.
 // Turning past a point under the robot, and its two notes, measure 261,821 B against 260,039 B before them
 // (2026-12-31); 258 KiB keeps about 2.3 KiB of headroom.
-const WORKER_JAVASCRIPT_BUDGET_BYTES = 258 * 1024;
+// Short-leg automatic handle sizing, validation and cache-key stripping measure 266,285 B against 261,821 B before
+// them (2027-01-01); 261 KiB keeps about 1 KiB of headroom.
+const WORKER_JAVASCRIPT_BUDGET_BYTES = 261 * 1024;
 // Native Windows chrome and the stable project/section header use a bounded 148 KiB CSS allowance.
 // Preserve the reviewed 4 KiB increment for point links and the inset Windows menu.
 // Direction controls, the routine scrubber and compact-label fixes measure 157,863 B.

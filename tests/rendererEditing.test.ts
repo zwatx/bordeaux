@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { alignWaypointHandles, duplicateWaypoint, moveWaypointTo, removeWaypoint, reorderWaypoint, reversePath, setTangentDirection, tangentDirectionDeg, tangentHandleUse } from "../src/renderer/lib/pathEditing";
+import { stripAutoHandles } from "../src/core/math/autoHandles";
 import { sample } from "../src/core/math/geometry";
 import { blankRoutine, routineState, uniqueItemName, withRoutineState } from "../src/renderer/lib/editorProject";
 import { blankPath, buildWaypoints, createDemoProject } from "../src/core/project/defaults";
@@ -21,7 +22,9 @@ const jiggle: JiggleAction = { distanceM: 0.1, strokes: 2, startDeg: 0, stepDeg:
 
 describe("editor waypoint operations", () => {
   it("uses the actual clamped displacement when moving a waypoint and its controls", () => {
-    const draft = path(), waypoint = draft.waypoints[1];
+    const draft = path();
+    stripAutoHandles(draft.waypoints);
+    const waypoint = draft.waypoints[1];
     const before = structuredClone(waypoint);
     moveWaypointTo(draft, 1, { x: -10, y: 3.5 });
     expect(waypoint).toMatchObject({ x: -8.259, y: 3.5 });
@@ -123,6 +126,7 @@ describe("waypoint tangent editing", () => {
 
   it("turns both handles of a linked interior waypoint and keeps their lengths", () => {
     const draft = path(), waypoint = draft.waypoints[2];
+    delete waypoint.autoHandles;
     waypoint.prevC = { x: 5, y: 2 }; waypoint.nextC = { x: 8, y: 2 };
     setTangentDirection(draft, 2, "prevC", 90);
     expect(waypoint.prevC.x).toBeCloseTo(6); expect(waypoint.prevC.y).toBeCloseTo(1);
@@ -134,6 +138,7 @@ describe("waypoint tangent editing", () => {
   it("keeps stopped and endpoint handles independent", () => {
     const draft = path();
     const stopped = draft.waypoints[2]; stopped.stop = true; stopped.linked = false;
+    delete stopped.autoHandles;
     const before = structuredClone(stopped.prevC);
     setTangentDirection(draft, 2, "nextC", -45);
     expect(stopped.prevC).toEqual(before);
@@ -141,6 +146,7 @@ describe("waypoint tangent editing", () => {
     expect(stopped.linked).toBe(false);
 
     const start = draft.waypoints[0], prevBefore = structuredClone(start.prevC);
+    delete start.autoHandles;
     start.nextC = { x: start.x + 0.05, y: start.y };
     const outLength = length(start, start.nextC);
     setTangentDirection(draft, 0, "nextC", 30);
@@ -153,6 +159,7 @@ describe("waypoint tangent editing", () => {
 
   it("gives a zero-length handle the minimum length so it has a direction", () => {
     const draft = path(), end = draft.waypoints[3];
+    delete end.autoHandles;
     end.prevC = { x: end.x, y: end.y };
     setTangentDirection(draft, 3, "prevC", 0);
     expect(end.prevC.x).toBeCloseTo(end.x - 0.1); expect(end.prevC.y).toBeCloseTo(end.y);

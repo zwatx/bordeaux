@@ -169,7 +169,7 @@ export function routePlanningPath(task: PathDoc, geometry: RouteGeometry): PathD
     const geometryOf = { x: knot.x, y: knot.y, prevC: clone(knot.prevC), nextC: clone(knot.nextC) };
     if (required) {
       // A required waypoint is the user's, even one a malformed file flagged at an end.
-      const { optimizerAdded: _added, ...owned } = clone(point);
+      const { optimizerAdded: _added, autoHandles: _auto, ...owned } = clone(point);
       return { ...owned, ...geometryOf, ...(moving ? { linked: true, corner: false } : {}) };
     }
     const law = { segmentHeadingMode: point.segmentHeadingMode, segmentFollowMode: point.segmentFollowMode, segmentLookAt: point.segmentLookAt && clone(point.segmentLookAt) };

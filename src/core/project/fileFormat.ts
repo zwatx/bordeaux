@@ -1,5 +1,6 @@
 import type { BordeauxProject } from "../types";
 import { ACTIVE_FIELD_REFERENCE, BLUE_ORIGIN_FIELD_SCHEMA_ID, WELDED_FIELD_REVISION } from "../field/rebuilt2026";
+import { projectUsesAutoHandles } from "../math/autoHandles";
 import { validateProjectSource } from "../validation";
 import { promoteRoutineProjectSchema } from "./routineSchema";
 import { normalizeProject } from "./normalize";
@@ -78,8 +79,12 @@ function validatedProject(value: unknown, migrated: boolean): DecodedProjectFile
   const routinePromoted = isRecord(prepared) ? promoteRoutineProjectSchema(prepared) : prepared;
   // A robot list needs 1.3, so builds without robot lists refuse the file instead of saving it without them.
   const hasRobotList = isRecord(routinePromoted) && routinePromoted.robots !== undefined;
-  const promoted = hasRobotList && isRecord(routinePromoted) && routinePromoted.schemaVersion !== "1.3" && routinePromoted.schemaVersion !== "1.4"
+  const withRobots = hasRobotList && isRecord(routinePromoted)
+    && !["1.3", "1.4", "1.5"].includes(String(routinePromoted.schemaVersion))
     ? { ...routinePromoted, schemaVersion: "1.3" } : routinePromoted;
+  // Automatic-handle ownership needs 1.5 so older builds refuse instead of misreading or stripping it on edit.
+  const promoted = isRecord(withRobots) && projectUsesAutoHandles(withRobots) && withRobots.schemaVersion !== "1.5"
+    ? { ...withRobots, schemaVersion: "1.5" } : withRobots;
   const project = normalizeProject(promoted);
   const validation = validateProjectSource(project);
   if (!validation.ok) {
@@ -94,11 +99,17 @@ export function decodeProjectValue(value: unknown): DecodedProjectFile {
   if (!isRecord(value)) return validatedProject(value, false);
   assertSupportedFieldReference(value.field);
 
+  const hasProjectEnvelope = value.schemaVersion !== undefined || Array.isArray(value.paths);
+  const hasStandalonePathEnvelope = Array.isArray(value.waypoints) || value.version !== undefined;
+  if (hasProjectEnvelope && hasStandalonePathEnvelope) {
+    throw new Error("Invalid Bordeaux file: ambiguous document mixes project and standalone path fields.");
+  }
+
   if (value.schemaVersion !== undefined) {
-    if (!["1.0", "1.1", "1.2", "1.3", "1.4"].some(version => version === value.schemaVersion)) {
+    if (!["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"].some(version => version === value.schemaVersion)) {
       throw new Error(
         `Unsupported Bordeaux project schema version ${JSON.stringify(value.schemaVersion)}. ` +
-        `This version of Bordeaux supports 1.0, 1.1, 1.2, 1.3 and 1.4.`,
+        `This version of Bordeaux supports 1.0, 1.1, 1.2, 1.3, 1.4 and 1.5.`,
       );
     }
     return validatedProject(value, needsV1Migration(value));
@@ -112,16 +123,16 @@ export function decodeProjectValue(value: unknown): DecodedProjectFile {
   }
 
   if (Array.isArray(value.waypoints) && value.version !== undefined) {
-    if (value.version !== "2.0" && value.version !== "2.1") {
+    if (value.version !== "2.0" && value.version !== "2.1" && value.version !== "2.2") {
       throw new Error(
-        `Unsupported Bordeaux path version ${JSON.stringify(value.version)}. This version of Bordeaux supports path versions 2.0 and 2.1.`,
+        `Unsupported Bordeaux path version ${JSON.stringify(value.version)}. This version of Bordeaux supports path versions 2.0, 2.1 and 2.2.`,
       );
     }
-    const { version: _version, robot, field, fieldMigration, ...path } = value;
+    const { version, robot, field, fieldMigration, ...path } = value;
     const name = typeof value.name === "string" && value.name.trim() ? value.name : "Imported Path";
     return validatedProject(
       {
-        schemaVersion: CURRENT_PROJECT_SCHEMA_VERSION,
+        schemaVersion: version === "2.2" ? "1.5" : CURRENT_PROJECT_SCHEMA_VERSION,
         name,
         robot,
         ...(field !== undefined ? { field } : {}),

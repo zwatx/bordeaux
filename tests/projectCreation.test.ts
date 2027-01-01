@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDemoProject, defaultPathConstraints } from "../src/core/project/defaults";
+import { createDemoProject, createStarterProject, defaultPathConstraints } from "../src/core/project/defaults";
 import { createNamedProjectSelection } from "../src/electron/projectCreation";
 import { loadProjectFolderSelection } from "../src/electron/projectOpening";
 import { projectWorkspacePath, readProject } from "../src/electron/projectFiles";
@@ -24,7 +24,7 @@ describe("named project creation before activation", () => {
     expect(await fs.readdir(first.folderPath)).toEqual([".bordeaux-workspace.json", "Paths", "Robots", "Routines"]);
     expect((await readProject(first.projectPath!)).project).toEqual(first.project);
     expect(first.project.name).toBe("Week 3");
-    expect(first.project.paths[0].waypoints).toEqual(createDemoProject().paths[0].waypoints);
+    expect(first.project.paths[0].waypoints).toEqual(createStarterProject().paths[0].waypoints);
     expect(first.project.editor?.activePathId).toBe(first.project.paths[0].id);
     expect(first.project.activeRoutineId).toBe(first.project.routines[0].id);
     expect(first.project.paths[0].id).not.toBe(second.project.paths[0].id);

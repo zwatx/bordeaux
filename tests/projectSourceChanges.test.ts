@@ -10,6 +10,7 @@ import { ProjectRecoveryStore } from "../src/electron/projectRecoveryStore";
 import { autosaveProjectFolder, projectWorkspacePath, writeProjectFolderBdx, ownProjectSource, assertProjectSource } from "../src/electron/projectFiles";
 import { loadProjectSelection } from "../src/electron/projectOpening";
 import { createDemoProject, blankPath } from "../src/core/project/defaults";
+import { stripAutoHandles } from "../src/core/math/autoHandles";
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => fs.rm(root, { recursive: true, force: true }))); });
 async function bytes(folder: string) {
@@ -55,7 +56,10 @@ it.each([false, true])("refuses consistent external source and mirror replacemen
 async function fixture(options: { empty?: boolean; legacy?: string; rawWorkspace?: boolean } = {}) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "bordeaux-head-"))); roots.push(root);
   const folder = path.join(root, "Autos"); await fs.mkdir(folder);
-  const initial = createDemoProject(); initial.paths.push(blankPath("Second"));
+  const initial = createDemoProject();
+  const second = blankPath("Second");
+  stripAutoHandles(second.waypoints);
+  initial.paths.push(second);
   if (options.legacy) {
     const value: any = options.legacy.endsWith(".path") ? { version: "2.0", robot: initial.robot, ...initial.paths[0] } : initial;
     if (options.legacy.endsWith(".path")) { delete value.id; for (const waypoint of value.waypoints) delete waypoint.id; }

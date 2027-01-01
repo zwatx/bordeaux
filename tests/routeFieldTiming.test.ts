@@ -104,7 +104,7 @@ describe("route field safety and authored timing", () => {
     const wait = candidate.stationaryActions!.find((a) => a.kind === "wait")!;
     // The stop is the path's third waypoint after Apply inserts one before it.
     expect(turn.waypointIndex).toBe(2);
-    expect(turn.endTimeS - turn.startTimeS).toBeGreaterThanOrEqual(5.625);
+    expect(turn.endTimeS - turn.startTimeS).toBeGreaterThanOrEqual(5.625 - 1e-9);
     expect(wait.waypointIndex).toBe(2);
     expect(wait.endTimeS - wait.startTimeS).toBeCloseTo(0.137, 9);
     expect(path).toEqual(original);

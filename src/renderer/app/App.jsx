@@ -76,9 +76,10 @@ import { promoteRoutineProjectSchema } from "../../core/project/routineSchema";
 import { addRobot, asSelectedRobot, duplicateRobot, duplicateRobotProblem, projectRobots, removeRobot, renameRobot, replaceRobotDetails, robotDetailsOf, selectRobot, selectedRobotId, setRobotConnection } from "../../core/project/robots";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
 import { markerInvocations } from "../../core/markerCommands";
+import { recomputeAutoHandles, releaseSplitHandlesAround } from "../../core/math/autoHandles";
 import { blankPath, buildWaypoints as buildWps, clampWorldPoint as clampWorld, clone, createStarterProject } from "../../core/project/defaults";
 import { blankProject, blankRoutine, routineState, uniqueItemName, withRoutineState } from "../lib/editorProject";
-import { alignWaypointHandles, duplicateWaypoint, facingOffsetDeg, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
+import { appendWaypointToPath, duplicateWaypoint, facingOffsetDeg, insertOffPathWaypoint, moveWaypointHandle, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, setWaypointHandleLength, setWaypointStop, settleInsertedOnPathWaypoint, reversePath as reversePathDraft } from "../lib/pathEditing";
 import { draggedLookAt, endFacingDeg, keepLookAt, lookAtPath, moveLookAt, nearestHub, pathLookAt, pickedLookAt, setPathFacing } from "../lib/pathLookAt";
 import { createPlaybackStore } from "../lib/playbackStore";
 import { createPathHoverStore } from "../lib/pathHoverStore";
@@ -1282,8 +1283,13 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [editStore]);
     const commit = useCallback((fn, waypointOrderChanged = false) => {
       cancelEdit();
+      const next = fn(editablePath(docRef.current));
+      if (next && next._editRefused) {
+        alert(next._editRefused);
+        return;
+      }
       beginHistory(waypointOrderChanged);
-      writeEdit(fn(editablePath(docRef.current)));
+      writeEdit(next);
     }, [beginHistory, cancelEdit, writeEdit]);
     useEffect(() => {
       const draft = editStore.getSnapshot();
@@ -1372,17 +1378,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setSel(kind ? { kind, idx } : { kind: null, idx: -1 });
     }, []);
     const moveWaypoint = useCallback((i, point) => mutate((path) => moveWaypointTo(path, i, point)), [mutate]);
-    const moveHandle = useCallback((i, which, p) => mutate((d) => {
-      const w = d.waypoints[i]; const key = which ? 'nextC' : 'prevC'; const other = which ? 'prevC' : 'nextC';
-      w[key] = { x: p.x, y: p.y };
-      if (!w.stop && i > 0 && i < d.waypoints.length - 1) {
-        const ol = Math.hypot(w[other].x - w.x, w[other].y - w.y);
-        const ang = Math.atan2(p.y - w.y, p.x - w.x) + Math.PI;
-        w[other] = { x: w.x + Math.cos(ang) * ol, y: w.y + Math.sin(ang) * ol };
-        w.linked = true; w.corner = false;
-      }
-      return d;
-    }), [mutate]);
+    const moveHandle = useCallback((i, which, p) => mutate((d) => moveWaypointHandle(d, i, which, p)), [mutate]);
     const prepareWaypointInsertion = useCallback((rawPoint, segmentHint, onPath, selectedVisit) => {
       const p = clampWorld(rawPoint);
       const candidate = editablePath(docRef.current);
@@ -1414,6 +1410,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (wps[segment] && wps[segment].segmentFollowMode) nw.segmentFollowMode = wps[segment].segmentFollowMode;
       if (wps[segment] && wps[segment].segmentLookAt) nw.segmentLookAt = { ...wps[segment].segmentLookAt };
       let previewRequired = false;
+      let didSplitBezier = false;
 
       // The original cubic planners can be split exactly with de Casteljau,
       // preserving the authored curve instead of reshaping both neighboring spans.
@@ -1423,6 +1420,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
           const split = PM.splitBezier(a, a.nextC, b.prevC, b, t);
           nw.x = split.point.x; nw.y = split.point.y; nw.prevC = split.left[2]; nw.nextC = split.right[1];
           a.nextC = split.left[1]; b.prevC = split.right[2];
+          didSplitBezier = true;
         }
       } else if (onPath && (originalType === 'arc' || originalType === 'clothoid') && nearest) {
         // These segment solvers are endpoint/tangent based. Seed both sides with
@@ -1435,13 +1433,14 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         previewRequired = true;
       }
 
-      wps.splice(insertAt, 0, nw);
-      remapWaypointRanges(candidate, Array.from({ length: oldCount }, (_, index) => index < insertAt ? index : index + 1));
       if (!nw.prevC || !nw.nextC) {
-        const hd = PM.autoHandles(wps, insertAt);
-        nw.prevC = hd.prevC; nw.nextC = hd.nextC;
+        insertOffPathWaypoint(candidate, segment, projected, nw);
+      } else {
+        wps.splice(insertAt, 0, nw);
+        remapWaypointRanges(candidate, Array.from({ length: oldCount }, (_, index) => index < insertAt ? index : index + 1));
+        settleInsertedOnPathWaypoint(candidate, segment, didSplitBezier);
+        candidate._selAfter = insertAt;
       }
-      candidate._selAfter = insertAt;
       return { doc: candidate, index: insertAt, previewRequired, segmentType: originalType };
     }, [derived, plannerId]);
 
@@ -1455,53 +1454,19 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       commit(() => prepared.doc);
     }, [commit, plannerId, prepareWaypointInsertion]);
     const appendWaypoint = useCallback((rawPoint) => {
-      const point = clampWorld(rawPoint);
       const candidate = editablePath(docRef.current);
-      const wps = candidate.waypoints, oldCount = wps.length;
-      if (!oldCount) {
-        // The first point of an empty (first-use) path: the same waypoint shape a new path starts with.
-        wps.push(buildWps([{ x: point.x, y: point.y, theta: 0, segType: 'bezier' }])[0]);
-        candidate._selAfter = 0;
+      const oldCount = candidate.waypoints.length;
+      appendWaypointToPath(candidate, rawPoint);
+      if (candidate._editRefused) {
+        alert(candidate._editRefused);
+        return;
+      }
+      if (candidate.waypoints.length === oldCount) return;
+      if (oldCount === 0) {
         commit(() => candidate);
         return;
       }
-      const end = wps[oldCount - 1], before = wps[oldCount - 2] || end, aim = pathLookAt(candidate);
-      const dx = point.x - end.x, dy = point.y - end.y, distance = Math.hypot(dx, dy);
-      if (distance < 0.05) return;
-
-      const ux = dx / distance, uy = dy / distance;
-      const incomingX = end.prevC ? end.x - end.prevC.x : end.x - before.x;
-      const incomingY = end.prevC ? end.y - end.prevC.y : end.y - before.y;
-      const incomingLength = Math.hypot(incomingX, incomingY);
-      const tx = !end.stop && incomingLength > 1e-6 ? incomingX / incomingLength : ux;
-      const ty = !end.stop && incomingLength > 1e-6 ? incomingY / incomingLength : uy;
-      const handle = Math.max(0.15, distance / 3);
-      const segmentType = end.segType || before.segType || 'bezier';
-      const endpointJiggle = end.jiggle ? { ...end.jiggle } : null;
-      delete end.jiggle;
-      end.segType = segmentType;
-      // The new segment continues the last one's facing, unless the path looks at a point: then that one (keepLookAt).
-      if (before.segmentHeadingMode && !aim) end.segmentHeadingMode = before.segmentHeadingMode;
-      else delete end.segmentHeadingMode;
-      if (before.segmentFollowMode) end.segmentFollowMode = before.segmentFollowMode;
-      else delete end.segmentFollowMode;
-      if (before.segmentLookAt && !aim) end.segmentLookAt = { ...before.segmentLookAt };
-      else delete end.segmentLookAt;
-      end.nextC = { x: end.x + tx * handle, y: end.y + ty * handle };
-      if (!end.stop) { end.linked = true; end.corner = false; }
-
-      const next = {
-        x: point.x, y: point.y,
-        prevC: { x: point.x - ux * handle, y: point.y - uy * handle },
-        nextC: { x: point.x + ux * handle, y: point.y + uy * handle },
-        linked: true, thetaOn: true, theta: end.theta || 0, stop: false,
-      };
-      if (endpointJiggle) next.jiggle = endpointJiggle;
-      wps.push(next);
-      keepLookAt(candidate, aim, end);
-      remapWaypointRanges(candidate, Array.from({ length: oldCount }, (_, index) => index));
-      candidate._selAfter = oldCount;
-
+      const segmentType = candidate.waypoints[oldCount - 1].segType || 'bezier';
       if (segmentType === 'clothoid') {
         const message = 'This join may rebuild the previous turn. Review the dashed path.';
         setWaypointPreviewRequest({ doc: candidate, index: oldCount, plannerId, message, actionLabel: 'Place endpoint', placedTool: 'waypoint' });
@@ -1640,7 +1605,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       setComparison(null);
     };
     const toggleTheta = useCallback((i, on) => commit((d) => { d.waypoints[i].thetaOn = on; return d; }), [commit]);
-    const setHandleLen = useCallback((i, key, len) => commit((d) => { const w = d.waypoints[i]; const a = Math.atan2(w[key].y - w.y, w[key].x - w.x); w[key] = { x: w.x + Math.cos(a) * len, y: w.y + Math.sin(a) * len }; return d; }), [commit]);
+    const setHandleLen = useCallback((i, key, len) => commit((d) => setWaypointHandleLength(d, i, key, len)), [commit]);
     const setHandleDir = useCallback((i, key, deg) => commit((d) => setTangentDirection(d, i, key, deg)), [commit]);
     // Resolve the owning draft before field, timeline or inspector deletion. Invalid drafts
     // retain their owner; a valid draft renders before the deletion reads the path.
@@ -1877,7 +1842,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const addMarkerMid = useCallback(() => commit((d) => { d.markers.push({ id: markerId(), f: 0.5, name: 'event' + (d.markers.length + 1), cmd: 'none', group: 'sequential' }); d._selM = d.markers.length - 1; return d; }), [commit]);
     const addRangeMid = useCallback(() => addRange(0.35, 0.6), [addRange]);
 
-    const setSegMeta = useCallback((i, patch) => commit((d) => { Object.assign(d.waypoints[i], patch); return d; }), [commit]);
+    const setSegMeta = useCallback((i, patch) => commit((d) => { Object.assign(d.waypoints[i], patch); if (patch.segType !== undefined) { releaseSplitHandlesAround(d.waypoints, [i, i + 1]); recomputeAutoHandles(d.waypoints); } return d; }), [commit]);
     const setSegmentHeadingMode = useCallback((i, mode) => commit((d) => {
       const w = d.waypoints[i], next = d.waypoints[i + 1], aim = pathLookAt(d);
       // Back to looking at a point, on a path that has one, means that one.
@@ -1898,7 +1863,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const moveSegmentLookAt = useCallback((i, point) => mutate((d) => {
       const w = d.waypoints[i]; if (w) w.segmentLookAt = clampWorld(point); return d;
     }), [mutate]);
-    const setStop = useCallback((i, on) => commit((d) => { const w = d.waypoints[i]; w.stop = on; if (on) { w.linked = false; } else { alignWaypointHandles(w); delete w.wait; delete w.turnInPlace; } return d; }), [commit]);
+    const setStop = useCallback((i, on) => commit((d) => setWaypointStop(d, i, on)), [commit]);
     const setWait = useCallback((i, sec) => commit((d) => { d.waypoints[i].wait = Math.max(0, sec); return d; }), [commit]);
     const setTurnInPlace = useCallback((i, on) => commit((d) => {
       const w = d.waypoints[i]; if (!w) return d;
@@ -1910,6 +1875,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         w.turnInPlace = { headingDeg, direction: 'shortest' };
         w.stop = true; w.linked = false;
         if (i < d.waypoints.length - 1) { w.theta = headingDeg; w.thetaOn = true; w.segmentHeadingMode = 'manual'; }
+        releaseSplitHandlesAround(d.waypoints, [i]);
+        recomputeAutoHandles(d.waypoints);
       }
       return d;
     }), [commit, derived]);

@@ -283,9 +283,11 @@ describe("safer default limits for new paths and Max all", () => {
     const robot = newRobot();
     const hard = robotHardLimits(robot)!;
     const base = blankPath("Turn", robot);
+    // 0.6 m clean straight bezier exercises paired angular accel/decel timing directly without
+    // relying on the old 0.4 m hairpin loop (where 0.6 m handles folded back on themselves).
     base.waypoints = buildWaypoints([
       { x: -1.5, y: -2.0, theta: 0, thetaOn: true, stop: true, segType: "bezier" },
-      { x: -1.1, y: -2.0, theta: 180, thetaOn: true, stop: true, segType: "bezier" },
+      { x: -0.9, y: -2.0, theta: 180, thetaOn: true, stop: true, segType: "bezier" },
     ]);
     const defaultPlan = getPlanner("profiledSpline").generate({ path: base, robot });
 

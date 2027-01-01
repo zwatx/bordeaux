@@ -4,7 +4,17 @@ import { createMarkerId, createPathId, createPathLinkId, createRoutineId } from 
 import { UNLISTED_ROBOT_ID } from "./robots";
 
 /** Editor selection state that is never saved and never affects planning identity. */
-export const TRANSIENT_EDITOR_KEYS: ReadonlySet<string> = new Set(["_selAfter", "_selT", "_selM", "_selR"]);
+export const TRANSIENT_EDITOR_KEYS: ReadonlySet<string> = new Set(["_selAfter", "_selT", "_selM", "_selR", "_editRefused"]);
+
+/**
+ * Top-level project/envelope discriminators that must never appear on a PathDoc body
+ * so standalone `.path` files cannot be misread as projects by older or newer decoders.
+ */
+export const RESERVED_PATH_ENVELOPE_KEYS: readonly string[] = [
+  "schemaVersion", "paths", "version", "format",
+  "field", "fieldMigration", "robot", "robots", "activeRobotId",
+  "routines", "routine", "activeRoutineId", "pathLinks", "plannerId", "editor",
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -92,6 +102,7 @@ export function normalizeProject(value: unknown): unknown {
     used.add(id);
     path.id = id;
     delete path.labview;
+    for (const key of RESERVED_PATH_ENVELOPE_KEYS) delete path[key];
     // Only path documents carry editor selection; nested authored data such as
     // command arguments may legitimately use the same key names.
     for (const key of TRANSIENT_EDITOR_KEYS) delete path[key];

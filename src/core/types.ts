@@ -197,6 +197,15 @@ export interface HeadingTransition {
 /** Direction of the incoming moving turn; matching headings request a full turn. */
 export type RotationDirection = "shortest" | "cw" | "ccw";
 
+export type AutoHandleMode = "full" | "length" | "split" | "split-length";
+
+export interface WaypointAutoHandles {
+  prev?: AutoHandleMode;
+  next?: AutoHandleMode;
+  /** Flips the 180° foldback tie-break normal (toggled by mirror flips and path reversal). */
+  flipFold?: true;
+}
+
 export interface Waypoint {
   x: number;
   y: number;
@@ -231,6 +240,8 @@ export interface Waypoint {
    * An edit to the waypoint clears the flag (settleOptimizerWaypoints), which makes it the user's.
    */
   optimizerAdded?: true;
+  /** Per-handle automatic ownership; omitted when both handles are authored. */
+  autoHandles?: WaypointAutoHandles;
   prevC: ControlPoint;
   nextC: ControlPoint;
 }

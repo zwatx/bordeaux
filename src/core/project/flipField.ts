@@ -1,5 +1,6 @@
 import type { ControlPoint, PathDoc, RobotConfig, RotationDirection, TurnInPlace, Waypoint } from "../types";
 import { wrapRadians } from "../math/angles";
+import { foldbackAutoIndices } from "../math/autoHandles";
 import { deriveHeadingGeometry } from "../math/pm";
 import { MAX_AUTHORED_ANGLE_DEG } from "../planners/limits";
 
@@ -32,6 +33,7 @@ function mirroredStationaryTies(path: PathDoc, robot: RobotConfig): Set<number> 
 function flipFieldPath(path: PathDoc, direction: FieldFlipDirection, robot: RobotConfig): PathDoc {
   const mirrored = direction !== "rotate";
   const stationaryTies = mirrored ? mirroredStationaryTies(path, robot) : null;
+  const foldTies = mirrored ? foldbackAutoIndices(path.waypoints) : null;
   const point = ({ x, y }: ControlPoint): ControlPoint => ({
     x: direction === "vertical" ? x : -x,
     y: direction === "horizontal" ? y : -y,
@@ -48,6 +50,7 @@ function flipFieldPath(path: PathDoc, direction: FieldFlipDirection, robot: Robo
       const turn = waypoint.turnInPlace;
       const transformed: Waypoint = { ...waypoint, ...point(waypoint),
         theta: heading(waypoint.theta), prevC: point(waypoint.prevC), nextC: point(waypoint.nextC),
+        ...(waypoint.autoHandles ? { autoHandles: { ...waypoint.autoHandles } } : {}),
         ...(waypoint.segmentLookAt ? { segmentLookAt: point(waypoint.segmentLookAt) } : {}),
         ...(mirrored && waypoint.rotationDirection ? { rotationDirection: mirrorMoving(waypoint.rotationDirection) } : {}),
         ...(turn ? { turnInPlace: { ...turn, headingDeg: heading(turn.headingDeg),
@@ -56,6 +59,10 @@ function flipFieldPath(path: PathDoc, direction: FieldFlipDirection, robot: Robo
         } } : {}),
         ...(mirrored && waypoint.jiggle ? { jiggle: { ...waypoint.jiggle, startDeg: -waypoint.jiggle.startDeg, stepDeg: -waypoint.jiggle.stepDeg } } : {}),
       };
+      if (foldTies?.has(index) && transformed.autoHandles) {
+        if (transformed.autoHandles.flipFold) delete transformed.autoHandles.flipFold;
+        else transformed.autoHandles.flipFold = true;
+      }
       // Keep an automatic turn anchored to the actual arrival heading.
       if (mirrored && !turn) {
         if (waypoint.implicitHalfTurnClockwise) delete transformed.implicitHalfTurnClockwise;

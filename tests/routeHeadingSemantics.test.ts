@@ -62,7 +62,11 @@ function normal(input: PlannerInput): PlannerResult {
 
 function straight(mode: PathDoc["headingMode"] = "manual", historical = false): PlannerInput {
   const path = createDemoProject().paths[0];
-  path.waypoints = buildWaypoints([{ x: -1.5, y: 2 }, { x: 0, y: 2 }, { x: 2, y: 2 }]);
+  path.waypoints = buildWaypoints([
+    { x: -1.5, y: 2, prevC: { x: -2.1, y: 2 }, nextC: { x: -0.9, y: 2 } },
+    { x: 0, y: 2, prevC: { x: -0.98, y: 2 }, nextC: { x: 0.98, y: 2 } },
+    { x: 2, y: 2, prevC: { x: 1.4, y: 2 }, nextC: { x: 2.6, y: 2 } },
+  ]);
   if (historical) for (const waypoint of path.waypoints) {
     for (const point of [waypoint, waypoint.prevC, waypoint.nextC]) point.x += 8;
   }

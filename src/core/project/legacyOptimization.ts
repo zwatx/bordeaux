@@ -45,7 +45,8 @@ function migratePath(path: PathDoc, accepted: Record<string, unknown>, settings:
         const prevC = record(saved?.prevC), nextC = record(saved?.nextC);
         if (!saved || saved.x !== waypoint.x || saved.y !== waypoint.y || !prevC || !nextC
           || ![prevC.x, prevC.y, nextC.x, nextC.y].every(Number.isFinite)) throw new Error("Invalid saved handles");
-        return { ...waypoint, prevC: { x: prevC.x, y: prevC.y }, nextC: { x: nextC.x, y: nextC.y } };
+        const { autoHandles: _auto, ...owned } = waypoint;
+        return { ...owned, prevC: { x: prevC.x, y: prevC.y }, nextC: { x: nextC.x, y: nextC.y } };
       })) as Waypoint[] };
     }
     const plan = pathTrajectory(next, project.robot);

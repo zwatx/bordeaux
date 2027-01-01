@@ -22,6 +22,10 @@ export function pathPlanningKey(path: PathDoc, robot: RobotConfig, field: FieldR
   const { planning: _planning, footprintPreset: _preset, cameras: _cameras, ...physicalRobot } = planningRobotForPath(robot, path);
   const { id: _id, name: _name, folderId: _folder, exportable: _exportable, ...physical } = path;
   for (const key of TRANSIENT_EDITOR_KEYS) delete (physical as Record<string, unknown>)[key];
+  // Automatic-handle ownership metadata only governs editing and never changes a trajectory.
+  if (Array.isArray(physical.waypoints)) {
+    physical.waypoints = physical.waypoints.map(({ autoHandles: _auto, ...waypoint }) => waypoint);
+  }
   // Per-use power estimates plan only through the reserve folded into the robot above.
   if (Array.isArray(physical.markers)) physical.markers = physical.markers.map(markerWithoutPower);
   return stable({ version: "path-planning/1", path: physical, robot: physicalRobot, field });

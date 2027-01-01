@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error The production preview engine is an intentional JavaScript module.
 import { PM as RendererPM } from "../src/renderer/lib/pathMath";
 import { PM as SharedPM } from "../src/core/math/pm";
+import { recomputeAutoHandles, releaseSplitHandlesAround } from "../src/core/math/autoHandles";
 import { buildWaypoints, createDemoProject } from "../src/core/project/defaults";
 import { commandForEvent, DEFAULT_RESOLVED_KEY_RULES } from "../src/core/keyBindings";
 import { loadRendererExport } from "./helpers/loadRendererExport";
@@ -19,7 +20,9 @@ function rendererPathLinks() {
   return loadRendererExport<{
     reconcile(project: any): any;
     sync(project: any, changedId: string, before: any): any;
-  }>(new URL("../src/renderer/lib/pathLinks.js", import.meta.url), "PathLinks");
+  }>(new URL("../src/renderer/lib/pathLinks.js", import.meta.url), "PathLinks", {
+    context: { recomputeAutoHandles, releaseSplitHandlesAround },
+  });
 }
 
 describe("renderer application", () => {

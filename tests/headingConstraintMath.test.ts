@@ -34,9 +34,9 @@ describe("heading constraint math", () => {
     const project = createDemoProject();
     const path = project.paths[0];
     path.waypoints = buildWaypoints([
-      { x: 1, y: 1, theta: 0 },
-      { x: 3, y: 3, theta: 0, stop: true },
-      { x: 8, y: 4, theta: 0 },
+      { x: 1, y: 1, theta: 0, prevC: { x: 0.4, y: 0.4 }, nextC: { x: 1.6, y: 1.6 } },
+      { x: 3, y: 3, theta: 0, stop: true, prevC: { x: 1.2, y: 2.2 }, nextC: { x: 4.8, y: 3.8 } },
+      { x: 8, y: 4, theta: 0, prevC: { x: 6.6, y: 3.7 }, nextC: { x: 9.4, y: 4.3 } },
     ]);
     const input = { path, robot: project.robot, samplesPerSegment: 8 };
     const seed = profiledSplineOptimizationSeed(input);
