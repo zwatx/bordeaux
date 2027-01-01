@@ -19,6 +19,7 @@ import { placeProblemBadges, placeFieldLabel, fieldTextWidth, problemBadgeIndexe
 import { FIELD_TAG_MARKS, TAG_WIDTH_M, tagMarkAt } from '../lib/fieldTags';
 import { TAGS_SEEN_FULL, tagSightingsAt, tagsSeenAt } from '../lib/tagCoverage';
 import { UnitPrefs } from '../lib/unitPreferences';
+import { waypointPoint } from "../../core/project/partPlacement";
 import { sample as sampleGeometry } from '../../core/math/geometry';
 
   const { useRef, useState, useEffect, useMemo, useCallback, useId } = React;
@@ -124,6 +125,8 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
     return JSON.stringify(record);
   }
 
+  const xy = ({ x, y }) => ({ x, y });
+  const distanceBetween = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const localFootprint = (robot) => robot.footprint && robot.footprint.kind === 'polygon' && Array.isArray(robot.footprint.verticesM)
     ? robot.footprint.verticesM
     : [{ x: -robot.l / 2, y: -robot.w / 2 }, { x: robot.l / 2, y: -robot.w / 2 }, { x: robot.l / 2, y: robot.w / 2 }, { x: -robot.l / 2, y: robot.w / 2 }];
@@ -409,12 +412,11 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
     const resolveWaypointVisit = useCallback((world, cycle, preferredIndex) => {
       if (!derived.wpFrac) return null;
       const candidates = doc.waypoints.map((waypoint, index) => ({
-        x: waypoint.x,
-        y: waypoint.y,
+        ...xy(waypointPoint(waypoint)),
         f: Number.isFinite(derived.wpFrac[index]) ? derived.wpFrac[index] : 0,
         seg: Math.min(index, Math.max(0, doc.waypoints.length - 2)),
         wp: index,
-        distance: Math.hypot(waypoint.x - world.x, waypoint.y - world.y),
+        distance: distanceBetween(waypointPoint(waypoint), world),
       })).filter((candidate) => candidate.distance <= visitTolerance)
         .sort((a, b) => a.wp - b.wp);
       if (candidates.length < 2) return candidates[0] || null;
@@ -446,11 +448,11 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       if (!Number.isFinite(fraction)) return;
       const current = visitFocusRef.current && visitFocusRef.current.candidates[visitFocusRef.current.index];
       if (sel.kind === 'wp' && doc.waypoints[sel.idx]) {
-        const waypoint = doc.waypoints[sel.idx];
-        const coincidentCount = doc.waypoints.reduce((count, candidate) => count + Number(Math.hypot(candidate.x - waypoint.x, candidate.y - waypoint.y) <= visitTolerance), 0);
+        const point = waypointPoint(doc.waypoints[sel.idx]);
+        const coincidentCount = doc.waypoints.reduce((count, candidate) => count + Number(distanceBetween(waypointPoint(candidate), point) <= visitTolerance), 0);
         if (coincidentCount > 1) {
           if (current && current.wp === sel.idx) return;
-          resolveWaypointVisit(waypoint, false, sel.idx);
+          resolveWaypointVisit(point, false, sel.idx);
           return;
         }
       }
@@ -710,7 +712,8 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       if (!d.moved && d.slop && Math.hypot(e.clientX - d.press.cx, e.clientY - d.press.cy) < d.slop) return;
       if (d.role === 'newrange') { const visit = projectVisit(world, d.lastF); d.f1 = visit ? visit.f : PM.nearestFraction(world.x, world.y, pts); d.lastF = d.f1; d.moved = true; setPreview({ f0: d.f0, f1: d.f1 }); return; }
       if (d.role === 'head') {
-        const w = doc.waypoints[d.idx];
+        // A placed part stays on its point while the robot turns about it, so the angle is measured from there.
+        const w = doc.waypoints[d.idx] && waypointPoint(doc.waypoints[d.idx]);
         if (w) {
           if (!ensureEdit(d)) return;
           let deg = Math.atan2(world.y - w.y, world.x - w.x) * 180 / Math.PI;
@@ -1078,6 +1081,11 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         return waypoint.theta || 0;
       };
       const waypointFacingDeg = (index) => waypointHeadingDeg(index) + facingOffsetDeg(doc, index);
+      // Where the robot really faces between the ends: a heading that isn't set is the planned one, and driving backward turns it around.
+      const arrivalDeg = (index) => {
+        const planned = doc.waypoints[index].thetaOn ? NaN : M.head?.[derived.wpIdx?.[index]];
+        return (Number.isFinite(planned) ? planned * 180 / Math.PI : waypointHeadingDeg(index)) + (doc.driveBackward ? 180 : 0);
+      };
       const colAt = (i) => {
         if (metric === 'tags') {
           if (cameras?.length && !segmentTagCounts) return C_NEUTRAL;
@@ -1140,7 +1148,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
           reserveLabelSpace(x, y, Math.abs(Math.cos(rad)) * w + Math.abs(Math.sin(rad)) * h, Math.abs(Math.sin(rad)) * w + Math.abs(Math.cos(rad)) * h);
         };
         doc.waypoints.forEach((wp, i) => {
-          const c = W2P(wp); reserveLabelSpace(c.x, c.y, P(30), P(30));
+          const c = W2P(waypointPoint(wp)), center = W2P(wp); reserveLabelSpace(c.x, c.y, P(30), P(30));
           const isStart = i === 0, isEnd = i === doc.waypoints.length - 1;
           const wpTangent = waypointTangent(i);
           if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || wp.thetaOn || (sel.kind === 'wp' && sel.idx === i))) {
@@ -1153,7 +1161,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
             ['prevC', 'nextC'].forEach((key) => {
               if (!tangentHandleUse(doc.waypoints, i, key).direction) return;
               const handle = W2P(wp[key]);
-              reserveSegmentSpace(c, handle, P(7));
+              reserveSegmentSpace(center, handle, P(7));
               reserveLabelSpace(handle.x, handle.y, P(18), P(18));
             });
           }
@@ -1386,7 +1394,8 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
       const waypointOrder = doc.waypoints.map((w, i) => ({ w, i }));
       waypointOrder.sort((a, b) => Number(sel.kind === 'wp' && sel.idx === a.i) - Number(sel.kind === 'wp' && sel.idx === b.i));
       waypointOrder.forEach(({ w, i }) => {
-        const c = W2P(w);
+        // The marker is where the waypoint's point is; the curve and its handles belong to the robot center.
+        const c = W2P(waypointPoint(w)), center = W2P(w);
         const isSel = sel.kind === 'wp' && sel.idx === i;
         const isStart = i === 0, isEnd = i === doc.waypoints.length - 1;
         const baseCol = isStart ? C_START : isEnd ? C_END : C_NODE;
@@ -1394,6 +1403,12 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         const group = [];
         const wpTangent = waypointTangent(i);
         const wpTracksPoint = waypointTracksPoint(i);
+        if (w.place) {
+          if (isSel && !isStart && !isEnd) group.push(ghost(center.x, center.y, arrivalDeg(i), col, 'placed', 0.5));
+          group.push(h('g', { key: 'place', style: { pointerEvents: 'none' } },
+            h('line', { x1: c.x, y1: c.y, x2: center.x, y2: center.y, stroke: col, strokeWidth: P(1.4), strokeOpacity: 0.8, strokeDasharray: `${P(3)} ${P(3)}` }),
+            h('circle', { cx: center.x, cy: center.y, r: P(3), fill: '#14161a', stroke: col, strokeWidth: P(1.4) })));
+        }
         if (!isTank && !waypointHeadingIgnored(i) && (wpTangent || isStart || isEnd || w.thetaOn || isSel)) {
           group.push(h('g', { key: 'th' }, headArrow(c.x, c.y, waypointFacingDeg(i), col, P(26), isStart || (!wpTangent && !wpTracksPoint) ? i : null)));
         }
@@ -1402,7 +1417,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
           [['prevC', 0], ['nextC', 1]].forEach(([key, b]) => {
             if (!tangentHandleUse(doc.waypoints, i, key).direction) return;
             const cc = W2P(w[key]);
-            group.push(h('line', { key: 'hl' + b, x1: c.x, y1: c.y, x2: cc.x, y2: cc.y, stroke: accent, strokeWidth: P(1.2), strokeOpacity: 0.65 }));
+            group.push(h('line', { key: 'hl' + b, x1: center.x, y1: center.y, x2: cc.x, y2: cc.y, stroke: accent, strokeWidth: P(1.2), strokeOpacity: 0.65 }));
             group.push(h('circle', { key: 'hc' + b, cx: cc.x, cy: cc.y, r: P(5), fill: '#0c0d10', stroke: accent, strokeWidth: P(1.8), 'data-role': 'ct', 'data-idx': i * 2 + b, style: { cursor: 'grab' } }));
           });
           group.push(h('rect', { key: 'selring', x: c.x - P(11), y: c.y - P(11), width: P(22), height: P(22), rx: P(2), fill: 'none', stroke: accent, strokeWidth: P(1.4), strokeOpacity: 0.55 }));
@@ -1697,7 +1712,7 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         h('path', { d: path, fill: 'none', stroke: color, strokeOpacity: candidate.selected ? 0.96 : 0.48, strokeWidth: P(candidate.selected ? 3 : 2), strokeDasharray: `${P(candidate.selected ? 9 : 5)} ${P(6)}`, strokeLinecap: 'round', strokeLinejoin: 'round' }));
     });
 
-    const snapEl = (snap && doc.waypoints[snap.idx]) ? (function () { const c = W2P(doc.waypoints[snap.idx]); return h('g', { transform: `translate(${c.x} ${c.y - P(34)})`, style: { pointerEvents: 'none' } }, h('rect', { x: -P(37), y: -P(11), width: P(74), height: P(20), rx: P(4), fill: 'rgba(11,12,14,0.95)', stroke: accent, strokeWidth: P(1) }), h('text', { x: 0, y: P(4), fill: accent, fontSize: P(11), fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, textAnchor: 'middle' }, snap.label)); })() : null;
+    const snapEl = (snap && doc.waypoints[snap.idx]) ? (function () { const c = W2P(waypointPoint(doc.waypoints[snap.idx])); return h('g', { transform: `translate(${c.x} ${c.y - P(34)})`, style: { pointerEvents: 'none' } }, h('rect', { x: -P(37), y: -P(11), width: P(74), height: P(20), rx: P(4), fill: 'rgba(11,12,14,0.95)', stroke: accent, strokeWidth: P(1) }), h('text', { x: 0, y: P(4), fill: accent, fontSize: P(11), fontFamily: 'JetBrains Mono, monospace', fontWeight: 600, textAnchor: 'middle' }, snap.label)); })() : null;
 
     // ---------- APRILTAGS (field layer, under paths and the HTML tool rail) ----------
     // A bar along each tag face and an arrow the way it faces; numbers only once zoomed in. No pointer input:

@@ -3,6 +3,7 @@ import { featureFraction, remapWaypointRange } from "../../core/math/pathRanges"
 import { waypointHeadingSemantics } from "../../core/math/waypointHeading";
 import { deriveHeadingGeometry } from "../../core/math/pm";
 import { clampWorldPoint, clone } from "../../core/project/defaults";
+import { shiftPlacement, waypointPoint } from "../../core/project/partPlacement";
 import { alignedWaypointHandles } from "../../core/project/waypointHandles";
 import { keepLookAt, pathLookAt } from "./pathLookAt";
 import type { ControlPoint, PathDoc, RotationDirection, Waypoint } from "../../core/types";
@@ -88,11 +89,17 @@ function clearStartTurn(path: PathDoc): void {
   if (path.waypoints[0]) delete path.waypoints[0].turnInPlace;
 }
 
+/**
+ * Moves a waypoint's point: where its robot part goes when it has one, otherwise the robot center. The robot and its
+ * handles move with it.
+ */
 export function moveWaypointTo(path: PathDoc, index: number, point: ControlPoint): PathDoc {
   const waypoint = path.waypoints[index];
   if (!waypoint) return path;
-  const next = clampWorldPoint(point), dx = next.x - waypoint.x, dy = next.y - waypoint.y;
-  waypoint.x = next.x; waypoint.y = next.y;
+  const from = waypointPoint(waypoint), next = clampWorldPoint(point), dx = next.x - from.x, dy = next.y - from.y;
+  shiftPlacement(waypoint, dx, dy);
+  if (waypoint.place) { waypoint.x += dx; waypoint.y += dy; }
+  else { waypoint.x = next.x; waypoint.y = next.y; }
   if (waypoint.prevC) { waypoint.prevC.x += dx; waypoint.prevC.y += dy; }
   if (waypoint.nextC) { waypoint.nextC.x += dx; waypoint.nextC.y += dy; }
   return path;
@@ -128,8 +135,9 @@ export function duplicateWaypoint(path: EditablePath, index: number): EditablePa
   if (index === oldCount - 1) delete path.waypoints[index].jiggle;
   else delete src.jiggle;
   if (aim && index === oldCount - 1) delete path.waypoints[index].turnInPlace; // The copy is the end now and has it.
-  const next = clampWorldPoint({ x: src.x + 0.4, y: src.y + 0.4 }); src.x = next.x; src.y = next.y;
+  const from = waypointPoint(src);
   path.waypoints.splice(index + 1, 0, src);
+  moveWaypointTo(path, index + 1, { x: from.x + 0.4, y: from.y + 0.4 });
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
   const hd = autoHandles(path.waypoints, index + 1); src.prevC = hd.prevC; src.nextC = hd.nextC;
   path.waypoints[0].thetaOn = true; path.waypoints[path.waypoints.length - 1].thetaOn = true;

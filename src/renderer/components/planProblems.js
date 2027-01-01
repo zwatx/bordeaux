@@ -45,6 +45,9 @@ function collisionAdvice(issue, waypointCount) {
   return issue.tooTall ? 'Go around it, or check the robot’s height.' : 'Go around it, or move the path yourself.';
 }
 
+const partAdvice = (issue) => issue.part ? 'Move the point, or change the heading there.'
+  : 'Select the waypoint and choose another part under On this point, or add the part on the Robot page.';
+
 function limitedBy(constraint = '') {
   if (constraint === 'linear-acceleration') return 'Acceleration';
   if (constraint === 'linear-deceleration') return 'Braking';
@@ -77,6 +80,8 @@ export function plainProblem(issue, waypointCount = 0, units = UnitPrefs) {
     text = by === 'Motors' ? 'Motors overloaded' : by === 'Wheel grip' ? 'Wheels would slip' : 'Drive overloaded';
   }
   if (issue.code === 'boundary-velocity') text = issue.f0 < 0.5 ? 'Start speed doesn’t match' : 'End speed doesn’t match';
+  // The part is the user's own name for it. Without one, this robot doesn't have the part the waypoint asks for.
+  if (issue.code === 'robot-part') text = issue.part ? issue.part + ' misses its point' : 'This robot doesn’t have that part';
   if (!text) text = issue.message || 'Problem';
 
   let values = null;
@@ -89,6 +94,7 @@ export function plainProblem(issue, waypointCount = 0, units = UnitPrefs) {
       ? shown(issue.measured) + ' · expected ' + shown(issue.limit)
       : shown(issue.measured) + ' needed · limit ' + shown(issue.limit);
   } else if (issue.code === 'speed-step' && Number.isFinite(issue.measured)) values = 'Jumps ' + shown(issue.measured);
+  else if (issue.code === 'robot-part' && Number.isFinite(issue.measured)) values = 'Off by ' + shown(issue.measured);
   else if (issue.code === 'look-at-speed' && Number.isFinite(issue.measured)) values = 'Down to ' + shown(issue.measured);
 
   const whole = isWholeIssue(issue), collision = issue.code === 'field-collision';
@@ -99,7 +105,7 @@ export function plainProblem(issue, waypointCount = 0, units = UnitPrefs) {
   else if (!whole && Number.isInteger(issue.segment) && issue.segment + 1 < waypointCount) where = 'Segment ' + (issue.segment + 1);
 
   return {
-    text, where, values, by: limitedBy(issue.constraint), advice: collision ? collisionAdvice(issue, waypointCount) : ADVICE[issue.code] || null,
+    text, where, values, by: limitedBy(issue.constraint), advice: issue.code === 'robot-part' ? partAdvice(issue) : collision ? collisionAdvice(issue, waypointCount) : ADVICE[issue.code] || null,
     engine: issue.message && issue.message !== text ? issue.message : null,
     fixable: !whole && SPEED_FIXABLE.has(issue.code),
     ...(collision && !blockedWaypoint(issue, waypointCount) ? { reroutable: true } : {}),

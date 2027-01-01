@@ -1,0 +1,129 @@
+// Editing around a waypoint that puts a part of the robot on a field point: whatever moves, the part ends on a point
+// the user chose, in this path and in every path linked to it.
+import { describe, expect, it } from 'vitest';
+import { partChoices } from '../src/renderer/components/PartOnPoint';
+import { plainProblem } from '../src/renderer/components/planProblems';
+import { duplicateWaypoint, moveWaypointTo, removeWaypoint, reorderWaypoint, reversePath } from '../src/renderer/lib/pathEditing';
+import { PathLinks } from '../src/renderer/lib/pathLinks';
+import { robotFileChanges } from '../src/renderer/lib/robotFileReview';
+import { flipRoutine } from '../src/renderer/lib/routineFlip';
+import { blankPath, buildWaypoints, createDemoProject } from '../src/core/project/defaults';
+import { robotFileContents, parseRobotFile } from '../src/core/project/robotFile';
+import { countPartUses, partOnField, placeWaypoints, setWaypointPart } from '../src/core/project/partPlacement';
+import { updatePart } from '../src/core/robotParts';
+
+const CLAW = { id: 'part_claw', name: 'Claw', centerM: { x: 0.45, y: 0.2 } };
+const SPOT = { x: 0.1, y: 1.9 };
+const robot = { ...createDemoProject().robot, parts: [CLAW] };
+const path = (id = 'a') => ({ ...blankPath(id), id, headingMode: 'targets', waypoints: buildWaypoints([
+  { x: -1.5, y: 1.3, theta: 0 }, { x: -0.1, y: 1.5, theta: 30, thetaOn: true }, { x: 0.7, y: 1, theta: -20, thetaOn: true }, { x: 1.5, y: 1.3, theta: 0 }]) });
+const placed = (id, index = 1, point = SPOT) => setWaypointPart(path(id), index, CLAW.id, robot, point);
+const project = (...paths) => ({ ...createDemoProject(), robot, paths, pathLinks: [], routines: [] });
+/** How far each placed part is from its point, for headings set at their waypoint. */
+const misses = (doc, on = robot) => doc.waypoints.filter((waypoint) => waypoint.place).map((waypoint) => {
+  const at = partOnField(waypoint, waypoint.theta * Math.PI / 180, on.parts.find((part) => part.id === waypoint.place.part).centerM);
+  return Math.hypot(at.x - waypoint.place.point.x, at.y - waypoint.place.point.y);
+});
+const settled = (doc) => { const next = placeWaypoints(doc, robot); for (const miss of misses(next)) expect(miss).toBeLessThan(1e-6); return next; };
+
+describe('editing the path', () => {
+  it('moves the point the user drags or types, and the robot with it', () => {
+    const before = placed(), robotBefore = { ...before.waypoints[1] };
+    const after = settled(moveWaypointTo(structuredClone(before), 1, { x: 0.4, y: 2.3 }));
+    expect(after.waypoints[1].place.point).toEqual({ x: expect.closeTo(0.4, 9), y: expect.closeTo(2.3, 9) });
+    expect(after.waypoints[1].x - robotBefore.x).toBeCloseTo(0.3, 6);
+  });
+
+  it('keeps every point when another waypoint is added, moved, removed or put in another order', () => {
+    const edits = {
+      moved: (doc) => moveWaypointTo(doc, 2, { x: 0.9, y: 0.6 }),
+      removed: (doc) => removeWaypoint(doc, 2),
+      duplicated: (doc) => duplicateWaypoint(doc, 2),
+      reordered: (doc) => reorderWaypoint(doc, 1, 2),
+      reversed: (doc) => { reversePath(doc); return doc; },
+    };
+    for (const edit of Object.values(edits)) {
+      const after = settled(edit(structuredClone(placed())));
+      expect(after.waypoints.filter((waypoint) => waypoint.place).map((waypoint) => waypoint.place.point)).toEqual([SPOT]);
+    }
+  });
+
+  it('gives a duplicate its own point beside the first', () => {
+    const points = settled(duplicateWaypoint(structuredClone(placed()), 1)).waypoints.filter((waypoint) => waypoint.place).map((waypoint) => waypoint.place.point);
+    expect(points).toHaveLength(2);
+    expect(points[0]).toEqual(SPOT);
+    expect(Math.hypot(points[1].x - SPOT.x, points[1].y - SPOT.y)).toBeGreaterThan(0.1);
+  });
+});
+
+describe('changing the robot', () => {
+  it('moves the robot in every path that uses the part, and leaves other paths alone', () => {
+    const before = project(placed('a'), path('b')), longer = updatePart(robot, CLAW.id, { centerM: { x: 0.6, y: -0.1 } });
+    const after = PathLinks.settle({ ...before, robot: longer });
+    expect(misses(after.paths[0], longer)[0]).toBeLessThan(1e-6);
+    expect(after.paths[1]).toBe(before.paths[1]);
+    expect(PathLinks.settle({ ...after, robot }).paths[0].waypoints[1].x).toBeCloseTo(before.paths[0].waypoints[1].x, 6);
+    expect(countPartUses(before.paths)).toEqual({ [CLAW.id]: 1 });
+  });
+
+  it('carries parts in the robot file and lists each difference before a pull replaces them', () => {
+    expect(parseRobotFile(robotFileContents('Comp', robot)).robot.parts).toEqual([CLAW]);
+    const rows = robotFileChanges(robot, { ...robot, parts: [{ ...CLAW, name: 'Arm', centerM: { x: 0.5, y: 0.2 } }, { id: 'part_hook', name: 'Hook', centerM: { x: 0, y: 0 } }] });
+    expect(rows.map((group) => group.section)).toEqual(['Parts']);
+    expect(rows[0].rows.map((row) => row.label)).toEqual(['Claw name', 'Claw forward', 'Hook', 'Hook forward', 'Hook left']);
+  });
+});
+
+describe('linked waypoints', () => {
+  const link = (doc, index) => ({ ...doc, waypoints: doc.waypoints.map((waypoint, at) => at === index ? { ...waypoint, positionLink: 'station' } : waypoint) });
+
+  it('keeps an ordinary linked waypoint where the robot is, and follows it when the point moves', () => {
+    const start = PathLinks.settle(project(link(placed('a'), 1), link(path('b'), 2)));
+    expect(start.paths[1].waypoints[2]).toMatchObject({ x: start.paths[0].waypoints[1].x, y: start.paths[0].waypoints[1].y });
+    const moved = { ...start, paths: [moveWaypointTo(structuredClone(start.paths[0]), 1, { x: 0.4, y: 2.2 }), start.paths[1]] };
+    const after = PathLinks.settle(PathLinks.sync(moved, 'a', start.paths[0]));
+    expect(misses(after.paths[0])[0]).toBeLessThan(1e-6);
+    expect(after.paths[1].waypoints[2].x).toBeCloseTo(after.paths[0].waypoints[1].x, 6);
+    expect(PathLinks.settle(after)).toBe(after);
+  });
+
+  it('shares one point between two linked parts that arrive at different headings', () => {
+    const second = { ...path('b') };
+    second.waypoints = second.waypoints.map((waypoint, index) => index === 2 ? { ...waypoint, theta: 140 } : waypoint);
+    const both = project(link(placed('a'), 1), link(setWaypointPart(second, 2, CLAW.id, robot, SPOT), 2));
+    const after = PathLinks.settle(PathLinks.reconcile(both));
+    expect(after.paths.flatMap((doc) => misses(doc)).every((miss) => miss < 1e-6)).toBe(true);
+    expect(after.paths[1].waypoints[2].place.point).toEqual(after.paths[0].waypoints[1].place.point);
+    expect(after.paths[1].waypoints[2].x).not.toBeCloseTo(after.paths[0].waypoints[1].x, 1);
+    expect(PathLinks.linkedPartPoint(after, 'b', 2)).toEqual(SPOT);
+  });
+
+  it('does nothing at all without a placed part', () => {
+    const plain = project(link(path('a'), 1), path('b'));
+    expect(PathLinks.settle(plain)).toBe(plain);
+  });
+});
+
+describe('a flipped routine', () => {
+  it('puts the part on the mirrored point in the copied path', () => {
+    const value = { ...project(placed('a')), routines: [{ id: 'r', name: 'Left', nodes: [{ id: 'n', type: 'path', ref: 'a' }] }], activeRoutineId: 'r' };
+    const copy = flipRoutine(value, 'r', 'vertical', 'Right').paths.find((doc) => doc.id !== 'a');
+    expect(copy.waypoints[1].place.point).toEqual({ x: SPOT.x, y: -SPOT.y });
+    expect(misses(copy)[0]).toBeLessThan(1e-6);
+  });
+});
+
+describe('what the editor says', () => {
+  it('offers nothing until the robot has a part, and names a part this robot lacks', () => {
+    const waypoint = placed().waypoints[1], bare = { ...robot, parts: undefined, planning: undefined };
+    expect(partChoices(path().waypoints[1], bare)).toBeNull();
+    expect(partChoices(waypoint, robot)).toEqual({ missing: false, items: [{ value: '', label: 'Center' }, { value: CLAW.id, label: 'Claw' }] });
+    expect(partChoices(waypoint, bare)).toMatchObject({ missing: true, items: [{ label: 'Center' }, { value: CLAW.id, label: 'Missing part' }] });
+  });
+
+  it('says which part misses, by how much, where, and what to do', () => {
+    const at = { code: 'robot-part', severity: 'error', f0: 0.5, f1: 0.5, waypoint: 1, segment: 1 };
+    expect(plainProblem({ ...at, part: 'Claw', measured: 0.12, unit: 'm' }, 3)).toMatchObject({ text: 'Claw misses its point', where: 'Waypoint 1', values: 'Off by 0.12\u00a0m', advice: 'Move the point, or change the heading there.' });
+    expect(plainProblem(at, 3)).toMatchObject({ text: 'This robot doesn’t have that part', where: 'Waypoint 1', values: null });
+  });
+});

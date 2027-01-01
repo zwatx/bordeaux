@@ -5,6 +5,7 @@ import { PathLinks } from '../lib/pathLinks';
 import { PM } from '../lib/pathMath';
 import { UnitPrefs, formatAngularLimit } from '../lib/unitPreferences';
 import { commandArguments } from './ContextInspector';
+import { PartOnPoint, partChoices } from './PartOnPoint';
 import { commandLabel } from './PathTimeline';
 import { fAtT, featureFraction, featurePositionPatch, tAtF, zoneFractions } from './pathTimelineModel';
 import { plainProblem, slowAdvice } from './planProblems';
@@ -12,6 +13,7 @@ import { appDefaultLimit } from '../../core/project/pathLimits';
 import { UI } from './ui';
 import { lookAtName, pathLookAt } from '../lib/pathLookAt';
 import { onTurnOf, wrapDegrees } from '../../core/math/angles';
+import { waypointPoint } from '../../core/project/partPlacement';
 import { ProblemsMenu } from './ProblemsMenu';
 import { PowerAnalysis } from './PowerAnalysis';
 
@@ -131,6 +133,7 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
       plain.engine && h('details', { className: 'pp-details' }, h('summary', null, 'Details'), h('p', null, plain.engine)));
   } else if (sel.kind === 'wp' && wps[sel.idx]) {
     const i = sel.idx, w = wps[i], isStart = i === 0, isEnd = i === n - 1;
+    const point = waypointPoint(w), parts = partChoices(w, robot);
     title = name(i);
     const t = timeAt(tl.wpFrac[i] ?? 0);
     sub = t != null ? fmt(t) + ' s' : null;
@@ -163,8 +166,10 @@ export function PathPanel({ doc, sel, derived, tl, robot, drive, project, action
       (isStart || isEnd) && !w.stop && h(Num, { label: isStart ? 'Entry speed' : 'Exit speed', value: (isStart ? doc.startVel : doc.goalVel) || 0, unit: 'm/s', min: 0, max: limits.maxVel,
         onChange: (v) => actions.setDoc(isStart ? { startVel: v } : { goalVel: v }) }),
       heading,
-      h(Num, { label: 'X', value: w.x, unit: 'm', onChange: (v) => actions.setWp(i, { x: v }) }),
-      h(Num, { label: 'Y', value: w.y, unit: 'm', onChange: (v) => actions.setWp(i, { y: v }) }),
+      parts && h(Row, { label: 'On this point', className: 'pp-part' + (parts.missing ? ' warn' : '') },
+        h(PartOnPoint, { id: 'band-waypoint-part', waypoint: w, choices: parts, onChange: (part) => actions.setWpPart(i, part) })),
+      h(Num, { label: 'X', value: point.x, unit: 'm', onChange: (v) => actions.setWp(i, { x: v }) }),
+      h(Num, { label: 'Y', value: point.y, unit: 'm', onChange: (v) => actions.setWp(i, { y: v }) }),
       linkedRow(i));
     remove = () => actions.delWp(i); removeLabel = 'Delete waypoint';
   } else if (sel.kind === 'seg' && wps[sel.idx] && wps[sel.idx + 1]) {

@@ -51,6 +51,8 @@
 .pp-text{width:100%;min-width:0;height:28px;padding:0 8px;border:1px solid transparent;border-radius:var(--r);background:transparent;color:var(--txt);font-size:13px;outline:none;text-align:right;text-overflow:ellipsis}
 .pp-text:focus{border-color:var(--accent);background:var(--ctl);box-shadow:0 0 0 1px var(--accent-line);text-align:left}
 .pp-row .dropdown{width:124px}
+.pp-part{grid-template-columns:auto minmax(0,1fr)}
+.pp-part .dropdown{justify-self:end;width:100%;max-width:124px}
 .pp-row .cmd-picker-trigger,.pp-full .cmd-picker-trigger{min-height:28px;padding:3px 7px 3px 9px}
 .pp-row .cmd-picker-trigger>span,.pp-full .cmd-picker-trigger>span{font-size:13px;font-weight:500}
 .pp-full{padding:4px 10px 4px 14px}

@@ -10,6 +10,7 @@ import {referencingRoutines} from '../src/renderer/components/EditorLibrary';
 import {commandArguments} from '../src/renderer/components/ContextInspector';
 import {robotValueSchemasEqual} from '../src/core/robotValueSchema';
 import {selectedRobotId} from '../src/core/project/robots';
+import {PathLinks} from '../src/renderer/lib/pathLinks';
 const source=ts.createSourceFile('App.jsx',readFileSync(new URL('../src/renderer/app/App.jsx',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JSX);
 const names=['retireDeletion','recordUndo','commitRoutineState','setRoutine','preflightDeletion','announceDeletion','undoDeletion','showPathAfterProjectChange','applyUndoEntry','commitProjectChange','keepOpenPath','delPaths','delPath','deletePathFolder','deleteRoutine','stepHistory','setActiveRoutine','stepCount','branchNotice','branchIntent','deleteFeature'];
 const declarations=new Map();let step,branchCapture;
@@ -20,7 +21,7 @@ const wait=id=>({id,type:'builtin',builtinId:'bordeaux.wait',arguments:{duration
 function harness(){
  const initial={schemaVersion:'1.0',name:'Test',robot:{},paths:[path('a'),path('b')],pathLinks:[],pathFolders:[{id:'f',name:'Folder'}],routines:[{id:'r',name:'First',nodes:[wait('one'),wait('two')]},{id:'s',name:'Second',nodes:[]}],activeRoutineId:'r'};
  const state={notice:null,valid:true,modal:false,scheduled:[],flush:()=>{},finish:()=>{},active:0};
- const ctx={useCallback:fn=>fn,clone:structuredClone,blankPath,blankRoutine,history:createUndoHistory(),PROJECT_SCOPE,ROUTINE_SCOPE,pathScope,captureProjectChange,deleteFolder,applyProjectEntry,withLibraryFields,routineState,withRoutineState,promoteRoutineProjectSchema,AUTO,referencingRoutines,
+ const ctx={PathLinks,useCallback:fn=>fn,clone:structuredClone,blankPath,blankRoutine,history:createUndoHistory(),PROJECT_SCOPE,ROUTINE_SCOPE,pathScope,captureProjectChange,deleteFolder,applyProjectEntry,withLibraryFields,routineState,withRoutineState,promoteRoutineProjectSchema,AUTO,referencingRoutines,
  projectRef:{current:initial},documentEpoch:{current:1},deletionEpoch:1,deletionAction:{current:null},deletionSequence:{current:0},projectTransitionRef:{current:null},deletionContext:{current:{page:'auto',projectKey:1}},routine:initial.routines[0],robotProjectState:{catalog:null},activeIdx:0,
  document:{activeElement:null,querySelector:()=>state.modal?{}:null,querySelectorAll:()=>[]},force:vi.fn(),setDeletionNotice:n=>{state.notice=n;},setProject:p=>{ctx.projectRef.current=typeof p==='function'?p(ctx.projectRef.current):p;},setRoutineSel:vi.fn(),setSel:vi.fn(),setActiveIdx:n=>{state.active=typeof n==='function'?n(state.active):n;},playbackStore:{reset:vi.fn()},resetForRoutine:vi.fn(),alert:vi.fn(),
  flushProjectDraft:()=>{state.flush();return state.valid;},flushSync:fn=>fn(),finishEdit:()=>state.finish(),cancelEdit:()=>false,scopeKey:PROJECT_SCOPE,commit:vi.fn(),select:vi.fn(),

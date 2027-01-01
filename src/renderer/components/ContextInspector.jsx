@@ -14,6 +14,8 @@ import { compareExactDecimals } from "../../core/robotCommands";
 import { MAX_GROUP_COMMANDS, markerUsesEventExtension } from "../../core/markerCommands";
 import { onTurnOf, wrapDegrees } from "../../core/math/angles";
 import { lookAtName, pathLookAt } from "../lib/pathLookAt";
+import { waypointPoint } from "../../core/project/partPlacement";
+import { PartOnPoint, partChoices } from "./PartOnPoint";
 import { appDefaultLimit } from "../../core/project/pathLimits";
 
   const h = React.createElement;
@@ -768,6 +770,7 @@ import { appDefaultLimit } from "../../core/project/pathLimits";
 
     else if (sel.kind === 'wp' && wps[sel.idx]) {
       const i = sel.idx, w = wps[i];
+      const point = waypointPoint(w), parts = partChoices(w, robot);
       const isStart = i === 0, isEnd = i === n - 1, isAnchor = isStart || isEnd;
       const headingSegment = Math.max(0, Math.min(n - 2, i));
       const waypointHeadingMode = isTank ? 'tangent' : (wps[headingSegment].segmentHeadingMode || headingMode);
@@ -802,8 +805,15 @@ import { appDefaultLimit } from "../../core/project/pathLimits";
       remove = h(DeleteAction, { label: 'Delete waypoint', onClick: () => actions.delWp(i) });
       body = h(React.Fragment, null,
         h('div', { className: 'grid2' },
-          h(Num, { label: 'X', value: w.x, unit: 'm', min: FIELD_X_MIN, max: FIELD_X_MAX, onChange: (v) => actions.setWp(i, { x: v }) }),
-          h(Num, { label: 'Y', value: w.y, unit: 'm', min: FIELD_Y_MIN, max: FIELD_Y_MAX, onChange: (v) => actions.setWp(i, { y: v }) })),
+          h(Num, { label: 'X', value: point.x, unit: 'm', min: FIELD_X_MIN, max: FIELD_X_MAX, onChange: (v) => actions.setWp(i, { x: v }) }),
+          h(Num, { label: 'Y', value: point.y, unit: 'm', min: FIELD_Y_MIN, max: FIELD_Y_MAX, onChange: (v) => actions.setWp(i, { y: v }) })),
+        parts && h(React.Fragment, null,
+          h('div', { className: 'inrow' },
+            h('span', { className: 'inrow-l' }, 'On this point', h('small', null, 'The part of the robot that lands here')),
+            h(PartOnPoint, { id: 'inspector-waypoint-part', waypoint: w, choices: parts, onChange: (part) => actions.setWpPart(i, part) })),
+          parts.missing ? h('div', { className: 'hint' }, h(Icon, { name: 'info', size: 14 }), 'This robot doesn’t have that part. Choose another, or add it on the Robot page.')
+            : w.place && h('div', { className: 'seg-hint' }, 'Robot center: ' + UnitPrefs.format(w.x, 'm', 2) + ', ' + UnitPrefs.format(w.y, 'm', 2) + '. It moves when the heading or the part changes.'
+              + (w.turnInPlace ? ' The part is on the point before the turn in place, which swings it away.' : ''))),
         w.optimizerAdded && h('div', { className: 'hint optimizer-added-hint' }, h(Icon, { name: 'info', size: 14 }),
           'Optimize again may move or remove this waypoint. Edit it to keep it.'),
         props.project && props.setWaypointPositionLink && h(SharedWaypointPosition, { project: props.project, doc, index: i, onOpen: props.openPointLinks, onLink: props.setWaypointPositionLink, onName: (at, name) => actions.setWp(at, { positionName: name }) }),

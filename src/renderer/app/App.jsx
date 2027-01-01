@@ -72,6 +72,7 @@ import {
   createRoutineId as routineId,
 } from "../../core/project/ids";
 import { normalizeProject as normalizeProjectData } from "../../core/project/normalize";
+import { countPartUses, placeWaypoints, setWaypointPart, waypointPoint } from "../../core/project/partPlacement";
 import { promoteRoutineProjectSchema } from "../../core/project/routineSchema";
 import { addRobot, asSelectedRobot, duplicateRobot, duplicateRobotProblem, projectRobots, removeRobot, renameRobot, replaceRobotDetails, robotDetailsOf, selectRobot, selectedRobotId, setRobotConnection } from "../../core/project/robots";
 import { robotValueSchemasEqual } from "../../core/robotValueSchema";
@@ -103,7 +104,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   }
   const countOf = (count, noun) => count + ' ' + noun + (count === 1 ? '' : 's');
   function normalizeProject(raw) {
-    return PathLinks.reconcile(normalizeProjectData(raw));
+    return PathLinks.settle(PathLinks.reconcile(normalizeProjectData(raw)));
   }
   function duplicatePathForLibrary(source, name) {
     const duplicate = clone(source);
@@ -399,7 +400,10 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   }
 
   function App({ initialProject = null, initialAgentProposal = null } = {}) {
-    const [project, setProject] = useState(() => initialProject || createStarterProject());
+    const [project, setStoredProject] = useState(() => initialProject || createStarterProject());
+    // Every project change settles placed robot parts, so changing the robot, a heading, a linked path or history can't
+    // leave one off its point.
+    const setProject = useCallback((update) => setStoredProject((current) => PathLinks.settle(typeof update === 'function' ? update(current) : update)), []);
     const appUpdates = useAppUpdates();
     const plannerId = 'profiledSpline';
     const [activeIdx, setActiveIdx] = useState(0);
@@ -904,7 +908,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const materialized = editStore.materialize(base);
       if (!draft || materialized === base) return base;
       const before = base.paths.find((path) => path.id === draft.id);
-      return PathLinks.sync(materialized, draft.id, before);
+      return PathLinks.settle(PathLinks.sync(materialized, draft.id, before));
     }, [editStore]);
     const agentSync = useMemo(() => createAgentSessionSync({
       sessionId: agentSessionId,
@@ -1271,7 +1275,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const mutate = useCallback((fn) => {
       const draft = editStore.getSnapshot();
       if (!draft) { writeEdit(fn(editablePath(docRef.current))); return; }
-      editStore.update(fn(editablePath(draft)));
+      editStore.update(placeWaypoints(fn(editablePath(draft)), projectRef.current.robot));
     }, [editStore, writeEdit]);
 
     // After a project-wide undo or redo, keep the edited path visible when it still exists.
@@ -1507,15 +1511,24 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       return commit((d) => {
         const w = d.waypoints[i];
         if (patch.x != null || patch.y != null) {
-          const next = clampWorld({ x: patch.x != null ? patch.x : w.x, y: patch.y != null ? patch.y : w.y });
-          moveWaypointTo(d, i, next);
-          patch = { ...patch, x: next.x, y: next.y };
+          const { x, y, ...rest } = patch, from = waypointPoint(w);
+          moveWaypointTo(d, i, { x: x != null ? x : from.x, y: y != null ? y : from.y });
+          patch = rest;
         }
         Object.assign(w, patch);
         if (patch.theta != null && i === 0) setWaypointFacing(d, i, patch.theta);
         return d;
       });
     }, [commit]);
+    const setWpPart = useCallback((i, part) => commit((d) => {
+      // A linked waypoint that already has a part on a point shares that point, and going back to the center leaves the
+      // robot where the link keeps it.
+      const point = PathLinks.linkedPartPoint(projectRef.current, d.id, i), robot = projectRef.current.robot;
+      if (!point) return setWaypointPart(d, i, part, robot);
+      const waypoints = d.waypoints.slice(), { place: _place, ...rest } = waypoints[i];
+      waypoints[i] = rest;
+      return part === null ? { ...d, waypoints } : setWaypointPart({ ...d, waypoints }, i, part, robot, point);
+    }), [commit]);
     const setWaypointPositionLink = (index, target) => {
       const before = materializeProject();
       finishEdit();
@@ -1556,10 +1569,10 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (edited === before) return;
       // A linked or unlinked added waypoint is an edit to it, as in writeEdit.
       // A new path, such as a duplicate, keeps its flags.
-      const next = { ...edited, paths: edited.paths.map((path) => {
+      const next = PathLinks.settle({ ...edited, paths: edited.paths.map((path) => {
         const prior = before.paths.find((item) => item.id === path.id);
         return !wholePathTransform && prior && prior !== path ? settleOptimizerWaypoints(prior, path) : path;
-      }) };
+      }) });
       const entry = recordUndo({ scope, kind: scope === PROJECT_SCOPE ? 'project' : 'waypoints', ...captureProjectChange(before, next, docRef.current?.id ?? null) });
       projectRef.current = next; setProject(next);
       return entry;
@@ -1923,7 +1936,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     }, [commit, select]);
     const nudgeWp = useCallback((i, dx, dy) => commit((path) => {
       const waypoint = path.waypoints[i];
-      return waypoint ? moveWaypointTo(path, i, { x: waypoint.x + dx, y: waypoint.y + dy }) : path;
+      if (!waypoint) return path;
+      const point = waypointPoint(waypoint);
+      return moveWaypointTo(path, i, { x: point.x + dx, y: point.y + dy });
     }), [commit]);
     const nudgeFrac = useCallback((kind, i, df) => commit((d) => {
       const arr = kind === 'rt' ? d.targets : d.markers; const item = arr[i]; if (!item) return d;
@@ -1964,7 +1979,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const hi = derived.wpFrac && Number.isFinite(derived.wpFrac[i + 1]) ? derived.wpFrac[i + 1] : (i + 1) / Math.max(1, doc.waypoints.length - 1);
       addWaypoint(PM.pointAtFraction((lo + hi) / 2, pts), i, true);
     }, [addWaypoint, derived, doc.waypoints.length]);
-    const inspActions = { setFollowMax, followFor: (key) => ({ on: (doc.constraints.followRobotMax || []).includes(key), set: (on) => setFollowMax(key, on), robotName: robots.find((item) => item.selected)?.name }), setWp, toggleTheta, setHandleLen, setHandleDir, delWp, setTarget, delTarget, setMarker, delMarker, setRange, setRangeAnchor, delRange, setConstraint, setDoc, select, setTool,
+    const inspActions = { setFollowMax, followFor: (key) => ({ on: (doc.constraints.followRobotMax || []).includes(key), set: (on) => setFollowMax(key, on), robotName: robots.find((item) => item.selected)?.name }), setWp, setWpPart, toggleTheta, setHandleLen, setHandleDir, delWp, setTarget, delTarget, setMarker, delMarker, setRange, setRangeAnchor, delRange, setConstraint, setDoc, select, setTool,
       addTargetMid, addMarkerMid, addRangeMid,
       setSegMeta, setSegmentHeadingMode, setSegmentLookAt, removeJiggle, faceWaypoint, duplicateWp, reversePath, canReversePath: reverseDistance != null && doc.waypoints.length >= 2, reorderWp, insertWp,
       setStop, setWait, setTurnInPlace, setTurnInPlaceMeta, setHeadingMode, lookAt, setPathLookAt, toggleDriveBackward, moveWpOrder,
@@ -3513,7 +3528,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       // Over the page, below the toolbar, so the Robot page does not shift.
       page === 'robot' && linkNotice && h('div', { className: 'field-notices', style: { top: 52 } }, h(FieldStatus, { notices: fieldNotices.filter(notice => notice.id === 'robot-link') })),
       page === 'robot'
-        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, ...robotActions, connection: pushController, deployTarget,
+        ? h('main', { className: 'page-main' }, h(RobotPage, { robot, setRobot, power: commandPower, unitSystem, mcpEnabled, robots, partUses: countPartUses(project.paths), ...robotActions, connection: pushController, deployTarget,
           // A focused draft commits first, so the review compares what the page shows.
           onPull: robotPull.available ? () => { if (flushProjectDraft()) robotPull.start(); } : undefined,
           fallbackHost: listed ? undefined : pushController.pairing?.endpoint?.host, agentProposal: agentProposal && agentProposal.operation === 'configureRobot' ? agentProposal : null, onApplyProposal: applyAgentProposal, onRejectProposal: rejectAgentProposal }))
