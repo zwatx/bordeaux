@@ -634,12 +634,18 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (result.editorLink) { const linked = withRobotLink(projectRef.current, result.editorLink); projectRef.current = linked; setProject(linked); }
     }, []);
 
+    // One choice at a time, and none while the saved link loads, as the project menu's disabled items already say. The
+    // native Robot menu stays enabled, and a second choice would drop the answer to a link main has already changed.
+    const robotCodeLoading = useRef(false);
+    robotCodeLoading.current = robotProjectState.status === 'loading';
     const linkRobotProject = useCallback(async () => {
+      if (robotCodeLoading.current) return;
       if (!window.bordeauxAPI || typeof window.bordeauxAPI.linkRobotProject !== 'function') {
         setRobotProjectState((current) => ({ ...current, status: 'error', error: 'Robot project linking is available in the Bordeaux desktop app.' }));
         return;
       }
       const generation = ++robotRestoreGeneration.current;
+      robotCodeLoading.current = true;
       setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {
@@ -661,7 +667,9 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
     const openRecentRobotProject = useCallback(async (id, expectedGeneration) => {
       if (!window.bordeauxAPI || typeof window.bordeauxAPI.openRecentRobotProject !== 'function') return;
       // With a generation, this restores the opened project's own saved link; without one, the user chose another.
+      if (expectedGeneration == null && robotCodeLoading.current) return;
       const generation = expectedGeneration == null ? ++robotRestoreGeneration.current : expectedGeneration;
+      robotCodeLoading.current = true;
       setRobotProjectState(choosingRobotCode);
       try {
         await persistenceQueue.enqueue(async () => {

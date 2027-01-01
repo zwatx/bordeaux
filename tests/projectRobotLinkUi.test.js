@@ -15,7 +15,7 @@ function callbacks() {
   const source = fs.readFileSync('src/renderer/app/App.jsx', 'utf8');
   const ast = ts.createSourceFile('App.jsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
   const sandbox = { useCallback: fn => fn, withRobotLink, choosingRobotCode, keepRobotCode, withRefreshFailure, persistenceQueue: createPersistenceQueue(),
-    robotRestoreGeneration: { current: 0 }, sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
+    robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: { windowEpoch: 'w', documentSessionId: 'a', targetGeneration: 1 } },
     projectRef: { current: createDemoProject() }, robotProjectState: { status: 'missing', suggestion: { id: 'proposal', name: 'Robot.lvproj' } },
     window: { bordeauxAPI: { linkRobotProject: vi.fn(), openRecentRobotProject: vi.fn(), useSuggestedRobotCode: vi.fn(), refreshRobotProject: vi.fn(), buildRobotCatalog: vi.fn() } },
     setExportError() {}, operationErrorMessage: error => error.message,

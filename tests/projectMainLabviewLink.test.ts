@@ -66,7 +66,7 @@ async function fixture() {
   for (const statement of ast.statements) {
     if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) continue;
     const call = statement.expression;
-    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:refresh", "robotProject:buildCatalog", "robotFiles:systemcoreDeployTarget", "robotFiles:save", "robotFiles:use", "robotFiles:trust"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
+    if (call.expression.getText(ast) === "handle" && ts.isStringLiteral(call.arguments[0]) && ["robotProject:restore", "robotProject:useSuggested", "robotProject:link", "robotProject:openRecent", "robotProject:refresh", "robotProject:buildCatalog", "robotFiles:systemcoreDeployTarget", "robotFiles:save", "robotFiles:use", "robotFiles:trust"].includes(call.arguments[0].text)) evaluate(statement.getText(ast));
   }
   const declaration = ast.statements.flatMap(node => ts.isVariableStatement(node) ? [...node.declarationList.declarations] : []).find(node => node.name.getText(ast) === "projectSources");
   const initializer = declaration?.initializer;
@@ -151,7 +151,7 @@ it("adopts a modeled Link selection before the queued departure saves and grants
     api: { checkpointProject, respondProjectDeparture: async (response: any) => ({ accepted: coordinator.respond(sender, response) }) },
     applySavedSource: vi.fn(), sourceFailed: vi.fn() } };
   const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode, checkpointMatch, deps,
-    persistenceQueue: queue, robotRestoreGeneration: { current: 0 }, sessionContext: { current: f.context },
+    persistenceQueue: queue, robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: f.context },
     projectRef: { current: structuredClone(initial) }, robotProjectState: { status: "unlinked" },
     window: { bordeauxAPI: { linkRobotProject: (context: unknown) => f.handlers.get("robotProject:link")!(null, context) } },
     setExportError() {}, operationErrorMessage: (error: Error) => error.message,
@@ -524,11 +524,12 @@ async function linkedRenderer() {
   const restored = await f.handlers.get("robotProject:restore")!(null, f.context);
   const text = await fs.promises.readFile("src/renderer/app/App.jsx", "utf8"), ast = ts.createSourceFile("App.jsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
   const renderer: Record<string, any> = { useCallback: (fn: any) => fn, withRobotLink, choosingRobotCode, keepRobotCode,
-    persistenceQueue: createPersistenceQueue(), robotRestoreGeneration: { current: 0 }, sessionContext: { current: f.context }, projectRef: { current: project },
+    persistenceQueue: createPersistenceQueue(), robotRestoreGeneration: { current: 0 }, robotCodeLoading: { current: false }, sessionContext: { current: f.context }, projectRef: { current: project },
     robotProjectState: { status: "unlinked" }, setExportError() {}, setProject() {}, operationErrorMessage: (error: Error) => error.message,
     window: { bordeauxAPI: { linkRobotProject: (context: unknown) => f.handlers.get("robotProject:link")!(null, context),
       openRecentRobotProject: (id: string, context: unknown) => f.handlers.get("robotProject:openRecent")!(null, id, context) } } };
-  renderer.setRobotProjectState = (value: any) => { renderer.robotProjectState = typeof value === "function" ? value(renderer.robotProjectState) : value; };
+  // As the app's render does.
+  renderer.setRobotProjectState = (value: any) => { renderer.robotProjectState = typeof value === "function" ? value(renderer.robotProjectState) : value; renderer.robotCodeLoading.current = renderer.robotProjectState.status === "loading"; };
   for (const name of ["applyRobotProjectConnection", "linkRobotProject", "openRecentRobotProject"]) {
     let declaration: ts.VariableDeclaration | undefined;
     const visit = (node: ts.Node) => { if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) declaration = node; ts.forEachChild(node, visit); };
@@ -580,4 +581,23 @@ it("says a first choice was not linked without claiming a previous one", async (
   await choose(f.root);
   expect(renderer.robotProjectState).toMatchObject({ status: "unlinked", operation: null, catalog: null });
   expect(robotLinkNotice(renderer.robotProjectState)).toEqual({ label: "Robot code not linked. Choose a folder containing a LabVIEW .lvproj file", detail: "Choose a folder containing a LabVIEW .lvproj file" });
+});
+
+it("ignores a second choice while one is loading, so both sides end on the same project", async () => {
+  const { f, renderer, choose } = await linkedRenderer();
+  const other = path.join(f.root, "Other"), file = path.join(other, "Other.lvproj"); await fs.promises.mkdir(other); await fs.promises.writeFile(file, "<Project/>");
+  f.sandbox.syncLabviewCommands = vi.fn(async (_file: string, _cache: string, catalog: unknown) => catalog);
+  await Promise.all([choose(other), renderer.linkRobotProject()]);
+  expect(f.sandbox.dialog.showOpenDialog).toHaveBeenCalledOnce();
+  expect(f.sandbox.linkedLabviewProjectFile).toBe(file);
+  expect(renderer.robotProjectState).toMatchObject({ status: "ready", catalog: { projectName: "Other" } });
+});
+
+it("leaves a saved link loading when the native menu asks for another choice", async () => {
+  const { f, renderer, restored } = await linkedRenderer();
+  renderer.setRobotProjectState({ status: "loading", operation: "scan", catalog: null, error: "", notice: "" });
+  const generation = renderer.robotRestoreGeneration.current;
+  await renderer.linkRobotProject(); await renderer.openRecentRobotProject(restored.bookmarkId);
+  expect(f.sandbox.dialog.showOpenDialog).not.toHaveBeenCalled();
+  expect(renderer.robotRestoreGeneration.current).toBe(generation);
 });
