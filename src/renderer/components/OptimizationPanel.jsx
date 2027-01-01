@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { UI } from './ui';
+import { blockedWaypoint } from './planProblems';
+import { obstacleNames } from '../lib/pathExportText';
 import { DRAWN_SHAPE_LIMIT_M, materialGainS as materialGain } from '../../core/planners/limits';
 
 const h = React.createElement;
@@ -59,10 +61,11 @@ const seedProblem = (issue) => {
 // Apply writes the chosen curve into the path; `applied` is true while the path is the one Apply just wrote.
 // `entry` is the search of this path as it is now; a search of an earlier version of the path is not shown.
 // `error` and `pending` describe the current path's own timing, never a search.
+// `collisions` are the field problems of the current path as the editor lists them: any validated route clears them.
 // `searchStatus`/`searchReason` carry the route search envelope when the worker supplies it.
 // `tab` picks the Path searches above or the separate Heading search; see HeadingTab for `heading`.
 export function OptimizationPanel({ path, paths, state, entry = null, candidate, applied, baselineTime, pending, error, recovery, mode,
-  searchStatus, searchReason, unitSystem, onStart, onStartAll, onCancel, onCompare, onApply, onUseDrawnPath, onSelectPath, onClose,
+  searchStatus, searchReason, unitSystem, onStart, onStartAll, onCancel, onCompare, onApply, onUseDrawnPath, onSelectPath, onClose, collisions = [],
   tab = 'path', onTab, heading, onFindHeadings, onApplyHeadings }) {
   // The controller runs one job at a time; only its searching entry owns progress.
   const activePathId = state.running ? Object.keys(state.paths).find((id) => state.paths[id].status === 'searching') : null;
@@ -70,6 +73,9 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
   const backgroundPath = activePathId && !searchingCurrentPath
     ? paths.find((item) => item.id === activePathId) : null;
   const search = candidate?.routeSearch;
+  const obstacles = collisions.length ? obstacleNames(collisions) : '';
+  // A placed waypoint inside an obstacle stays there on every route, so the search can't help until it moves.
+  const blocked = collisions.find((issue) => blockedWaypoint(issue, path.waypoints?.length));
   // Only the strict plan of this exact path is a baseline; a search's own baseline may differ in density.
   const normalFailed = Boolean(error);
   const normalReady = !normalFailed && Number.isFinite(baselineTime);
@@ -85,7 +91,7 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
     const gain = route && normalReady ? baselineTime - result.totalTimeS : 0;
     const improved = route && normalReady && gain >= materialGain(baselineTime) - 1e-8;
     // Without a timed drawn curve, any validated route changes feasibility; there is no percentage to report.
-    const madeFeasible = route && (preview?.routeSearch?.seedStatus === 'invalid' || (!normalReady && normalFailed));
+    const madeFeasible = route && Boolean(preview?.routeSearch?.seedStatus === 'invalid' || obstacles || (!normalReady && normalFailed));
     return { result, details, route, gain, improved, madeFeasible, newCandidate: improved || madeFeasible };
   };
   const routeOffer = describe(candidate);
@@ -106,6 +112,7 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
   // With nothing new to offer, the headline describes the route search.
   const lead = chosen || routeOffer;
   const { gain, improved, madeFeasible } = lead;
+  const addedWaypoints = (chosen?.result.routeGeometry?.knots.length || 0) - (chosen?.result.routeGeometry?.requiredPointIndices.length || 0);
   const invalidSeed = search?.seedStatus === 'invalid';
   const newCandidate = Boolean(chosen);
   // A route still waiting on Normal timing is neither a gain nor a miss yet.
@@ -131,16 +138,19 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
   };
   const problem = seedProblem(search?.seedIssue);
   const fixes = madeFeasible && !searchingCurrentPath;
-  const idle = normalFailed ? 'Find a route' : 'Find a faster route';
+  const around = `Find a way around the ${obstacles}`;
+  const idle = blocked ? `${blockedWaypoint(blocked, path.waypoints?.length)} is too close to the ${blocked.obstacle}` : obstacles ? around : normalFailed ? 'Find a route' : 'Find a faster route';
+  const change = !normalReady ? '' : Math.abs(gain) < 0.005 ? ', same time' : `, ${seconds(Math.abs(gain))} ${gain > 0 ? 'faster' : 'slower'}`;
   // A repaired route is never labeled as a plain success: say how it compares to the drawn timing.
   const outcome = searchingCurrentPath || comparing ? idle
+    : obstacles && madeFeasible ? `Clears the ${obstacles}${change}`
     : improved ? `${seconds(gain)} faster, ${(gain / baselineTime * 100).toFixed(1)}%`
     : madeFeasible ? `Fixes your path${!normalReady ? '' : gain > -0.005 ? ', same time' : `, ${seconds(-gain)} slower`}`
     : unsupported ? 'Not supported for this path'
     : entry?.status === 'canceled' ? 'Search canceled'
     : entry?.status === 'failure' ? 'Couldn’t optimize'
     : route ? 'No faster route found'
-    : noRoute ? (entry?.status === 'timeout' ? 'No route found in time' : 'No route found')
+    : noRoute ? obstacles ? 'No way around found' : (entry?.status === 'timeout' ? 'No route found in time' : 'No route found')
     : applied ? 'Applied to the path' : idle;
   const row = (label, time, value, disabled = false, note = null, hint = undefined) => h('button', {
     key: value, type: 'button', className: 'optimizer-choice', disabled, title: hint,
@@ -150,6 +160,7 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
   }, h('span', { className: 'optimizer-choice-name' }, label),
   note ? h('small', null, note) : h('b', null, seconds(time)));
   const startDisabled = state.running;
+  const deeper = Boolean(obstacles) && noRoute && entry?.deadline !== 'stress';
   const terminationLabel = terminationLabels[details?.termination || search?.termination];
   return h('section', { className: 'optimizer-panel', 'aria-label': 'Path optimization' },
     h('div', { className: 'optimizer-heading' }, h('strong', null, 'Optimize'),
@@ -171,8 +182,13 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
       path.optimizationNeedsReview && h('div', { className: 'optimizer-failure', role: 'status' },
         h('p', null, 'This saved optimization couldn’t be carried forward. Apply a new result or confirm the drawn path before exporting.'),
         h('button', { type: 'button', className: 'qbtn optimizer-recovery', onClick: onUseDrawnPath }, 'Use drawn path')),
-      reason && h('p', { className: 'optimizer-note optimizer-reason', 'aria-live': 'polite' }, reason),
-      invalidSeed && !searchingCurrentPath && h('p', { className: 'optimizer-note optimizer-reason', 'aria-live': 'polite' },
+      reason && !(obstacles && noRoute) && h('p', { className: 'optimizer-note optimizer-reason', 'aria-live': 'polite' }, reason),
+      obstacles && !searchingCurrentPath && (blocked || noRoute || newCandidate) && h('p', { className: 'optimizer-note optimizer-reason', 'aria-live': 'polite' },
+        blocked ? 'Every route goes through your waypoints, so move this one away from it first.'
+          : newCandidate ? `Apply ${addedWaypoints > 0 ? `adds ${addedWaypoints} waypoint${addedWaypoints === 1 ? '' : 's'} and ` : ''}reshapes the curve. Your waypoints, headings and stops stay. Undo brings the old curve back.`
+          : entry?.deadline === 'stress' ? `Move a waypoint away from the ${obstacles}, or add one where the robot should go, then try again.`
+          : `Search deeper, or move a waypoint away from the ${obstacles} and try again.`),
+      invalidSeed && !obstacles && !searchingCurrentPath && h('p', { className: 'optimizer-note optimizer-reason', 'aria-live': 'polite' },
         problem.text, fixes ? ` ${lead.label} ${problem.field ? 'clears' : 'fixes'} it.` : '',
         normalReady ? ' Current path timing is shown for comparison only.' : ''),
       normalFailed && h('div', { className: 'optimizer-failure', role: 'status' },
@@ -192,8 +208,8 @@ export function OptimizationPanel({ path, paths, state, entry = null, candidate,
         'Undo restores the earlier curve. Optimize again may move or remove the waypoints it added.'),
       searchingCurrentPath ? h('button', { type: 'button', className: 'optimizer-main', onClick: onCancel }, 'Cancel')
         : newCandidate ? h('button', { type: 'button', className: 'optimizer-main primary', onClick: () => onApply(chosen.value) }, `Apply ${chosen.label.toLowerCase()}`)
-        : h('button', { type: 'button', className: 'optimizer-main primary', disabled: startDisabled, onClick: () => onStart('common') },
-          applied ? 'Optimize again' : entry ? 'Try again' : 'Optimize'),
+        : h('button', { type: 'button', className: 'optimizer-main primary', disabled: startDisabled || Boolean(blocked), onClick: () => onStart(deeper ? 'stress' : 'common') },
+          deeper ? 'Search deeper' : applied ? 'Optimize again' : entry ? 'Try again' : 'Optimize'),
       h('p', { className: 'optimizer-note optimizer-task' },
         offers.length > 1 ? 'Both keep waypoints, headings and stops. Same shape also keeps your tangents.'
           : offers[0]?.value === 'shape' ? 'Same shape keeps waypoints, headings, stops and your tangents.'

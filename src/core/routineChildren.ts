@@ -1,5 +1,5 @@
 import { createRoutineNodeId } from "./project/ids";
-import type { RoutineNode } from './types';
+import type { AutonomousRoutine, RoutineNode } from './types';
 
 export type RoutineListRef =
   | { kind: 'root' }
@@ -28,6 +28,18 @@ export function routineChildLists(node: RoutineNode): RoutineChildList[] {
   return node.type === 'function' ? (node.outputBranch?.routes || []).map(route => ({
     ref: { kind: 'output', nodeId: node.id, routeId: route.id } as RoutineListRef, nodes: route.nodes, label: route.label,
   })) : [];
+}
+
+/** Every path a routine can follow, including the fallback of a generated one. */
+export function routinePathIds(routine: Pick<AutonomousRoutine, "nodes"> | undefined): Set<string> {
+  const ids = new Set<string>(), pending: RoutineNode[][] = [routine?.nodes ?? []];
+  while (pending.length) {
+    for (const node of pending.pop()!) {
+      if (node.type === "path" && typeof node.ref === "string") ids.add(node.ref);
+      for (const list of routineChildLists(node)) pending.push(list.nodes);
+    }
+  }
+  return ids;
 }
 
 /** Reassigns IDs in a copied tree, including references to steps within the copy. */

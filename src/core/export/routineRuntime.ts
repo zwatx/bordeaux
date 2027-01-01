@@ -7,6 +7,7 @@ import { routineRequiresMotionRuntime } from '../project/routineSchema';
 import { isRoutineMotion, parallelDriveConflict, PARALLEL_DRIVE_ERRORS, pathsAfterRuntimeMotion, ROUTINE_MOTION_TIMEOUT } from '../routineMotion';
 import { parseRoutineCapabilities, ROUTINE_CAPABILITIES_REQUIRED, type RoutineCapabilities } from '../routineCapabilities';
 import { exportedInvocation } from '../markerCommands';
+import { exportCollisions, pathExportFailure, type PathCollisions } from './pathExports';
 import { binaryFileName, buildRobotBinary, encodeBdxArgument, type BinaryBindings } from './robotBinary';
 
 export const ROUTINE_RUNTIME_SCHEMA = 'bordeaux-routine-runtime/1';
@@ -47,7 +48,9 @@ export interface RoutineRuntimeBindings {
   commands: Record<string, Omit<RuntimeCommand, 'inputs'> & { inputs: RuntimeScalar[] }>;
   definitionJson: string;
 }
-export interface BuiltRoutineRuntime { bytes: Uint8Array; sha256: string; name: string; fileName: string; pathCount: number; nodeCount: number; commandCount: number; document: RoutineRuntimeDocument }
+export interface BuiltRoutineRuntime { bytes: Uint8Array; sha256: string; name: string; fileName: string; pathCount: number; nodeCount: number; commandCount: number; document: RoutineRuntimeDocument;
+  /** What its paths hit. The routine still exports; the user decides. */
+  collisions: PathCollisions[] }
 const boundedText = (value: string, label: string) => {
   if (typeof value !== 'string' || !value.trim() || value.includes('\0') || utf8ByteLength(value) > 1024) throw new Error(`${label} must be nonempty text of at most 1024 UTF-8 bytes`);
 };
@@ -195,12 +198,21 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
     catalogHash: sha256Hex(bindings.definitionJson), root: routine.nodes.length ? 0 : -1,
     nodes: [], paths: [], commands: [], comparisons: [], ...(motionRuntime ? { motion: [] } : {}) };
   const pathIndices = new Map<string, number>();
+  const collisions: PathCollisions[] = [];
   let sampleCount = 0;
   for (const id of selectedPaths) {
     const paths = project.paths.filter(item => item.id === id);
     if (paths.length !== 1) throw new Error('Routine path is missing or ambiguous');
     if (paths[0].markers.some(marker => marker.invocation || marker.commandGroup)) throw new Error(`${paths[0].name}: move path marker commands into routine command steps before exporting a routine; embedded path commands do not yet support routine cancellation`);
-    const built = buildRobotBinary(project, { kind: 'path', id }, bindings.binary);
+    let built: ReturnType<typeof buildRobotBinary>;
+    try { built = buildRobotBinary(project, { kind: 'path', id }, bindings.binary); }
+    catch (error) {
+      // A routine without one of its paths would do something else on the robot, so it isn't exported at all.
+      const { issue, reason } = pathExportFailure(project, paths[0], error);
+      throw new Error(`It uses ${paths[0].name}, which can't be exported yet: ${issue?.message ?? reason}`);
+    }
+    const hits = exportCollisions(project, paths[0], built);
+    if (hits.length) collisions.push({ id, name: paths[0].name, issues: hits });
     if (built.sampleCount > 4096 || (sampleCount += built.sampleCount) > 16384) throw new Error('Runtime routine paths support at most 4096 samples per path and 16384 samples total');
     pathIndices.set(id, document.paths.length);
     document.paths.push({ name: built.name, sha256: built.sha256, bdxHex: hex(built.bytes) });
@@ -288,5 +300,5 @@ export function buildRoutineRuntime(source: BordeauxProject, routineId: string, 
   const bytes = utf8Bytes(JSON.stringify(document));
   if (bytes.length > MAX_ROUTINE_BYTES) throw new Error('Routine exceeds the 16 MiB runtime file limit');
   return { bytes, sha256: sha256Hex(bytes), document, name: routine.name,
-    fileName: binaryFileName(routine.name).replace(/\.bdx$/, '.bdr'), pathCount: document.paths.length, nodeCount: document.nodes.length, commandCount: document.commands.length };
+    fileName: binaryFileName(routine.name).replace(/\.bdx$/, '.bdr'), pathCount: document.paths.length, nodeCount: document.nodes.length, commandCount: document.commands.length, collisions };
 }

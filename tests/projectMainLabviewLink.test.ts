@@ -23,6 +23,7 @@ import { autosaveProjectFolder, openProjectFolder, projectWorkspacePath } from "
 import { loadProjectSelection } from "../src/electron/projectOpening";
 import { projectWriteFactFromMessage } from "../src/core/project/writeErrors";
 import { projectCommandIds } from "../src/electron/usedCommands";
+import { pathsToExport } from "../src/core/export/pathExports";
 
 const practiceEndpoint = { target: "systemcore", host: "practice.local", port: 22, directory: "/home/systemcore/paths" } as const;
 const matchEndpoint = { ...practiceEndpoint, host: "match.local" };
@@ -35,6 +36,7 @@ async function fixture() {
   let context = { windowEpoch: randomUUID(), documentSessionId: randomUUID(), targetGeneration: 1 };
   const handlers = new Map<string, (...args: any[]) => any>();
   const sandbox: Record<string, any> = {
+    pathsToExport,
     ...links, ...bookmarks, ...deploy, fs, path, createHash, randomUUID, console, Error, Object,
     process: { platform: "win32" },
     resolveLabviewProject, statLabviewLocalPath, robotCatalogSemanticSignature, LABVIEW_CATALOG_SOURCE, sameProjectContext,

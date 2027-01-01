@@ -8,9 +8,11 @@ export function orderNotices(notices) {
   return [...notices.filter((notice) => notice.error), ...notices.filter((notice) => !notice.error)];
 }
 
+/** How a notice leaves by itself: a confirmation's own action, or `onExpire` for a warning whose action is a real choice. */
+const expiry = (notice) => isConfirmation(notice) ? notice.action.onClick : notice.onExpire;
 /** Ordinary success that expires on its own (an export). Its action is how it retires, not a choice to offer. */
 export function isConfirmation(notice) {
-  return !notice.error && notice.autoDismissMs > 0 && typeof notice.action?.onClick === 'function';
+  return !notice.error && !notice.onExpire && notice.autoDismissMs > 0 && typeof notice.action?.onClick === 'function';
 }
 
 export function FieldStatus({ notices }) {
@@ -50,14 +52,14 @@ function VisibleFieldStatus({ notices }) {
   // Where keyboard focus came from, so an action that retires its own notice does not drop focus to the page.
   const origin = React.useRef(null);
   const [interaction, setInteraction] = React.useState({ pointer: false, focus: false, expanded: false });
-  const transient = notices.find(isConfirmation);
+  const transient = notices.find(expiry);
   React.useLayoutEffect(() => { latest.current = notices; });
   React.useEffect(() => {
     if (!transient || interaction.pointer || interaction.focus || interaction.expanded) return;
     const timer = setTimeout(() => {
       // An old export must never dismiss its replacement or steal keyboard focus.
       const current = latest.current.find((notice) => notice.id === transient.id && notice.dismissKey === transient.dismissKey);
-      if (current && !root.current?.matches(':hover') && !root.current?.contains(document.activeElement) && !root.current?.querySelector('details[open]')) current.action.onClick();
+      if (current && !root.current?.matches(':hover') && !root.current?.contains(document.activeElement) && !root.current?.querySelector('details[open]')) expiry(current)?.();
     }, transient.autoDismissMs);
     return () => clearTimeout(timer);
   }, [transient?.id, transient?.dismissKey, transient?.autoDismissMs, interaction]);

@@ -25,8 +25,9 @@ export function trajectoryEnds(trajectory) {
   return { start: pose(samples[0]), end: pose(samples[samples.length - 1]) };
 }
 
-/** The library's duration entry for an outcome: its time, and its end poses when the outcome carries them. */
+/** The library's duration entry for an outcome: its time, its end poses when the outcome carries them, and what it hits. */
 export function durationResult(outcome) {
-  if (outcome.status === 'ready') return { status: 'ready', seconds: outcome.seconds, ends: outcome.ends ?? trajectoryEnds(outcome.value?.finalTrajectory) };
+  if (outcome.status === 'ready') return { status: 'ready', seconds: outcome.seconds, ends: outcome.ends ?? trajectoryEnds(outcome.value?.finalTrajectory),
+    ...(outcome.collisions?.length ? { collisions: outcome.collisions } : {}) };
   return outcome.status === 'error' ? { status: 'error', message: outcome.message } : { status: 'pending' };
 }

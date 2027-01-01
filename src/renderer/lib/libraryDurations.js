@@ -1,4 +1,5 @@
 import { pathPlanningKey } from "../../core/planners/planningKey";
+import { fieldCollisionIssues } from "../../core/planners/fieldCollision";
 import { durationResult, finalPlanningOutcome } from "./finalPlanningResult";
 
 // Agent-only strategy notes never change a trajectory. Everything else in the
@@ -34,7 +35,8 @@ export function createLibraryDurations(planner) {
     request.promise.then((result) => {
       if (running !== job || entries.get(entry.id) !== entry) return;
       running = null;
-      entry.result = durationResult(finalPlanningOutcome(result));
+      const outcome = finalPlanningOutcome(result);
+      entry.result = durationResult({ ...outcome, collisions: fieldCollisionIssues(entry, outcome.value?.finalTrajectory?.samples) });
       publish();
       advance();
     });

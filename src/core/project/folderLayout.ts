@@ -30,6 +30,8 @@ export interface FolderState {
   pendingFiles?: Record<string, string>;
   generatedFiles?: Record<string, string>;
   pendingGeneratedFiles?: Record<string, string>;
+  /** The path each generated file holds, by the file's SHA-256. Only the web host needs it: it can't read those files back. */
+  generatedPaths?: Record<string, string>;
   /** `path:<id>`, `routine:<id>` or `robot:<id>` to its file, so a rename can keep the same file. */
   documentFiles?: Record<string, string>;
   legacyProjectMirror?: { file: string; hash: string };
