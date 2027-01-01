@@ -6,6 +6,7 @@ import { createDemoProject } from "../src/core/project/defaults";
 import { editablePath } from "../src/renderer/lib/editablePath";
 import { facingOffsetDeg, reorderWaypoint, setWaypointFacing } from "../src/renderer/lib/pathEditing";
 import { createUndoHistory, linkedPathIds, pathScope, withLibraryFields } from "../src/renderer/lib/undoHistory";
+import { PathLinks } from "../src/renderer/lib/pathLinks";
 import fs from "node:fs/promises";
 import vm from "node:vm";
 import ts from "typescript";
@@ -539,7 +540,7 @@ it.each(["wp", "seg", "em"])("Undo and Redo a waypoint reorder without moving a 
   const docRef = { current: path }, sel = { kind: "wp", idx: 0 };
   const deps = { docRef, projectRef: { current: project }, editablePath, withLibraryFields, sel,
     setSel: value => Object.assign(sel, value), select: (type, idx) => Object.assign(sel, { kind: type, idx }),
-    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, reorderWaypoint, recordUndo: history.record };
+    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, PathLinks, reorderWaypoint, recordUndo: history.record };
   deps.beginHistory = await callback(app, "beginHistory", deps);
   deps.commit = await callback(app, "commit", deps);
   const move = await callback(app, "moveWpOrder", deps), restore = await callback(app, "applyUndoEntry", deps);
@@ -562,7 +563,7 @@ it("clears a waypoint selection when Undo turns a reversed path back", async () 
   const writeDoc = next => { project.paths[0] = next; docRef.current = next; };
   const docRef = { current: path }, sel = { kind: "wp", idx: 0 };
   const deps = { docRef, projectRef: { current: project }, editablePath, withLibraryFields, sel, setSel: value => Object.assign(sel, value),
-    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, recordUndo: history.record,
+    cancelEdit() {}, writeDoc, writeEdit: writeDoc, pathScope, linkedPathIds, PathLinks, recordUndo: history.record,
     reverseDistance: 1, reversePathDraft: draft => { draft.waypoints.reverse(); }, PM: { reversePathAnchors: draft => draft } };
   deps.beginHistory = await callback(app, "beginHistory", deps);
   deps.commit = await callback(app, "commit", deps);

@@ -3,7 +3,7 @@ import { featureFraction, remapWaypointRange } from "../../core/math/pathRanges"
 import { waypointHeadingSemantics } from "../../core/math/waypointHeading";
 import { deriveHeadingGeometry } from "../../core/math/pm";
 import { clampWorldPoint, clone } from "../../core/project/defaults";
-import { shiftPlacement, waypointPoint } from "../../core/project/partPlacement";
+import { waypointPoint } from "../../core/project/partPlacement";
 import { alignedWaypointHandles } from "../../core/project/waypointHandles";
 import { keepLookAt, pathLookAt } from "./pathLookAt";
 import type { ControlPoint, PathDoc, RotationDirection, Waypoint } from "../../core/types";
@@ -96,10 +96,11 @@ function clearStartTurn(path: PathDoc): void {
 export function moveWaypointTo(path: PathDoc, index: number, point: ControlPoint): PathDoc {
   const waypoint = path.waypoints[index];
   if (!waypoint) return path;
-  const from = waypointPoint(waypoint), next = clampWorldPoint(point), dx = next.x - from.x, dy = next.y - from.y;
-  shiftPlacement(waypoint, dx, dy);
-  if (waypoint.place) { waypoint.x += dx; waypoint.y += dy; }
-  else { waypoint.x = next.x; waypoint.y = next.y; }
+  const from = waypointPoint(waypoint), next = clampWorldPoint(point);
+  const center = waypoint.place ? clampWorldPoint({ x: waypoint.x + next.x - from.x, y: waypoint.y + next.y - from.y }) : next;
+  const dx = center.x - waypoint.x, dy = center.y - waypoint.y;
+  if (waypoint.place) waypoint.place = { ...waypoint.place, point: next };
+  waypoint.x = center.x; waypoint.y = center.y;
   if (waypoint.prevC) { waypoint.prevC.x += dx; waypoint.prevC.y += dy; }
   if (waypoint.nextC) { waypoint.nextC.x += dx; waypoint.nextC.y += dy; }
   return path;

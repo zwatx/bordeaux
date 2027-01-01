@@ -1208,15 +1208,15 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       );
     }, [libraryDurations, project.paths, robot, project.field, plannerId, doc, planningKey, selectedOutcome]);
 
-    const writeDoc = useCallback((nd) => {
-      setProject((pr) => replaceEditedPath(pr, nd));
+    const writeDoc = useCallback((nd, partPoints) => {
+      setProject((pr) => replaceEditedPath(pr, nd, partPoints));
     }, []);
     // An edit, unlike Undo, Redo or Apply, also settles which waypoints still count as added by Optimize.
     const writeEdit = useCallback((nd) => writeDoc(settleOptimizerWaypoints(docRef.current, nd)), [writeDoc]);
     // Writing a path re-syncs linked positions, so its entry also touches every linked path.
     const beginHistory = useCallback((waypointOrderChanged = false) => {
       const path = docRef.current;
-      recordUndo({ scope: pathScope(path.id), touches: linkedPathIds(projectRef.current, path.id).map(pathScope), kind: 'path', path: editablePath(path), waypointOrderChanged });
+      recordUndo({ scope: pathScope(path.id), touches: linkedPathIds(projectRef.current, path.id).map(pathScope), kind: 'path', path: editablePath(path), partPoints: PathLinks.linkedPartPoints(projectRef.current, path.id), waypointOrderChanged });
     }, [recordUndo]);
     const beginEdit = useCallback(() => {
       if (editStore.getSnapshot()) return;
@@ -1297,12 +1297,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       if (entry.kind === 'path') {
         const path = current.paths.find((candidate) => candidate.id === entry.path.id);
         if (!path) return null;
-        writeDoc(withLibraryFields(entry.path, path));
+        writeDoc(withLibraryFields(entry.path, path), entry.partPoints);
         // Positional selections can point to another item after insertion, removal or waypoint reorder.
         const list = { wp: 'waypoints', seg: 'waypoints', rt: 'targets', em: 'markers', cr: 'ranges' }[sel.kind];
         if (list && path.id === docRef.current?.id && ((path[list] || []).length !== (entry.path[list] || []).length
           || (list === 'waypoints' && entry.waypointOrderChanged))) setSel({ kind: null, idx: -1 });
-        return { ...entry, path: editablePath(path) };
+        return { ...entry, path: editablePath(path), partPoints: PathLinks.linkedPartPoints(current, path.id) };
       }
       if (entry.kind === 'routines') {
         // Restored synchronously, as commits are, so a second history step before render inverts this state;
@@ -3656,12 +3656,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
 
 // Pointer callbacks can finish after selection changes. The edited document's
 // identity determines its destination, regardless of a callback's selected index.
-function replaceEditedPath(project, edited) {
+function replaceEditedPath(project, edited, partPoints) {
   const index = project.paths.findIndex((item) => item.id === edited.id);
   if (index < 0) return project;
   const paths = project.paths.slice(), before = paths[index];
   paths[index] = edited;
-  return PathLinks.sync({ ...project, paths }, edited.id, before);
+  return PathLinks.sync({ ...project, paths }, edited.id, before, partPoints);
 }
 
 export { App, AppErrorBoundary, replaceEditedPath, agentProposalMatchesPublishedContext, agentProposalPreviewResult, canApplyAgentProposalCandidate, currentPathLength, duplicatePathForLibrary, requestWaypointPreview, selectedAgentProposalPreview, stableRoutineOverlay, waypointPreviewResult };

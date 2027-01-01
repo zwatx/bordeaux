@@ -1,16 +1,18 @@
-import { placeProjectWaypoints, shiftPlacement, usesPlacement } from '../../core/project/partPlacement';
+import { clampWorldPoint } from '../../core/math/fieldBounds';
+import { placeProjectWaypoints, usesPlacement } from '../../core/project/partPlacement';
 
 // Project-local shared positions. Heading and tangent geometry belong to each waypoint.
   const positionChanged = (before, after) => !!before && !!after && (before.x !== after.x || before.y !== after.y);
 
   // Worked-out positions carry rounding, which must not count as a move.
   const moves = (before, after) => Math.hypot(before.x - after.x, before.y - after.y) > 1e-9;
+  const movesPoint = (waypoint, goal) => !!waypoint.place && moves(waypoint.place.point, goal.place.point);
 
-  // Retain the existing API name for endpoint-link callers; only position is shared.
+  // Retain the existing API name for endpoint-link callers; only position is shared, and with it a placed part's point.
   function copyPose(target, source) {
     const next = { ...target }, dx = source.x - target.x, dy = source.y - target.y;
     next.x = source.x; next.y = source.y;
-    shiftPlacement(next, dx, dy);
+    if (next.place && source.place) next.place = { ...next.place, point: source.place.point };
     if (next.prevC) next.prevC = { x: next.prevC.x + dx, y: next.prevC.y + dy };
     if (next.nextC) next.nextC = { x: next.nextC.x + dx, y: next.nextC.y + dy };
     return next;
@@ -48,14 +50,14 @@ import { placeProjectWaypoints, shiftPlacement, usesPlacement } from '../../core
   }
 
   /**
-   * Where each member of a connected set goes when one of them puts a robot part on a point. Every such member shares
-   * the point, and keeps its own part and heading. The others share the robot position of the set's lead.
+   * Where each member of a connected set goes when one of them, `lead`, puts a robot part on a point. Every such member
+   * shares the point, and keeps its own part and heading. The others share the robot position of the lead. Both stay on
+   * the field, so moving a waypoint stops where the part's point would leave it.
    */
-  function placedPositions(graph, keys, source) {
-    const lead = placedLead(graph, keys).waypoint;
-    const point = source.place ? source.place.point
-      : { x: lead.place.point.x + source.x - lead.x, y: lead.place.point.y + source.y - lead.y };
-    const at = (waypoint) => ({ x: waypoint.x + point.x - waypoint.place.point.x, y: waypoint.y + point.y - waypoint.place.point.y });
+  function placedPositions(graph, keys, lead, source) {
+    const point = clampWorldPoint(source.place ? source.place.point
+      : { x: lead.place.point.x + source.x - lead.x, y: lead.place.point.y + source.y - lead.y });
+    const at = (waypoint) => ({ ...clampWorldPoint({ x: waypoint.x + point.x - waypoint.place.point.x, y: waypoint.y + point.y - waypoint.place.point.y }), place: { point } });
     return new Map([...keys].map((key) => {
       const { waypoint } = graph.members.get(key);
       return [key, at(waypoint.place ? waypoint : lead)];
@@ -69,7 +71,7 @@ import { placeProjectWaypoints, shiftPlacement, usesPlacement } from '../../core
     for (const { key, position } of seeds) {
       const queue = [key];
       const keys = placing && !visited.has(key) && graph.members.has(key) ? connectedKeys(graph, [key]) : null;
-      const positions = keys && placedLead(graph, keys) ? placedPositions(graph, keys, position) : null;
+      const lead = keys && placedLead(graph, keys), positions = lead ? placedPositions(graph, keys, lead.waypoint, position) : null;
       for (let cursor = 0; cursor < queue.length; cursor += 1) {
         const current = queue[cursor];
         if (visited.has(current)) continue;
@@ -77,7 +79,7 @@ import { placeProjectWaypoints, shiftPlacement, usesPlacement } from '../../core
         visited.add(current);
         const { pi, wi } = member;
         const goal = positions?.get(current) || position;
-        if (positions ? moves(paths[pi].waypoints[wi], goal) : positionChanged(paths[pi].waypoints[wi], goal)) {
+        if (positions ? moves(paths[pi].waypoints[wi], goal) || movesPoint(paths[pi].waypoints[wi], goal) : positionChanged(paths[pi].waypoints[wi], goal)) {
           if (!copiedPaths.has(pi)) { paths[pi] = { ...paths[pi], waypoints: paths[pi].waypoints.slice() }; copiedPaths.add(pi); }
           paths[pi].waypoints[wi] = copyPose(paths[pi].waypoints[wi], goal);
         }
@@ -127,10 +129,25 @@ import { placeProjectWaypoints, shiftPlacement, usesPlacement } from '../../core
     return groups;
   }
 
-  function sync(project, changedId, before) {
+  /**
+   * The points robot parts are on elsewhere, for each waypoint of a path linked to one, as [index, point]. History keeps
+   * them, because such a waypoint's own position is only right for the robot and headings of its time.
+   */
+  function linkedPartPoints(project, pathId) {
+    if (!project.paths.some(usesPlacement)) return [];
+    const pi = project.paths.findIndex((path) => path.id === pathId), graph = positionGraph(project);
+    return (project.paths[pi]?.waypoints || []).flatMap((waypoint, wi) => {
+      const lead = waypoint.place ? null : placedLead(graph, connectedKeys(graph, [pi + ':' + wi]));
+      return lead ? [[wi, lead.waypoint.place.point]] : [];
+    });
+  }
+
+  /** `points`, from linkedPartPoints when the path was last like this, puts linked parts back on those points. */
+  function sync(project, changedId, before, points = []) {
     const pi = project.paths.findIndex((path) => path.id === changedId);
     if (pi < 0 || !before) return project;
-    const current = project.paths[pi], seeds = [];
+    const current = project.paths[pi];
+    const seeds = points.filter(([index]) => current.waypoints[index]).map(([index, point]) => ({ key: pi + ':' + index, position: { ...current.waypoints[index], place: { point } } }));
     const add = (index, position) => seeds.push({ key: pi + ':' + index, position });
     for (const [oldIndex, newIndex] of [[0, 0], [before.waypoints.length - 1, current.waypoints.length - 1]]) {
       if (positionChanged(before.waypoints[oldIndex], current.waypoints[newIndex])) add(newIndex, current.waypoints[newIndex]);
@@ -288,4 +305,4 @@ function nameNewSharedPoint(project, pathId, index) {
   return { ...project, paths };
 }
 
-export const PathLinks = { copyPose, sync, settle, linkedPartPoint, reconcile, linkPosition, unlinkPosition, positionMembers, positionComponents, waypointName, linkChoices, nameNewSharedPoint };
+export const PathLinks = { copyPose, sync, settle, linkedPartPoint, linkedPartPoints, reconcile, linkPosition, unlinkPosition, positionMembers, positionComponents, waypointName, linkChoices, nameNewSharedPoint };

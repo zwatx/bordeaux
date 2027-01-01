@@ -8,9 +8,12 @@ import { PathLinks } from '../src/renderer/lib/pathLinks';
 import { robotFileChanges } from '../src/renderer/lib/robotFileReview';
 import { flipRoutine } from '../src/renderer/lib/routineFlip';
 import { blankPath, buildWaypoints, createDemoProject } from '../src/core/project/defaults';
+import { encodeProjectFile } from '../src/core/project/fileFormat';
 import { robotFileContents, parseRobotFile } from '../src/core/project/robotFile';
 import { countPartUses, partOnField, placeWaypoints, setWaypointPart } from '../src/core/project/partPlacement';
+import { FIELD_X_MAX, FIELD_X_MIN } from '../src/core/math/fieldBounds';
 import { updatePart } from '../src/core/robotParts';
+import { validateProject } from '../src/core/validation';
 
 const CLAW = { id: 'part_claw', name: 'Claw', centerM: { x: 0.45, y: 0.2 } };
 const SPOT = { x: 0.1, y: 1.9 };
@@ -18,7 +21,7 @@ const robot = { ...createDemoProject().robot, parts: [CLAW] };
 const path = (id = 'a') => ({ ...blankPath(id), id, headingMode: 'targets', waypoints: buildWaypoints([
   { x: -1.5, y: 1.3, theta: 0 }, { x: -0.1, y: 1.5, theta: 30, thetaOn: true }, { x: 0.7, y: 1, theta: -20, thetaOn: true }, { x: 1.5, y: 1.3, theta: 0 }]) });
 const placed = (id, index = 1, point = SPOT) => setWaypointPart(path(id), index, CLAW.id, robot, point);
-const project = (...paths) => ({ ...createDemoProject(), robot, paths, pathLinks: [], routines: [] });
+const project = (...paths) => ({ ...createDemoProject(), robot, paths, pathLinks: [], routines: [], activeRoutineId: undefined, editor: { activePathId: paths[0].id } });
 /** How far each placed part is from its point, for headings set at their waypoint. */
 const misses = (doc, on = robot) => doc.waypoints.filter((waypoint) => waypoint.place).map((waypoint) => {
   const at = partOnField(waypoint, waypoint.theta * Math.PI / 180, on.parts.find((part) => part.id === waypoint.place.part).centerM);
@@ -32,6 +35,14 @@ describe('editing the path', () => {
     const after = settled(moveWaypointTo(structuredClone(before), 1, { x: 0.4, y: 2.3 }));
     expect(after.waypoints[1].place.point).toEqual({ x: expect.closeTo(0.4, 9), y: expect.closeTo(2.3, 9) });
     expect(after.waypoints[1].x - robotBefore.x).toBeCloseTo(0.3, 6);
+  });
+
+  it('stays savable when a part this robot lacks is dragged to the edge of the field', () => {
+    const bare = { ...robot, parts: undefined }, doc = placed();
+    doc.waypoints[1].theta = 0;
+    const after = moveWaypointTo(placeWaypoints(doc, robot), 1, { x: -8.25, y: 1 });
+    expect(after.waypoints[1].x).toBeGreaterThanOrEqual(FIELD_X_MIN);
+    expect(validateProject(encodeProjectFile({ ...project(after), robot: bare }).project).ok).toBe(true);
   });
 
   it('keeps every point when another waypoint is added, moved, removed or put in another order', () => {
@@ -75,6 +86,8 @@ describe('changing the robot', () => {
 });
 
 describe('linked waypoints', () => {
+  // What the app does when a path is edited, or put back by Undo with the points it kept.
+  const replaceEditedPath = (value, doc, points) => PathLinks.sync({ ...value, paths: value.paths.map((item) => item.id === doc.id ? doc : item) }, doc.id, value.paths.find((item) => item.id === doc.id), points);
   const link = (doc, index) => ({ ...doc, waypoints: doc.waypoints.map((waypoint, at) => at === index ? { ...waypoint, positionLink: 'station' } : waypoint) });
 
   it('keeps an ordinary linked waypoint where the robot is, and follows it when the point moves', () => {
@@ -96,6 +109,34 @@ describe('linked waypoints', () => {
     expect(after.paths[1].waypoints[2].place.point).toEqual(after.paths[0].waypoints[1].place.point);
     expect(after.paths[1].waypoints[2].x).not.toBeCloseTo(after.paths[0].waypoints[1].x, 1);
     expect(PathLinks.linkedPartPoint(after, 'b', 2)).toEqual(SPOT);
+  });
+
+  it('stops a drag where the linked part would leave the field, so the project still saves', () => {
+    const start = PathLinks.settle(project(link(placed('a'), 1), link(path('b'), 2)));
+    start.paths[0].waypoints[1].theta = 0;
+    const settledStart = PathLinks.settle(start), dragged = moveWaypointTo(structuredClone(settledStart.paths[1]), 2, { x: 8.2, y: 1 });
+    const after = PathLinks.settle(PathLinks.sync({ ...settledStart, paths: [settledStart.paths[0], dragged] }, 'b', settledStart.paths[1]));
+    expect(after.paths[0].waypoints[1].place.point.x).toBe(FIELD_X_MAX);
+    expect(misses(after.paths[0])[0]).toBeLessThan(1e-6);
+    expect(validateProject(encodeProjectFile(after).project).ok).toBe(true);
+  });
+
+  it('undoes an edit made before the robot changed without moving the linked point', () => {
+    const start = PathLinks.settle(project(link(placed('a'), 1), link(path('b'), 2)));
+    const points = PathLinks.linkedPartPoints(start, 'b');
+    expect(points).toEqual([[2, SPOT]]);
+    const turned = { ...start.paths[1], waypoints: start.paths[1].waypoints.map((waypoint, index) => index === 1 ? { ...waypoint, theta: 70 } : waypoint) };
+    const longer = PathLinks.settle({ ...start, paths: [start.paths[0], turned], robot: updatePart(robot, CLAW.id, { centerM: { x: 0.8, y: 0.2 } }) });
+    const undone = PathLinks.settle(replaceEditedPath(longer, start.paths[1], points));
+    expect(undone.paths[1].waypoints[1].theta).toBe(30);
+    expect(undone.paths[0].waypoints[1].place.point).toEqual(SPOT);
+    expect(undone.paths[1].waypoints[2].x).toBeCloseTo(undone.paths[0].waypoints[1].x, 6);
+    expect(undone.paths[0].waypoints[1].x).toBeCloseTo(longer.paths[0].waypoints[1].x, 6);
+
+    // Undoing a move of the point itself still brings the point back.
+    const moved = PathLinks.settle(replaceEditedPath(longer, moveWaypointTo(structuredClone(longer.paths[1]), 2, { x: 1, y: 2 })));
+    expect(moved.paths[0].waypoints[1].place.point).not.toEqual(SPOT);
+    expect(PathLinks.settle(replaceEditedPath(moved, longer.paths[1], points)).paths[0].waypoints[1].place.point).toEqual(SPOT);
   });
 
   it('does nothing at all without a placed part', () => {
