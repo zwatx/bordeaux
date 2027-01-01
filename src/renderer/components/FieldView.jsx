@@ -1071,12 +1071,9 @@ import { sample as sampleGeometry } from '../../core/math/geometry';
         if (!waypoint) return 0;
         if (waypointTangent(index)) return tanDeg(index);
         if (waypointTracksPoint(index)) {
-          const segment = Math.min(index, Math.max(0, doc.waypoints.length - 2));
-          const target = doc.waypoints[segment] && doc.waypoints[segment].segmentLookAt;
-          if (target) {
-            const dx = target.x - waypoint.x, dy = target.y - waypoint.y;
-            if (Math.hypot(dx, dy) > 1e-6) return Math.atan2(dy, dx) * 180 / Math.PI;
-          }
+          // The planned heading, which turns past a point the robot drives over.
+          const heading = M.head?.[derived.wpIdx?.[index]];
+          if (Number.isFinite(heading)) return heading * 180 / Math.PI;
         }
         return waypoint.theta || 0;
       };

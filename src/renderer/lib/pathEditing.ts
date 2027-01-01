@@ -120,7 +120,7 @@ export function removeWaypoint(path: PathDoc, index: number): PathDoc {
 }
 
 export function duplicateWaypoint(path: EditablePath, index: number): EditablePath {
-  const oldCount = path.waypoints.length, aim = pathLookAt(path);
+  const oldCount = path.waypoints.length, aim = pathLookAt(path), oldEnd = path.waypoints[oldCount - 1];
   const src = clone(path.waypoints[index]);
   delete src.headingTransition;
   delete src.positionName;
@@ -132,7 +132,7 @@ export function duplicateWaypoint(path: EditablePath, index: number): EditablePa
   remapWaypointRanges(path, Array.from({ length: oldCount }, (_, oldIndex) => oldIndex <= index ? oldIndex : oldIndex + 1));
   const hd = autoHandles(path.waypoints, index + 1); src.prevC = hd.prevC; src.nextC = hd.nextC;
   path.waypoints[0].thetaOn = true; path.waypoints[path.waypoints.length - 1].thetaOn = true;
-  keepLookAt(path, aim);
+  keepLookAt(path, aim, oldEnd);
   path._selAfter = index + 1; return path;
 }
 
@@ -256,7 +256,7 @@ export function reorderWaypoint(path: EditablePath, from: number, to: number): E
   delete w[0].headingTransition;
   delete w[w.length - 1].headingTransition;
   remapWaypointRanges(path, indexMap);
+  keepLookAt(path, aim, lastWaypoint);
   clearStartTurn(path);
-  keepLookAt(path, aim);
   w[0].thetaOn = true; w[w.length - 1].thetaOn = true; path._selAfter = to; return path;
 }

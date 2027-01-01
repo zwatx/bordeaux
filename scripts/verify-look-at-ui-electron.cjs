@@ -187,13 +187,26 @@ app.whenReady().then(async () => {
 
     // Over the path the plan stays valid and Problems explains it.
     const waypoint = saved.paths[0].waypoints[2];
-    await dragField(HUB, { x: waypoint.x + 0.02, y: waypoint.y - 0.12 }); await planned();
+    await dragField(HUB, waypoint); await planned();
     await wait(() => evaluate(() => Boolean(document.querySelector('[data-problems-control],.field-issue-badge'))), 'problem shown');
     await click('.field-issue-badge');
     await wait(() => has('Drives over the point it looks at'), 'the problem is explained');
     await snapshot('8-over-the-point');
     console.log('PASS driving over the point plans and is explained');
-    await key('Escape'); await undo(); await planned();
+    // On a waypoint, the waypoint is on top and the rest of the mark around it still belongs to the point.
+    await key('Escape');
+    const around = await evaluate((index) => {
+      const box = document.querySelector(`rect[data-role="wp"][data-idx="${index}"]`).getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+      const spots = Array.from({ length: 16 }, (_, turn) => ({ x: Math.round(x + 12 * Math.cos(turn * Math.PI / 8)), y: Math.round(y + 12 * Math.sin(turn * Math.PI / 8)) }));
+      return spots.filter((spot) => document.elementFromPoint(spot.x, spot.y)?.getAttribute('data-role') === 'aim');
+    }, 2);
+    assert.ok(around.length >= 8, 'the point can be reached around the waypoint it is on: ' + around.length + ' of 16 spots');
+    const count = (await project()).waypoints.length;
+    await press(around[0], ['shift']); await planned();
+    assert.equal(await mark(), false, 'Shift-click beside the waypoint stops looking at the point');
+    assert.equal((await project()).waypoints.length, count, 'the waypoint stays');
+    console.log('PASS a point on a waypoint can still be reached');
+    await undo(); await undo(); await planned();
 
     // Turning it off, from the panel or with Shift-click, brings the path's own facing back.
     await chooseFacing('Targets'); await planned();

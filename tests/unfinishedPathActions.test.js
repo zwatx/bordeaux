@@ -4,14 +4,14 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { buildWaypoints, blankPath, clampWorldPoint, createDemoProject } from '../src/core/project/defaults';
-import { moveWaypointTo, reversePath as reversePathDraft, setWaypointFacing } from '../src/renderer/lib/pathEditing';
-import { endFacingDeg, lookAtPath } from '../src/renderer/lib/pathLookAt';
+import { moveWaypointTo, remapWaypointRanges, reversePath as reversePathDraft, setWaypointFacing } from '../src/renderer/lib/pathEditing';
+import { endFacingDeg, keepLookAt, lookAtPath, pathLookAt } from '../src/renderer/lib/pathLookAt';
 import { PathLinks } from '../src/renderer/lib/pathLinks';
 import { ContextInspector } from '../src/renderer/components/ContextInspector';
 
 // Exercise the actual App owners, including their mutation admission, without a native desktop.
 const source = ts.createSourceFile('App.jsx', readFileSync(new URL('../src/renderer/app/App.jsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JSX);
-const names = ['appendPath', 'applyPointLink', 'setWp', 'faceWaypoint', 'reversePath', 'enableTargetsAtFraction'];
+const names = ['appendPath', 'appendWaypoint', 'applyPointLink', 'setWp', 'faceWaypoint', 'reversePath', 'enableTargetsAtFraction'];
 const declarations = new Map();
 function visit(node) {
   if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(source))) declarations.set(node.name.getText(source), node.getText(source));
@@ -26,7 +26,7 @@ function harness(count = 0) {
     project, robot: project.robot, activeIdx: 0, docRef: { current: empty }, reverseDistance: 0,
     materializeProject: () => ctx.project, finishEdit: vi.fn(), uniquePathName: value => value, blankPath,
     clampWorld: clampWorldPoint, buildWps: buildWaypoints, pathLinkId: () => 'link', resetForPath: vi.fn(),
-    FIELD_W: 16.54, FIELD_H: 8.07, editablePath: structuredClone, PathLinks, canLookAt: true, endFacingDeg,
+    FIELD_W: 16.54, FIELD_H: 8.07, editablePath: structuredClone, PathLinks, endFacingDeg, keepLookAt, pathLookAt, remapWaypointRanges, finishPlacement: vi.fn(), setWaypointPreviewRequest: vi.fn(), plannerId: 'optimizedTrajectory',
     setProject: vi.fn(value => { ctx.project = typeof value === 'function' ? value(ctx.project) : value; }),
     commitProjectChange: vi.fn((_before, next) => { ctx.project = next; return true; }), useCallback: fn => fn,
     pathScope: id => 'path:' + id, PROJECT_SCOPE: 'project',
@@ -75,6 +75,22 @@ describe('unfinished path action admission', () => {
     lookAtPath(source, { x: end.x, y: end.y - 2 });
     h.appendPath('complete');
     expect(h.ctx.project.paths.at(-1).waypoints.map(({ theta }) => theta)).toEqual([-90, -90]);
+  });
+  it('aims an added endpoint at the path’s point, not at the last segment’s own facing, and keeps the final turn last', () => {
+    const point = { x: 0, y: 0 }, turn = { headingDeg: -90, direction: 'shortest' };
+    for (const own of [{ segmentHeadingMode: 'tangent' }, { segmentHeadingMode: 'lookAt', segmentLookAt: { x: 3, y: 3 } }]) {
+      const h = harness(), doc = structuredClone(h.ctx.project.paths[1]);
+      doc.waypoints = buildWaypoints([{ x: -6, y: 2, theta: 0 }, { x: -4, y: 2.5, theta: 0 }, { x: -2, y: 2, theta: 0, stop: true }]);
+      lookAtPath(doc, point);
+      Object.assign(doc.waypoints[1], own);
+      doc.waypoints[2].turnInPlace = { ...turn };
+      h.ctx.docRef.current = doc;
+      h.appendWaypoint({ x: 1, y: 2.5 });
+      const after = h.ctx.docRef.current;
+      expect(pathLookAt(after)).toEqual({ point, segments: [0, 2], others: [1] });
+      expect(after.waypoints.map((waypoint) => waypoint.turnInPlace)).toEqual([undefined, undefined, undefined, turn]);
+      expect(after.waypoints[3].stop).toBe(true);
+    }
   });
   it('still allows append, linking, and facing from one actual waypoint', () => {
     const h = harness(1);

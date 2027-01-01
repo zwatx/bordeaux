@@ -74,7 +74,7 @@ import { markerInvocations } from "../../core/markerCommands";
 import { blankPath, buildWaypoints as buildWps, clampWorldPoint as clampWorld, clone, createStarterProject } from "../../core/project/defaults";
 import { blankProject, blankRoutine, routineState, uniqueItemName, withRoutineState } from "../lib/editorProject";
 import { alignWaypointHandles, duplicateWaypoint, facingOffsetDeg, moveWaypointTo, removeWaypoint, remapWaypointRanges, reorderWaypoint, setTangentDirection, setWaypointFacing, reversePath as reversePathDraft } from "../lib/pathEditing";
-import { draggedLookAt, endFacingDeg, lookAtPath, moveLookAt, nearestHub, pathLookAt, pickedLookAt, setPathFacing } from "../lib/pathLookAt";
+import { draggedLookAt, endFacingDeg, keepLookAt, lookAtPath, moveLookAt, nearestHub, pathLookAt, pickedLookAt, setPathFacing } from "../lib/pathLookAt";
 import { createPlaybackStore } from "../lib/playbackStore";
 import { createPathHoverStore } from "../lib/pathHoverStore";
 import { useRoutinePlanning } from "../hooks/useRoutinePlanning";
@@ -162,6 +162,8 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
   const TOOL_FOR_COMMAND = { 'tool.select': 'select', 'tool.waypoint': 'waypoint', 'tool.rotation': 'rotation', 'tool.command': 'marker', 'tool.zone': 'range', 'tool.lookAt': 'lookAt' };
   const FIT = FIT_VIEW;
 
+  const lookAtReplacedLabel = ({ turns }) => 'Whole path now looks at the point'
+    + (turns ? ', ' + (turns === 1 ? '1 turn' : turns + ' turns') + ' in place removed' : '');
   function lookAtReplacedText({ segments, turns }) {
     return [segments && (segments === 1 ? '1 segment had its own facing.' : segments + ' segments had their own facing.'),
       turns && (turns === 1 ? '1 turn in place was removed, because it would turn the robot away from the point.' : turns + ' turns in place were removed, because they would turn the robot away from the point.'),
@@ -1406,7 +1408,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         commit(() => candidate);
         return;
       }
-      const end = wps[oldCount - 1], before = wps[oldCount - 2] || end;
+      const end = wps[oldCount - 1], before = wps[oldCount - 2] || end, aim = pathLookAt(candidate);
       const dx = point.x - end.x, dy = point.y - end.y, distance = Math.hypot(dx, dy);
       if (distance < 0.05) return;
 
@@ -1421,11 +1423,12 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const endpointJiggle = end.jiggle ? { ...end.jiggle } : null;
       delete end.jiggle;
       end.segType = segmentType;
-      if (before.segmentHeadingMode) end.segmentHeadingMode = before.segmentHeadingMode;
+      // The new segment continues the last one's facing, unless the path looks at a point: then that one (keepLookAt).
+      if (before.segmentHeadingMode && !aim) end.segmentHeadingMode = before.segmentHeadingMode;
       else delete end.segmentHeadingMode;
       if (before.segmentFollowMode) end.segmentFollowMode = before.segmentFollowMode;
       else delete end.segmentFollowMode;
-      if (before.segmentLookAt) end.segmentLookAt = { ...before.segmentLookAt };
+      if (before.segmentLookAt && !aim) end.segmentLookAt = { ...before.segmentLookAt };
       else delete end.segmentLookAt;
       end.nextC = { x: end.x + tx * handle, y: end.y + ty * handle };
       if (!end.stop) { end.linked = true; end.corner = false; }
@@ -1438,6 +1441,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       };
       if (endpointJiggle) next.jiggle = endpointJiggle;
       wps.push(next);
+      keepLookAt(candidate, aim, end);
       remapWaypointRanges(candidate, Array.from({ length: oldCount }, (_, index) => index));
       candidate._selAfter = oldCount;
 
@@ -1963,7 +1967,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
       const source = sourceId ? paths.find((path) => path.id === sourceId) : paths[activeIdx]; if (!source?.waypoints.length) return null;
       finishEdit();
       const name = uniquePathName('New path'), index = project.paths.length, path = blankPath(name, robot);
-      const start = source.waypoints[source.waypoints.length - 1], theta = canLookAt ? endFacingDeg(source) : start.theta || 0, angle = (start.theta || 0) * Math.PI / 180;
+      const start = source.waypoints[source.waypoints.length - 1], theta = endFacingDeg(source, robot), angle = (start.theta || 0) * Math.PI / 180;
       let end = clampWorld({ x: start.x + Math.cos(angle) * 2.8, y: start.y + Math.sin(angle) * 2.8 });
       if (Math.hypot(end.x - start.x, end.y - start.y) < 0.75) {
         const towardCenter = Math.atan2(-start.y, -start.x);
@@ -3385,7 +3389,7 @@ import { buildTimeline, tAtF } from "../components/pathTimelineModel";
         action: { label: 'Dismiss', onClick: () => setApplyError('') } },
       editingFailure && { id: 'planning', error: true, label: 'Couldn’t time this path', detail: editingFailure.message,
         action: { label: 'Try again', onClick: editing.retry } },
-      lookAtReplaced && lookAtReplaced.entry === history.peekUndo(scopes) && { id: 'look-at', label: 'Whole path now looks at the point', detail: lookAtReplacedText(lookAtReplaced),
+      lookAtReplaced && lookAtReplaced.entry === history.peekUndo(scopes) && { id: 'look-at', label: lookAtReplacedLabel(lookAtReplaced), detail: lookAtReplacedText(lookAtReplaced),
         action: { label: 'Undo', onClick: undo } },
     ].filter(Boolean);
 

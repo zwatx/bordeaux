@@ -1,11 +1,12 @@
 import { REBUILT_2026_FIELD } from "../../core/field/rebuilt2026";
 import { wrapDegrees } from "../../core/math/angles";
-import { LOOK_AT_UNDER_ROBOT_M } from "../../core/planners/headingTransitions";
+import { deriveHeadingGeometry } from "../../core/math/pm";
 import { clampWorldPoint } from "../../core/project/defaults";
-import type { ControlPoint, HeadingMode, PathDoc } from "../../core/types";
+import type { ControlPoint, HeadingMode, PathDoc, RobotConfig, Waypoint } from "../../core/types";
 
 // Looking at a point for a whole path is stored as the existing per-segment "Look at" on every segment, all with the
-// same point. The file format is unchanged, and older builds plan the same headings.
+// same point. The file format is unchanged. Older builds plan the same headings, or refuse to export a path that drives
+// over its point.
 
 /** A whole-path aim read back from a path's segments. */
 export interface PathLookAt {
@@ -42,7 +43,7 @@ export function pathLookAt(path: Pick<PathDoc, "waypoints">): PathLookAt | null 
 
 /** What aiming a path replaced, so the editor can say so. */
 export interface LookAtReplaced {
-  /** Segments that had their own, different facing. */
+  /** Segments that had their own facing, even one that matches the path's. */
   segments: number;
   /** Turns in place partway, which would turn the robot away from the point. */
   turns: number;
@@ -53,11 +54,10 @@ export interface LookAtReplaced {
  * facing changes again. A turn in place partway cannot stay: the next segment starts facing the point.
  */
 export function lookAtPath(path: PathDoc, point: ControlPoint): LookAtReplaced {
-  const before = pathLookAt(path), ordinary = path.headingMode || "targets";
+  const before = pathLookAt(path);
   const replaced: LookAtReplaced = { segments: 0, turns: 0 };
   path.waypoints.slice(0, -1).forEach((waypoint, index) => {
-    const mode = waypoint.segmentHeadingMode || ordinary;
-    if (mode !== ordinary && !before?.segments.includes(index)) replaced.segments += 1;
+    if (waypoint.segmentHeadingMode && !before?.segments.includes(index)) replaced.segments += 1;
     if (index > 0 && waypoint.turnInPlace) { delete waypoint.turnInPlace; replaced.turns += 1; }
     waypoint.segmentHeadingMode = "lookAt";
     waypoint.segmentLookAt = clampWorldPoint(point);
@@ -75,9 +75,18 @@ export function setPathFacing(path: PathDoc, mode: HeadingMode): PathDoc {
   return path;
 }
 
-/** After waypoints are added or reordered, a segment left without its own facing keeps looking at the path's point. */
-export function keepLookAt(path: PathDoc, aim: PathLookAt | null): void {
+/**
+ * After waypoints are added or reordered, a segment left without its own facing keeps looking at the path's point. A
+ * turn in place that ended the path still ends it: partway, it would turn the robot away from the point.
+ */
+export function keepLookAt(path: PathDoc, aim: PathLookAt | null, oldEnd: Waypoint): void {
   if (!aim) return;
+  const end = path.waypoints[path.waypoints.length - 1];
+  if (oldEnd.turnInPlace && oldEnd !== end) {
+    end.turnInPlace = oldEnd.turnInPlace;
+    end.stop = true; end.linked = false;
+    delete oldEnd.turnInPlace;
+  }
   path.waypoints.slice(0, -1).forEach((waypoint) => {
     if (waypoint.segmentHeadingMode) return;
     waypoint.segmentHeadingMode = "lookAt";
@@ -91,12 +100,12 @@ export function moveLookAt(path: PathDoc, segments: readonly number[], point: Co
   return path;
 }
 
-/** The way the robot faces when a path ends, in field degrees. */
-export function endFacingDeg(path: PathDoc): number {
-  const count = path.waypoints.length, end = path.waypoints[count - 1], last = path.waypoints[count - 2];
-  const point = last?.segmentHeadingMode === "lookAt" ? last.segmentLookAt : undefined;
-  if (!point || Math.hypot(point.x - end.x, point.y - end.y) < LOOK_AT_UNDER_ROBOT_M) return end.theta || 0;
-  return wrapDegrees(Math.atan2(point.y - end.y, point.x - end.x) * 180 / Math.PI + (path.driveBackward ? 180 : 0));
+/** The way the robot faces when a path ends, in field degrees. One that ends looking at a point has no heading saved there. */
+export function endFacingDeg(path: PathDoc, robot: RobotConfig): number {
+  const end = path.waypoints[path.waypoints.length - 1], last = path.waypoints[path.waypoints.length - 2];
+  if (robot.drive === "tank" || last?.segmentHeadingMode !== "lookAt") return end.theta || 0;
+  const facing = end.turnInPlace?.headingDeg ?? deriveHeadingGeometry(path, robot).head.at(-1)! * 180 / Math.PI;
+  return wrapDegrees(facing + (path.driveBackward ? 180 : 0));
 }
 
 // To a tenth of a millimeter, so a middle that computes as -1e-16 is 0.

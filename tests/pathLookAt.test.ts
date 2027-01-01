@@ -108,6 +108,14 @@ describe("looking at a point for a whole path", () => {
     expect(lookAtPath(path, RED)).toEqual({ segments: 0, turns: 0 });
   });
 
+  it("reports a facing set on a segment even when it matches the path's", () => {
+    const path = curve();
+    lookAtPath(path, BLUE);
+    path.waypoints[1].segmentHeadingMode = "targets";
+    expect(path.headingMode).toBe("targets");
+    expect(lookAtPath(path, BLUE).segments).toBe(1);
+  });
+
   it("keeps a turn in place at the end, which happens after the path has arrived", () => {
     const path = curve(), turn = { headingDeg: 90, direction: "shortest" as const };
     path.waypoints[3].turnInPlace = { ...turn };
@@ -161,6 +169,29 @@ describe("looking at a point for a whole path", () => {
     }
   });
 
+  it("keeps a turn that ends the path at its end when waypoints are added or moved there", () => {
+    const turn = { headingDeg: -90, direction: "shortest" as const };
+    const edits: Record<string, (path: PathDoc) => PathDoc> = {
+      "duplicate the end": (path) => duplicateWaypoint(path, 3),
+      "move the end earlier": (path) => reorderWaypoint(path, 3, 1),
+      "move one to the end": (path) => reorderWaypoint(path, 1, 3),
+    };
+    for (const [name, edit] of Object.entries(edits)) {
+      const path = curve();
+      path.waypoints[3].turnInPlace = { ...turn };
+      lookAtPath(path, BLUE);
+      const after = edit(path);
+      expect(after.waypoints.map((waypoint) => waypoint.turnInPlace), name).toEqual([...after.waypoints.slice(1).map(() => undefined), turn]);
+      expect(planned(after).samples.at(-1)!.headingRad, name).toBeCloseTo(-Math.PI / 2, 3);
+    }
+  });
+
+  it("leaves a turn at the end where it was on a path that is not aimed", () => {
+    const path = curve();
+    path.waypoints[3].turnInPlace = { headingDeg: -90 };
+    expect(reorderWaypoint(path, 3, 1).waypoints[1].turnInPlace).toEqual({ headingDeg: -90 });
+  });
+
   it("keeps waypoints added by Optimize as its own", () => {
     const before = curve();
     before.waypoints[1].optimizerAdded = true;
@@ -198,18 +229,22 @@ describe("looking at a point for a whole path", () => {
 
   it("starts a path added at the end facing the way the robot arrived", () => {
     const path = curve();
-    expect(endFacingDeg(path)).toBe(300);
-    lookAtPath(path, BLUE);
-    for (const backward of [false, true]) {
-      path.driveBackward = backward;
-      const last = planned(path).samples.at(-1)!;
-      expect(Math.abs(wrapped(last.headingRad - endFacingDeg(path) * Math.PI / 180))).toBeLessThan(0.001);
+    expect(endFacingDeg(path, robot)).toBe(300);
+    const turned = curve();
+    turned.waypoints[3].turnInPlace = { headingDeg: -90, direction: "shortest" };
+    lookAtPath(path, BLUE); lookAtPath(turned, BLUE);
+    // The last one ends on the point, where the robot holds the facing it arrived with.
+    for (const source of [path, turned, straight({ x: 1, y: 2 })]) for (const backward of [false, true]) {
+      source.driveBackward = backward;
+      const last = planned(source).samples.at(-1)!;
+      expect(Math.abs(wrapped(last.headingRad - endFacingDeg(source, robot) * Math.PI / 180))).toBeLessThan(0.001);
     }
+    expect(endFacingDeg(path, { ...robot, drive: "tank" })).toBe(300);
   });
 });
 
 describe("a point the robot can't keep facing", () => {
-  it.each([0, 0.01, 0.03, 0.1, 0.19])("still plans and says so when the path passes %s m from it", (offset) => {
+  it.each([0, 0.01, 0.03, 0.045])("still plans and says so when the path passes %s m from it", (offset) => {
     const point = { x: 3, y: 2 + offset }, result = planned(straight(point));
     expect(result.issues.map((issue) => issue.code)).toContain("look-at");
     const problem = plainProblem(result.issues.find((issue) => issue.code === "look-at"), 2);
@@ -217,6 +252,20 @@ describe("a point the robot can't keep facing", () => {
     expect(problem.advice).toContain("turns smoothly past");
     // Only the stretch over the point is off it.
     expect(worst(aimErrors(result.samples, point).filter(({ distance }) => distance > 0.3))).toBeLessThan(0.5);
+  });
+
+  // Older builds export these paths facing the point all along, so the same file has to mean the same headings here.
+  it.each([0.055, 0.1, 0.19])("faces it all along, as older versions do, when the path passes %s m from it", (offset) => {
+    const point = { x: 3, y: 2 + offset }, result = planned(straight(point));
+    expect(worst(aimErrors(result.samples, point).filter((_, index) => index % 2 === 0))).toBeLessThan(0.01);
+    expect(result.issues.map((issue) => issue.code)).toContain("look-at-speed");
+    expect(result.issues.map((issue) => issue.code)).not.toContain("look-at");
+  });
+
+  it("faces it to the end, as older versions do, when the path ends near it", () => {
+    const path = straight({ x: -1.92, y: 2.06 });
+    Object.assign(path.waypoints[0], { x: 2 }); Object.assign(path.waypoints[1], { x: -2 });
+    expect(planned(path).samples.at(-1)!.headingRad * 180 / Math.PI).toBeCloseTo(36.87, 1);
   });
 
   it("still plans when the path starts or ends on it", () => {
