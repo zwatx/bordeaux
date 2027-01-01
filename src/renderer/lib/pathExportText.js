@@ -26,7 +26,7 @@ export function routineCollisionIssues(routine, times) {
 
 /**
  * What Save says about its path files, or null when every path exported clear of the field:
- * `{ leftOut, label, detail, pathId }`. `pathId` is the first path to look at.
+ * `{ leftOut, fact, label, detail, pathId }`. `pathId` is the first path to look at; `fact` is the label without names.
  */
 export function pathExportNotice(report) {
   if (report?.leftOut?.length) {
@@ -34,7 +34,9 @@ export function pathExportNotice(report) {
     const sentences = leftOut.flatMap(({ name, issue, reason, routines }) => [
       name + ' was left out: ' + (issue ? plainProblem(issue).text : reason).replace(/\.$/, '') + '.',
       routines.length > 0 && listed(routines) + (routines.length === 1 ? ' uses it and can’t be exported' : ' use it and can’t be exported') + ' until it’s fixed.']);
-    return { leftOut: leftOut.length, pathId: leftOut[0].id, label: exported ? exported + ' of ' + total + ' paths exported' : 'No paths exported',
+    const fact = exported ? exported + ' of ' + total + ' paths exported' : 'No paths exported';
+    return { leftOut: leftOut.length, pathId: leftOut[0].id, fact,
+      label: exported ? (leftOut.length === 1 ? leftOut[0].name : leftOut.length + ' paths') + ' left out. ' + fact : fact,
       detail: [...sentences, kept.length > 0 && 'Kept from an earlier save, so possibly out of date: ' + kept.map((file) => file.replace(/^Paths\//, '')).join(', ') + '.',
         !exported && 'Path files from earlier saves weren’t changed.'].filter(Boolean).join(' ') };
   }

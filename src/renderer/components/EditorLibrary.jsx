@@ -420,6 +420,7 @@ function EditorLibrary({ mode, prefs, update, project, routines, activePathId, a
     const unfinished = pathsMode && (item.waypoints?.length || 0) < 2;
     const durationText = unfinished ? '—' : duration?.status === 'ready' ? duration.seconds.toFixed(2) + ' s' : duration?.status === 'error' ? '—' : '…';
     const hits = !unfinished && duration?.collisions?.length ? collisionFact(duration.collisions) : '';
+    const untimed = !unfinished && duration?.status === 'error';
     const durationTitle = hits ? 'Robot ' + hits : unfinished ? 'Not timed yet · place at least two waypoints' : duration?.status === 'ready' ? 'Trajectory time' : duration?.status === 'error' ? 'Trajectory time unavailable: ' + duration.message : 'Computing trajectory time';
     const dragged = drag?.kind === 'path' && drag.ids.includes(item.id), markHere = drag?.kind === 'path' && mark?.rowId === item.id;
     return h('div', { key: item.id, className: 'library-item' + (dragged ? ' dragging' + (drag.away ? ' away' : '') : '') + (markHere ? (mark.before ? ' drop-before' : ' drop-after') : ''),
@@ -441,7 +442,7 @@ function EditorLibrary({ mode, prefs, update, project, routines, activePathId, a
           } }, h('span', { className: 'library-mark', 'aria-hidden': true }, multiple && selected.includes(item.id) && h(Icon, { name: 'check', size: 12 })), h('span', { className: 'library-name' }, item.name),
           // Paths show their time; routines their preview time, after a mark when the flow has problems. Details are the title.
           pathsMode ? h('span', { className: 'library-meta', title: durationTitle },
-            hits && h('span', { className: 'library-flag warn', role: 'img', 'aria-label': 'Robot ' + hits }), durationText) : routineMeta(summaries.get(item.id))),
+            (untimed || hits) && h('span', { className: 'library-flag ' + (untimed ? 'bad' : 'warn'), role: 'img', 'aria-label': untimed ? 'Can’t be driven yet' : 'Robot ' + hits }), durationText) : routineMeta(summaries.get(item.id))),
         more('Actions for ' + item.name, kind, item)));
   };
   const routineMeta = (summary) => h('span', { className: 'library-meta', title: summary.title },

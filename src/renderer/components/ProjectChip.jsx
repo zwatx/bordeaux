@@ -159,7 +159,7 @@ export function ProjectChip({ name, folderPath, status, writing, saveError, atte
       bdxError && !bdxPending && h('div', { className: 'project-menu-fact', role: 'alert' }, h('span', { title: bdxError }, 'Project saved · BDX files failed'),
         bdxCause && h('span', { className: 'project-menu-cause' }, bdxCause)),
       bdxError && !bdxPending && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Retry BDX', actions.retrySave, null, { 'data-fix': true }), copyDetails(bdxError)),
-      partial && h('div', { className: 'project-menu-fact', role: 'alert' }, h('span', null, 'Project saved · ' + leftOut.label),
+      partial && h('div', { className: 'project-menu-fact', role: 'alert' }, h('span', null, 'Project saved · ' + leftOut.fact),
         h('span', { className: 'project-menu-cause' }, leftOut.detail)),
       partial && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Show path', () => actions.showPath(leftOut.pathId), null, { 'data-fix': true })),
       status === 'recovered' && h('div', { className: 'project-menu-fixes', role: 'presentation' }, item('Save copy…', actions.saveCopy, null, { 'data-fix': true })),

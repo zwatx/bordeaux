@@ -112,11 +112,12 @@ describe('what Save reports', () => {
       issue: { code: 'unreachable-acceleration', severity: 'error', f0: 0, f1: 1, message: 'Accel 91 m/s²' } }] };
   it('names a left-out path, why, the routine that needs it and the older file', () => {
     const notice = pathExportNotice(report);
-    expect(notice).toMatchObject({ leftOut: 1, pathId: 'short', label: '2 of 3 paths exported' });
+    expect(notice).toMatchObject({ leftOut: 1, pathId: 'short', label: 'Too short left out. 2 of 3 paths exported' });
     expect(notice.detail).toBe('Too short was left out: Can’t speed up in time. Auto 1 uses it and can’t be exported until it’s fixed. Kept from an earlier save, so possibly out of date: Too-short.bdx.');
     const markup = renderToStaticMarkup(React.createElement(ProjectChip, { name: 'Autos', folderPath: '/team/Autos', status: 'saved', robotCode: { status: 'unlinked' }, actions: {}, leftOut: notice }));
     expect(markup).toContain('<span class="project-chip-bdx">1 path left out</span>');
     expect(markup).not.toContain('BDX failed');
+    expect(pathExportNotice({ ...report, total: 4, leftOut: [...report.leftOut, { ...report.leftOut[0], id: 'other', name: 'Other' }] }).label).toBe('2 paths left out. 2 of 4 paths exported');
   });
   it('says plainly when nothing exported', () => {
     expect(pathExportNotice({ ...report, total: 1, exported: 0, kept: [] })).toMatchObject({ label: 'No paths exported', detail: expect.stringContaining('weren’t changed') });
