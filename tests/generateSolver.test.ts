@@ -17,7 +17,7 @@ import {
   type GenerateProgressEvent,
   type GenerateRule,
 } from "../src/core/planners/generate";
-import { rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
+import { footprintInscribedRadius, rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
 import { resolvePhysics } from "../src/core/planners/generate/physics";
 import { computeJiggleMinWheelLoadFrac } from "../src/core/planners/generate/stationary";
 import { buildCanonicalPathState } from "../src/core/planners/pathState";
@@ -1765,6 +1765,22 @@ describe("Generate production solver core (PR 1)", () => {
       expect(rIgnored.bordeauxValidation.valid).toBe(true);
       const maxSpd = Math.max(...rIgnored.bordeauxSamples.map((s) => s.velocityMps));
       expect(maxSpd).toBeGreaterThan(2.5);
+    });
+
+    it("footprintInscribedRadius returns 0 for offset polygons excluding origin so valid paths are not falsely rejected", () => {
+      const offsetPoly = [
+        { x: 0.2, y: -0.2 },
+        { x: 0.6, y: -0.2 },
+        { x: 0.6, y: 0.2 },
+        { x: 0.2, y: 0.2 },
+      ];
+      expect(footprintInscribedRadius(offsetPoly)).toBe(0);
+      expect(footprintInscribedRadius([
+        { x: -0.4, y: -0.3 },
+        { x: 0.4, y: -0.3 },
+        { x: 0.4, y: 0.3 },
+        { x: -0.4, y: 0.3 },
+      ])).toBeCloseTo(0.3, 6);
     });
   });
 });
