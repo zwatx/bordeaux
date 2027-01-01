@@ -4,6 +4,15 @@ import { INTAKE_PART_ID, PART_LIMIT, PART_NAME_MAX, PART_OFFSET_M, addPart, remo
 
 const h = React.createElement;
 
+/** Asks before removing a part that waypoints use. Escape and Cancel keep it. */
+export function RemoveUsedPart({ name, uses, onKeep, onRemove }) {
+  return h('span', { className: 'rp-part-confirm', role: 'group', 'aria-label': 'Delete ' + name,
+    onKeyDown: (event) => { if (event.key === 'Escape') { event.stopPropagation(); onKeep(); } } },
+  h('span', null, 'Used by ' + uses + (uses === 1 ? ' waypoint' : ' waypoints')),
+  h('button', { type: 'button', className: 'qbtn quiet', ref: (button) => button?.focus(), onClick: onKeep }, 'Cancel'),
+  h('button', { type: 'button', className: 'qbtn', onClick: onRemove }, 'Delete'));
+}
+
 /**
  * The Robot page's list of robot parts a waypoint can put on its point. The intake is listed first when the robot has
  * one; its other details stay with the agent profile. `uses` counts the waypoints that place each part, by part id.
@@ -46,11 +55,7 @@ export function RobotParts({ robot, setRobot, setIntake, uses = {}, BigNum }) {
         h('span', null, label), h(BigNum, { label: part.name + ' ' + label.toLowerCase() + ' of center', value: part.centerM[axis], unit: 'm', ...PART_OFFSET_M, onChange: (value) => move(part, axis, value) }))),
       part.id === INTAKE_PART_ID ? h('span', { className: 'rp-part-space' })
         : removing === part.id
-          ? h('span', { className: 'rp-part-confirm', role: 'group', 'aria-label': 'Delete ' + part.name,
-            onKeyDown: (event) => { if (event.key === 'Escape') { event.stopPropagation(); keep(part); } } },
-            h('span', null, 'Used by ' + uses[part.id] + (uses[part.id] === 1 ? ' waypoint' : ' waypoints')),
-            h('button', { type: 'button', className: 'qbtn quiet', ref: (button) => button?.focus(), onClick: () => keep(part) }, 'Cancel'),
-            h('button', { type: 'button', className: 'qbtn', onClick: () => remove(part) }, 'Delete'))
+          ? h(RemoveUsedPart, { name: part.name, uses: uses[part.id], onKeep: () => keep(part), onRemove: () => remove(part) })
           : h('button', { type: 'button', className: 'rp-cam-action', 'data-remove-part': part.id, 'aria-label': 'Delete ' + part.name, title: 'Delete ' + part.name,
             onClick: () => uses[part.id] ? setRemoving(part.id) : remove(part) }, h(UI.Icon, { name: 'trash', size: 14 })))),
     own.length < PART_LIMIT && h('div', { className: 'settings-foot' },

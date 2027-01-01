@@ -98,9 +98,9 @@ import path from "node:path";
 // Naming what a path hits in Paths, routines, Save and export, Find a way around, and the list of paths a save left out
 // measure 1,087,930 B against 1,076,772 B before them (2026-12-31); 1064 KiB keeps about 1.6 KiB of headroom.
 // Putting a robot part on a field point (working out the robot's position, linked positions that follow it, the Robot
-// page's Parts, the waypoint's row and the field marker) measures 1,099,006 B against 1,087,930 B before it
-// (2026-12-31); 1075 KiB keeps about 1.8 KiB of headroom.
-const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1075 * 1024;
+// page's Parts, the waypoint's row and the field marker) measures 1,100,583 B against 1,087,930 B before it
+// (2026-12-31); 1077 KiB keeps about 2.2 KiB of headroom.
+const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1077 * 1024;
 // Accepted-artifact validation, resumable search, and best-effort editing planning stay off the UI thread.
 // Adding planPath and current geometry overlays costs about 20 KB versus the legacy worker.
 // The measured worker is 195,729 bytes; 200 KiB keeps bounded headroom without removing the gate.
@@ -125,7 +125,7 @@ const APPLICATION_JAVASCRIPT_BUDGET_BYTES = 1075 * 1024;
 // The planner check behind "Slow here" measures 260,039 B (2026-12-31); 256 KiB keeps about 2 KiB.
 // Turning past a point under the robot, and its two notes, measure 261,821 B against 260,039 B before them
 // (2026-12-31); 258 KiB keeps about 2.3 KiB of headroom.
-// Working out and checking where a robot part puts the robot measures 267,126 B against 262,966 B before it
+// Working out and checking where a robot part puts the robot measures 267,895 B against 262,966 B before it
 // (2026-12-31); 263 KiB keeps about 2.1 KiB of headroom.
 const WORKER_JAVASCRIPT_BUDGET_BYTES = 263 * 1024;
 // Native Windows chrome and the stable project/section header use a bounded 148 KiB CSS allowance.

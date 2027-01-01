@@ -10,8 +10,8 @@ import { resolveElectricalDriveInputs, startingDriveModel } from "../../core/rob
 import { resolveCgHeightM } from "../../core/loadTransfer";
 import { PowerSettings } from './PowerSettings';
 import { RobotCameras } from './RobotCameras';
-import { RobotParts } from './RobotParts';
-import { robotParts } from '../../core/robotParts';
+import { RemoveUsedPart, RobotParts } from './RobotParts';
+import { INTAKE_PART_ID, robotParts } from '../../core/robotParts';
 import { RobotTabs } from './RobotTabs';
 import "../styles/settings.css";
 
@@ -129,6 +129,7 @@ import "../styles/settings.css";
     const selectedRobot = listed ? robots.find((item) => item.selected) : null;
     const pageRef = useRef(null), jumped = useRef(false);
     const [selectedVertex, setSelectedVertex] = useState(0);
+    const [removingIntake, setRemovingIntake] = useState(false);
     const [dragVertices, setDragVertices] = useState(null);
     const previewRef = useRef(null);
     const vertexDrag = PointerDrag.useController();
@@ -494,7 +495,9 @@ import "../styles/settings.css";
                     h(Row, { key: 'dir', label: 'Collection direction', hint: '0° is the robot front.' }, h(BigNum, { label: 'Intake collection direction', value: intake.directionDeg, unit: '°', min: -180, max: 180, precision: 0, step: 1, onChange: (v) => setIntake({ directionDeg: v }) })),
                     h(Row, { key: 'width', label: 'Capture width' }, h(BigNum, { label: 'Intake capture width', value: intake.captureWidthM, unit: 'm', min: 0.05, max: 3, onChange: (v) => setIntake({ captureWidthM: v }) })),
                     h(Row, { key: 'speed', label: 'Collect speed' }, h(BigNum, { label: 'Maximum collection speed', value: intake.maxCollectSpeedMps, unit: 'm/s', min: 0.1, max: robot.maxSpeed, precision: 1, step: 0.1, onChange: (v) => setIntake({ maxCollectSpeedMps: v }) })),
-                    h('div', { key: 'remove', className: 'settings-foot' }, h('button', { className: 'qbtn quiet', type: 'button', onClick: () => setPlanning({ intake: undefined }) }, 'Remove intake details')),
+                    h('div', { key: 'remove', className: 'settings-foot' }, removingIntake
+                      ? h(RemoveUsedPart, { name: intake.name || 'Intake', uses: partUses[INTAKE_PART_ID], onKeep: () => setRemovingIntake(false), onRemove: () => { setRemovingIntake(false); setPlanning({ intake: undefined }); } })
+                      : h('button', { className: 'qbtn quiet', type: 'button', onClick: () => partUses?.[INTAKE_PART_ID] ? setRemovingIntake(true) : setPlanning({ intake: undefined }) }, 'Remove intake details')),
                   ]
                 : h(Row, { label: 'Intake' }, h('button', { className: 'qbtn', type: 'button', onClick: () => setPlanning({ intake: { name: 'Front intake', centerM: { x: robot.l / 2, y: 0 }, directionDeg: 0, captureWidthM: Math.min(robot.w, 0.7), maxCollectSpeedMps: Math.min(robot.maxSpeed, 2) } }) }, 'Add intake details'))),
             h('div', { className: 'settings-card' },
