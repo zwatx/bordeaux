@@ -133,6 +133,14 @@
 .rp-vertex-hit:focus-visible{outline:none;stroke:#fff;stroke-width:2;stroke-dasharray:3 3}
 .rp-vertex-handle{fill:var(--bg-1);stroke:var(--accent);stroke-width:2}
 .rp-vertex-handle.selected{fill:var(--accent);stroke:#fff}
+.rp-part-mark circle{fill:none;stroke:#fff;stroke-width:1.5}.rp-part-mark circle+circle{fill:#fff;stroke:none}
+.rp-part{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;min-height:44px;padding:6px 6px 6px 14px;font-size:13px}
+.rp-part+:is(.rp-part,.settings-foot){border-top:1px solid var(--line)}
+.rp-part-name{position:relative;flex:1 1 140px;min-width:0}.rp-part-name .rp-text{width:100%}
+.rp-part label{display:flex;align-items:center;gap:8px;color:var(--txt-3);font-size:12px}.rp-part label .rp-big{width:96px}
+.rp-part:has(.rp-big .cmd-param-error){padding-bottom:24px}
+.rp-part-space{width:28px}
+.rp-part-confirm{display:flex;flex:1 1 100%;align-items:center;justify-content:flex-end;gap:8px}
 .rp-vertices{grid-column:1/-1;padding:12px 16px;border-top:1px solid var(--line)}
 .rp-vertexhead{display:flex;align-items:center;gap:6px;color:var(--txt-3);font-size:12px}
 .rp-vertex{display:grid;grid-template-columns:18px minmax(0,1fr) minmax(0,1fr) 30px;align-items:center;gap:8px;margin-top:6px;color:var(--txt-3);font:11px var(--mono)}

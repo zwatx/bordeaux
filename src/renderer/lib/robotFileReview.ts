@@ -69,6 +69,7 @@ const CAMERA: NumberField[] = [
   ["yaw", ["yawDeg"], "°", 1], ["pitch", ["pitchDeg"], "°", 1], ["horizontal view", ["horizontalFovDeg"], "°", 1],
   ["vertical view", ["verticalFovDeg"], "°", 1], ["range", ["maxRangeM"], "m", 2, "m"],
 ];
+const PART: NumberField[] = [["forward", ["centerM", "x"], "m", 3, "in"], ["left", ["centerM", "y"], "m", 3, "in"]];
 
 // Whole, never shortened: two notes that differ only late must not read the same. The table wraps them.
 const text = (value: Value) => typeof value === "string" && value.trim() ? value : NOT_SET;
@@ -151,6 +152,17 @@ export function robotFileChanges(current: Fields, incoming: Fields): RobotFileCh
     numberRows("Cameras", CAMERA, old ?? {}, next ?? {}, name + " ");
   }
 
+  // Parts pair by id like cameras, so a rename is a changed name.
+  covered.push(["parts"]);
+  const partsBefore = list(current, ["parts"]), partsAfter = list(incoming, ["parts"]);
+  for (const part of [...partsAfter, ...partsBefore.filter((item) => !partsAfter.some((other) => id(other) === id(item)))]) {
+    const old = partsBefore.find((item) => id(item) === id(part)), next = partsAfter.find((item) => id(item) === id(part));
+    const name = String((old ?? part).name ?? "Part");
+    if (!old || !next) add("Parts", name, old ? "Present" : "Not present", next ? "Added" : "Removed");
+    else if (old.name !== next.name) add("Parts", name + " name", text(old.name), text(next.name));
+    numberRows("Parts", PART, old ?? {}, next ?? {}, name + " ");
+  }
+
   valueRow("Drivetrain", "Drive type", [["drive"]], (robot) => drive(at(robot, ["drive"])));
   valueRow("Drivetrain", "Drive motor", [["driveModel", "motorId"]], (robot) => motor(at(robot, ["driveModel", "motorId"])));
   numberRows("Drivetrain", DRIVETRAIN);
@@ -190,7 +202,7 @@ export function robotFileChanges(current: Fields, incoming: Fields): RobotFileCh
     const a = at(current, path), b = at(incoming, path);
     if (!same(a, b)) add("Other", label, a === undefined ? NOT_SET : text(JSON.stringify(a)), b === undefined ? NOT_SET : text(JSON.stringify(b)));
   }
-  return ["Dimensions", "Cameras", "Drivetrain", "Electrical", "Loads and breakers", "Agent profile", "Other"]
+  return ["Dimensions", "Parts", "Cameras", "Drivetrain", "Electrical", "Loads and breakers", "Agent profile", "Other"]
     .filter((section) => groups.has(section)).map((section) => ({ section, rows: groups.get(section)! }));
 }
 

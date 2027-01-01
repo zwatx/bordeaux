@@ -164,6 +164,8 @@ function robotPageFieldProps(label: string, setRobot: (patch: Record<string, unk
         resolveCgHeightM,
         PowerSettings: () => null,
         RobotCameras: () => null,
+        RobotParts: () => null,
+        robotParts: () => [],
         PM: { robotHardLimits: () => null },
         PointerDrag: { useController: () => ({ start: () => undefined }) },
         UnitPrefs: { current: () => "metric", fromCanonical: (value: number) => value, toCanonical: (value: number) => value, label: () => "", format: () => "" },

@@ -10,6 +10,8 @@ import { resolveElectricalDriveInputs, startingDriveModel } from "../../core/rob
 import { resolveCgHeightM } from "../../core/loadTransfer";
 import { PowerSettings } from './PowerSettings';
 import { RobotCameras } from './RobotCameras';
+import { RobotParts } from './RobotParts';
+import { robotParts } from '../../core/robotParts';
 import { RobotTabs } from './RobotTabs';
 import "../styles/settings.css";
 
@@ -29,7 +31,7 @@ import "../styles/settings.css";
   ];
   // Electrical values a project may leave to the shared planning defaults.
   const ELECTRICAL_DEFAULT_KEYS = ['driveCurrentLimitA', 'batteryVoltageV', 'batteryResistanceOhm', 'otherLoadA', 'driveEfficiency', 'controlReserve', 'minimumBusVoltageV'];
-  const SECTIONS = [['push', 'Push folder'], ['robot', 'Dimensions'], ['cameras', 'Cameras'], ['drive', 'Drivetrain'], ['electrical', 'Electrical'], ['limits', 'Limits'], ['power', 'Loads and breakers'], ['agent', 'Agent profile']];
+  const SECTIONS = [['push', 'Push folder'], ['robot', 'Dimensions'], ['parts', 'Parts'], ['cameras', 'Cameras'], ['drive', 'Drivetrain'], ['electrical', 'Electrical'], ['limits', 'Limits'], ['power', 'Loads and breakers'], ['agent', 'Agent profile']];
   const SHAPES = ['Rectangle', 'Round', 'Trapezoid', 'Custom'].map((label) => ({ v: label.toLowerCase(), label }));
 
   // Explanations are a hover tooltip on an info mark, and screen-reader text beside the name.
@@ -120,7 +122,7 @@ import "../styles/settings.css";
 
   // `robots` and its handlers come from App; without them the page edits the one robot it is given. An editor served by
   // the robot (`connection.servedByRobot`) pushes only to that robot, so it shows its push folder instead of robot tabs.
-  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, deployTarget, fallbackHost, onPull }) {
+  function RobotPage({ robot, setRobot, power, unitSystem, mcpEnabled, agentProposal, onApplyProposal, onRejectProposal, robots, onSelectRobot, onAddRobot, onDuplicateRobot, onRenameRobot, onRemoveRobot, connection, deployTarget, fallbackHost, onPull, partUses }) {
     const isSwerve = robot.drive === 'swerve';
     const servedByRobot = connection?.servedByRobot === true, listed = Boolean(robots) && !servedByRobot;
     const [current, setCurrent] = useState(servedByRobot ? 'push' : 'robot');
@@ -410,6 +412,8 @@ import "../styles/settings.css";
                     // width / length ticks
                     h('text', { x: 0, y: -rh / 2 - 10, fill: 'var(--txt-3)', fontSize: 11, fontFamily: 'JetBrains Mono, monospace', textAnchor: 'middle' }, UnitPrefs.format(robot.w, 'm', 2, 'in')),
                     h('text', { x: rw / 2 + 26, y: 4, fill: 'var(--txt-3)', fontSize: 11, fontFamily: 'JetBrains Mono, monospace', transform: `rotate(90 ${rw / 2 + 26} 0)`, textAnchor: 'middle' }, UnitPrefs.format(robot.l, 'm', 2, 'in')),
+                    robotParts(robot).map((part) => h('g', { key: part.id, className: 'rp-part-mark', transform: `translate(${part.centerM.x * unit} ${-part.centerM.y * unit})` },
+                      h('title', null, part.name), h('circle', { r: 5 }), h('circle', { r: 1.5 }))),
                     shape === 'custom' && footprint.map((point, index) => h('g', { key: index },
                       h('circle', { cx: point.x * unit, cy: -point.y * unit, r: 22, className: 'rp-vertex-hit',
                         role: 'button', tabIndex: 0, 'aria-label': `Footprint vertex ${index + 1}`,
@@ -434,6 +438,9 @@ import "../styles/settings.css";
                       }))))),
                 h('small', null, UnitPrefs.fromCanonical(footprintArea, 'm²').toFixed(2) + ' ' + UnitPrefs.label('m²') + ' footprint')),
               customVerticesEditor)),
+
+          h(Section, { id: 'parts', title: 'Parts', hint: 'Places on the robot, such as the intake, measured from its center. Select a waypoint and choose one under On this point to put it there.' },
+            h(RobotParts, { key: robotId, robot, setRobot, setIntake, uses: partUses, BigNum })),
 
           h(Section, { id: 'cameras', title: 'Cameras', hint: 'What each camera sees from where it is mounted. Cameras never change a plan.' },
             h(RobotCameras, { key: robotId, robot, setRobot, footprint, BigNum })),
