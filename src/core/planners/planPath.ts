@@ -738,8 +738,9 @@ function analyzeBestEffort(input: PlannerInput, strict: PlannerResult | null): B
 function sortIssues(issues: PlanIssue[]): PlanIssue[] {
   return issues.sort((left, right) => (
     left.f0 - right.f0
-    || left.f1 - right.f1
+    // Of the problems that start together, the one that stops the path comes before what it hits.
     || (left.severity === right.severity ? 0 : left.severity === "error" ? -1 : 1)
+    || left.f1 - right.f1
   ));
 }
 
