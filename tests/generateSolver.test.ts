@@ -2357,5 +2357,107 @@ describe("Generate production solver core (PR 1)", () => {
         "middle-jiggle dist accel [1.2,1.8] + vel [2.2,2.8]",
       );
     }, 30_000);
+
+    it("R4-Finding 5..8: reuses core marker validation, rejects coerced anchor/jiggle fields, bounds authored angles, and rejects star footprints", () => {
+      const robot = newRobot();
+
+      // #5: Negative per-use invocation.power and mixed invocation+commandGroup must fail preflight via core/validation.ts
+      const er: RobotConfig = {
+        ...robot,
+        id: "R",
+        driveModel: {
+          ...robot.driveModel!,
+          motorId: "rev-vortex", motorFreeRpm: 6784, motorMaxTorqueNm: 3.6, motorCount: 4,
+          motorStallCurrentA: 211, motorFreeCurrentA: 3.6, driveCurrentLimitA: 80,
+          batteryVoltageV: 12, batteryResistanceOhm: 0.02, driveEfficiency: 0.9, controlReserve: 0.1,
+          otherLoadA: 5, commandLoads: [{ commandId: "shooter", currentA: 250 }],
+        },
+      };
+      const pNegPow = makePath(er, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], {
+        markers: [{ id: "m", f: 0.5, name: "Shoot", invocation: { commandId: "shooter", arguments: {}, power: { R: { currentA: -250, inputKey: "x" } } } }],
+      });
+      const rNegPow = generateTrajectory({ path: pNegPow, robot: er, options: { obstacles: { enabled: false } } });
+      expect(rNegPow.ok).toBe(false);
+      expect(rNegPow.failureKind).toBe("infeasible-rules");
+
+      const pMixed = makePath(er, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], {
+        markers: [{
+          id: "m", f: 0.5, name: "Shoot",
+          invocation: { commandId: "shooter", arguments: {} },
+          commandGroup: { mode: "parallel", commands: [] },
+        }],
+      });
+      const rMixed = generateTrajectory({ path: pMixed, robot: er, options: { obstacles: { enabled: false } } });
+      expect(rMixed.ok).toBe(false);
+      expect(rMixed.failureKind).toBe("infeasible-rules");
+
+      // #6: Array-wrapped anchor and boolean jiggle strokeTimeS must not coerce past preflight
+      const pArrAnchor = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], {
+        ranges: [{ anchor: ["dist"] as unknown as "dist", d0: 0.2, d1: 1.8, f0: 0, f1: 0.05, maxVel: 0.5 }],
+      });
+      const rArrAnchor = generateTrajectory({ path: pArrAnchor, robot, options: { obstacles: { enabled: false } } });
+      expect(rArrAnchor.ok).toBe(false);
+      expect(rArrAnchor.failureKind).toBe("unsupported");
+
+      const pBoolJig = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { distanceM: 0.12, strokes: 2, startDeg: 90, stepDeg: 180, strokeTimeS: true as unknown as number } },
+      ]);
+      const rBoolJig = generateTrajectory({ path: pBoolJig, robot, options: { obstacles: { enabled: false } } });
+      expect(rBoolJig.ok).toBe(false);
+      expect(rBoolJig.failureKind).toBe("infeasible-rules");
+
+      // #7: Extreme finite headings (> MAX_AUTHORED_ANGLE_DEG) must fail immediately in preflight without hanging unwrap
+      const t0 = performance.now();
+      const pHugeTurn = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 1e20, direction: "shortest" } },
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      const rHugeTurn = generateTrajectory({ path: pHugeTurn, robot, options: { obstacles: { enabled: false }, drivingStyle: "fast" } });
+      expect(rHugeTurn.ok).toBe(false);
+      expect(rHugeTurn.failureKind).toBe("infeasible-rules");
+      expect(performance.now() - t0).toBeLessThan(200);
+
+      const pHugeWp = makePath(robot, [
+        { x: -1, y: 0, theta: 1e12, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      expect(generateTrajectory({ path: pHugeWp, robot, options: { obstacles: { enabled: false } } }).ok).toBe(false);
+
+      const pHugeTgt = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], { headingMode: "targets", targets: [{ f: 0.5, deg: -1e9 }] });
+      expect(generateTrajectory({ path: pHugeTgt, robot, options: { obstacles: { enabled: false } } }).ok).toBe(false);
+
+      // #8: Self-intersecting 5-point star and double-wound triangle footprints rejected inside Generate
+      const starVerts = Array.from({ length: 5 }, (_, k) => ({
+        x: 0.4 * Math.cos((4 * Math.PI * k) / 5),
+        y: 0.4 * Math.sin((4 * Math.PI * k) / 5),
+      }));
+      const pSimple = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      const rStar = generateTrajectory({ path: pSimple, robot: { ...robot, footprint: { kind: "polygon", verticesM: starVerts } } });
+      expect(rStar.ok).toBe(false);
+      expect(rStar.failureKind).toBe("infeasible-rules");
+
+      const doubleTri = [
+        { x: 0.3, y: 0 }, { x: -0.2, y: 0.25 }, { x: -0.2, y: -0.25 },
+        { x: 0.3, y: 0 }, { x: -0.2, y: 0.25 }, { x: -0.2, y: -0.25 },
+      ];
+      expect(generateTrajectory({ path: pSimple, robot: { ...robot, footprint: { kind: "polygon", verticesM: doubleTri } } }).ok).toBe(false);
+    });
   });
 });

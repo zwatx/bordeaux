@@ -1,8 +1,10 @@
 import { planningRobotForPath } from "../../commandLoads";
 import { robotFootprintVertices } from "../../agent/robotFootprint";
+import { ACTIVE_FIELD_REFERENCE } from "../../field/rebuilt2026";
 import { electricalConfigurationError } from "../../robotLimits";
 import type { PathDoc, RobotConfig } from "../../types";
-import { validateRobotDetails } from "../../validation";
+import { validateProject, validateRobotDetails } from "../../validation";
+import { MAX_AUTHORED_ANGLE_DEG } from "../limits";
 import { isSegmentExactStraight } from "./geometry";
 import { footprintHalfDiameter, footprintInscribedRadius } from "./obstacles";
 import type {
@@ -40,15 +42,50 @@ const ALLOWED_OPTION_KEYS = new Set<string>([
   "curveSmoothing", "previousSamples", "abortSignal", "onProgress",
 ]);
 
+const MAX_AUTHORED_ANGLE_RAD = MAX_AUTHORED_ANGLE_DEG * (Math.PI / 180);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isOptBool = (v: unknown): boolean => v === undefined || typeof v === "boolean";
 const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isAngleDeg = (v: unknown): v is number => isFin(v) && Math.abs(v) <= MAX_AUTHORED_ANGLE_DEG;
 const isPos = (v: unknown): v is number => isFin(v) && v > 0;
 const isNonNeg = (v: unknown): v is number => isFin(v) && v >= 0;
 const isFrac = (v: unknown): v is number => isFin(v) && v >= 0 && v <= 1;
 const isPt = (v: unknown): v is { x: number; y: number } => isObj(v) && isFin(v.x) && isFin(v.y);
 const isDir = (v: unknown): boolean => v === undefined || v === "shortest" || v === "cw" || v === "ccw";
 const isStrArr = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((s) => typeof s === "string"));
+
+/** Verify a polygon is simple (winding number +/-1, no self-intersection) and convex with positive area. */
+function isSimpleConvexPolygon(verts: readonly { x: number; y: number }[]): boolean {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i < verts.length; i += 1) {
+    const cur = verts[i], prev = pts[pts.length - 1];
+    if (!prev || Math.hypot(cur.x - prev.x, cur.y - prev.y) > 1e-9) pts.push(cur);
+  }
+  if (pts.length > 1 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) <= 1e-9) pts.pop();
+  const n = pts.length;
+  if (n < 3) return false;
+  let winding = 0, totalTurn = 0;
+  for (let i = 0; i < n; i += 1) {
+    const a = pts[i], b = pts[(i + 1) % n], c = pts[(i + 2) % n];
+    const e1x = b.x - a.x, e1y = b.y - a.y, e2x = c.x - b.x, e2y = c.y - b.y;
+    const cross = e1x * e2y - e1y * e2x, dot = e1x * e2x + e1y * e2y;
+    if (Math.abs(cross) <= 1e-9 && dot < 0) return false;
+    if (Math.abs(cross) > 1e-9) {
+      const s = Math.sign(cross);
+      if (winding === 0) winding = s;
+      else if (s !== winding) return false;
+    }
+    totalTurn += Math.atan2(cross, dot);
+  }
+  if (winding === 0 || Math.abs(Math.abs(totalTurn) - 2 * Math.PI) > 1e-4) return false;
+  for (let i = 0; i < n; i += 1) {
+    const a = pts[i], b = pts[(i + 1) % n], ex = b.x - a.x, ey = b.y - a.y, tol = 1e-9 * Math.hypot(ex, ey);
+    for (let k = 0; k < n; k += 1) {
+      if (winding * (ex * (pts[k].y - a.y) - ey * (pts[k].x - a.x)) < -tol) return false;
+    }
+  }
+  return true;
+}
 
 /**
  * Preflight validation for Generate inputs: explicitly refuses unsupported drive/segment types,
@@ -149,6 +186,9 @@ export function validateGeneratePreflight(
   }
   const robotIssues = validateRobotDetails(robot);
   if (robotIssues.length > 0) return fail("infeasible-rules", `${robotIssues[0].path}: ${robotIssues[0].message}`);
+  if (robot.footprint?.kind === "polygon" && !isSimpleConvexPolygon(robot.footprint.verticesM)) {
+    return fail("infeasible-rules", "$.footprint.verticesM: Robot footprint must be a non-self-intersecting convex polygon.");
+  }
   if (robot.driveModel?.loadBursts?.some((b) => b.currentA > 0 && b.endTimeS > b.startTimeS)) {
     return fail("unsupported", "Generate does not yet support time-varying driveModel.loadBursts; move steady loads to command power estimates or otherLoadA.");
   }
@@ -183,7 +223,9 @@ export function validateGeneratePreflight(
     if (!isOptBool(wp.stop) || !isOptBool(wp.thetaOn) || !isOptBool(wp.implicitHalfTurnClockwise)) {
       return fail("unsupported", `Waypoint ${w + 1} boolean flags (stop, thetaOn, implicitHalfTurnClockwise) must be booleans.`, { conflictWaypoint: w });
     }
-    if (!isFin(wp.x) || !isFin(wp.y) || !isFin(wp.theta)) return fail("infeasible-rules", `Waypoint ${w + 1} has non-finite position or heading.`, { conflictWaypoint: w });
+    if (!isFin(wp.x) || !isFin(wp.y) || !isAngleDeg(wp.theta)) {
+      return fail("infeasible-rules", `Waypoint ${w + 1} has non-finite position or out-of-range heading (|deg| <= ${MAX_AUTHORED_ANGLE_DEG}).`, { conflictWaypoint: w });
+    }
     if (!isPt(wp.prevC)) return fail("infeasible-rules", `Waypoint ${w + 1} has malformed prevC handle.`, { conflictWaypoint: w });
     if (!isPt(wp.nextC)) return fail("infeasible-rules", `Waypoint ${w + 1} has malformed nextC handle.`, { conflictWaypoint: w });
     if (w < segCount) {
@@ -201,7 +243,9 @@ export function validateGeneratePreflight(
     if ((wp.wait ?? 0) > 0 && !wp.stop) return fail("infeasible-rules", `Waypoint ${w + 1} wait requires a stopped waypoint (stop: true).`, { conflictWaypoint: w });
     if (!isDir(wp.rotationDirection)) return fail("unsupported", `Waypoint ${w + 1} uses unsupported rotationDirection "${String(wp.rotationDirection)}".`, { conflictWaypoint: w });
     if (wp.turnInPlace !== undefined) {
-      if (!isObj(wp.turnInPlace) || !isFin(wp.turnInPlace.headingDeg)) return fail("infeasible-rules", `Waypoint ${w + 1} turnInPlace heading must be finite.`, { conflictWaypoint: w });
+      if (!isObj(wp.turnInPlace) || !isAngleDeg(wp.turnInPlace.headingDeg)) {
+        return fail("infeasible-rules", `Waypoint ${w + 1} turnInPlace heading must be finite within +/-${MAX_AUTHORED_ANGLE_DEG} deg.`, { conflictWaypoint: w });
+      }
       if (wp.turnInPlace.direction !== undefined && !["shortest", "clockwise", "counterclockwise"].includes(wp.turnInPlace.direction)) {
         return fail("unsupported", `Waypoint ${w + 1} turnInPlace uses unsupported direction "${String(wp.turnInPlace.direction)}".`, { conflictWaypoint: w });
       }
@@ -209,13 +253,14 @@ export function validateGeneratePreflight(
     if (wp.jiggle !== undefined) {
       const jg = wp.jiggle;
       if (!isObj(jg)) return fail("infeasible-rules", `Waypoint ${w + 1} jiggle configuration is malformed.`, { conflictWaypoint: w });
-      const strokes = Number(jg.strokes);
-      if (!(Number(jg.distanceM) >= 0.03 && Number(jg.distanceM) <= 1.5 && Number(jg.strokeTimeS) >= 0.08 && Number(jg.strokeTimeS) <= 5.0
-        && Number.isInteger(strokes) && strokes >= 2 && strokes <= 12 && isFin(jg.startDeg) && isFin(jg.stepDeg))) {
-        return fail("infeasible-rules", `Waypoint ${w + 1} jiggle parameters are invalid (requires distanceM in [0.03, 1.5], integer strokes in 2..12, strokeTimeS in [0.08, 5]).`, { conflictWaypoint: w });
+      if (!(isFin(jg.distanceM) && jg.distanceM >= 0.03 && jg.distanceM <= 1.5
+        && isFin(jg.strokeTimeS) && jg.strokeTimeS >= 0.08 && jg.strokeTimeS <= 5.0
+        && typeof jg.strokes === "number" && Number.isInteger(jg.strokes) && jg.strokes >= 2 && jg.strokes <= 12
+        && isAngleDeg(jg.startDeg) && isAngleDeg(jg.stepDeg))) {
+        return fail("infeasible-rules", `Waypoint ${w + 1} jiggle parameters are invalid (requires finite distanceM in [0.03, 1.5], integer strokes in 2..12, strokeTimeS in [0.08, 5], angles within +/-${MAX_AUTHORED_ANGLE_DEG} deg).`, { conflictWaypoint: w });
       }
       const seen = new Set<number>();
-      for (let st = 0; st < strokes; st += 1) {
+      for (let st = 0; st < jg.strokes; st += 1) {
         const key = Math.round(((((jg.startDeg + jg.stepDeg * st) % 360) + 360) % 360) * 1000) / 1000;
         if (seen.has(key)) return fail("infeasible-rules", `Waypoint ${w + 1} jiggle directions must be unique.`, { conflictWaypoint: w });
         seen.add(key);
@@ -238,7 +283,7 @@ export function validateGeneratePreflight(
     f: unknown, d: unknown, w: unknown, t: unknown, defaultW: number, requireW: boolean, label: string,
   ): PreflightError | null => {
     const allowed = allowWp ? ["param", "dist", "wp"] : ["param", "dist"];
-    if ((requireExplicit || anchor !== undefined) && !allowed.includes(String(anchor))) {
+    if ((requireExplicit || anchor !== undefined) && (typeof anchor !== "string" || !allowed.includes(anchor))) {
       return { failureKind: "unsupported", reason: `${label} uses unsupported anchor "${String(anchor)}".` };
     }
     if (anchor === "wp") {
@@ -272,25 +317,39 @@ export function validateGeneratePreflight(
   if (pathDoc.targets !== undefined && !Array.isArray(pathDoc.targets)) return fail("unsupported", "path.targets must be an array.");
   for (let ti = 0; ti < (pathDoc.targets ?? []).length; ti += 1) {
     const tgt = pathDoc.targets[ti], label = `Rotation target #${ti + 1}`;
-    if (!isObj(tgt) || !isFin(tgt.deg)) return fail("infeasible-rules", `${label} has non-finite heading.`);
+    if (!isObj(tgt) || !isAngleDeg(tgt.deg)) return fail("infeasible-rules", `${label} has non-finite or out-of-range heading (|deg| <= ${MAX_AUTHORED_ANGLE_DEG}).`);
     if (!isDir(tgt.rotationDirection)) return fail("unsupported", `${label} uses unsupported rotationDirection "${String(tgt.rotationDirection)}".`);
     const err = validateAnchorPoint(tgt.anchor, true, false, tgt.f, tgt.d, tgt.w, tgt.t, 0, true, label);
     if (err) return { error: err, rules: emptyRules };
   }
 
   if (pathDoc.markers !== undefined && !Array.isArray(pathDoc.markers)) return fail("unsupported", "path.markers must be an array.");
-  for (let mi = 0; mi < (pathDoc.markers ?? []).length; mi += 1) {
-    const mk = pathDoc.markers[mi], label = `Marker #${mi + 1}`;
+  const rawMarkers = pathDoc.markers ?? [];
+  for (let mi = 0; mi < rawMarkers.length; mi += 1) {
+    const mk = rawMarkers[mi], label = `Marker #${mi + 1}`;
     if (!isObj(mk)) return fail("unsupported", `${label} is malformed.`);
-    if (mk.invocation !== undefined && (!isObj(mk.invocation) || typeof mk.invocation.commandId !== "string")) {
-      return fail("infeasible-rules", `${label} invocation must be an object with a string commandId.`);
-    }
-    if (mk.commandGroup !== undefined && (!isObj(mk.commandGroup) || !Array.isArray(mk.commandGroup.commands)
-      || !mk.commandGroup.commands.every((cmd) => isObj(cmd) && typeof cmd.commandId === "string"))) {
-      return fail("infeasible-rules", `${label} commandGroup must contain valid command invocations.`);
-    }
     const err = validateAnchorPoint(mk.anchor, false, false, mk.f, mk.d, undefined, undefined, 0, false, label);
     if (err) return { error: err, rules: emptyRules };
+  }
+  if (rawMarkers.some((mk) => isObj(mk) && (mk.invocation !== undefined || mk.commandGroup !== undefined))) {
+    const projCheck = validateProject({
+      schemaVersion: "1.4",
+      field: ACTIVE_FIELD_REFERENCE,
+      name: "generate",
+      plannerId: "optimizedTrajectory",
+      robot,
+      paths: [{
+        id: "generate", name: "generate", startVel: 0, goalVel: 0, waypoints: [], targets: [], ranges: [],
+        constraints: { maxVel: 1, maxAccel: 1, maxDecel: 1, maxAngVel: 1, maxAngAccel: 1 },
+        markers: rawMarkers.map((mk, mi) => ({
+          id: `m${mi}`, name: `m${mi}`, f: 0, anchor: "param",
+          ...(mk.invocation !== undefined ? { invocation: mk.invocation } : {}),
+          ...(mk.commandGroup !== undefined ? { commandGroup: mk.commandGroup } : {}),
+        })),
+      }],
+    });
+    const mkIssue = projCheck.issues.find((iss) => iss.severity === "error" && iss.path.startsWith("$.paths[0].markers"));
+    if (mkIssue) return fail("infeasible-rules", `${mkIssue.path}: ${mkIssue.message}`);
   }
 
   const elecErr = electricalConfigurationError(planningRobotForPath(robot, pathDoc));
@@ -357,8 +416,8 @@ export function validateGeneratePreflight(
     } else if (rule.kind === "aimPartAtPoint") {
       const ar = rule as AimPartAtPointRule;
       if (!validSpan(ar.startWaypoint, ar.endWaypoint, false) || !isPt(ar.targetM)
-        || (ar.partOffsetM && !isPt(ar.partOffsetM))
-        || (ar.yawOffsetRad !== undefined && !isFin(ar.yawOffsetRad))
+        || (ar.partOffsetM !== undefined && !isPt(ar.partOffsetM))
+        || (ar.yawOffsetRad !== undefined && (!isFin(ar.yawOffsetRad) || Math.abs(ar.yawOffsetRad) > MAX_AUTHORED_ANGLE_RAD))
         || (ar.toleranceRad !== undefined && !isPos(ar.toleranceRad))) {
         return fail("infeasible-rules", `AimPartAtPoint rule "${label}" has invalid parameters or waypoint span.`);
       }
