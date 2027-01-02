@@ -32,6 +32,7 @@ export interface ResolvedPhysics {
   busModel: SharedBusModel | null;
   cxM: number[]; cyM: number[];
   vMax: number; rawFreeSpeed: number; rawFreeSpeedElec: number;
+  matchedWheelForceLimitN: number;
   fTrac0: number; invFTrac02: number; fMotorCap: number; invFMotor2: number;
   fStallLine: number; fMotorCapElec: number; invFMotorCapElec2: number; fBrakeCapElec: number;
   aMotorChassis: number; vLim: number; aLim: number; aTanPosLim: number; aTanNegLim: number;
@@ -119,11 +120,12 @@ export function resolvePhysics(
   const elecSafety = hasElectrical ? (busModel ? 0.985 : 0.935) : 0.955;
   const forceSafety = isChoreo ? 0.999 : 0.955 * tractionScale;
 
+  const matchedWheelForceLimitN = matchedChoreo?.maxWheelForceN
+    ?? Math.min((hardLimits.motorAccelMps2 * mass) / 4, ((dm.wheelFrictionCoefficient ?? 1.2) * mass * GRAVITY_MPS2) / 4);
   let fMotorCap: number, fTrac0: number;
   if (isChoreo) {
-    const fWheel = matchedChoreo?.maxWheelForceN ?? Math.min((hardLimits.motorAccelMps2 * mass) / 4, ((dm.wheelFrictionCoefficient ?? 1.2) * mass * GRAVITY_MPS2) / 4);
-    fMotorCap = fWheel * hullSafety;
-    fTrac0 = fWheel * hullSafety;
+    fMotorCap = matchedWheelForceLimitN * hullSafety;
+    fTrac0 = matchedWheelForceLimitN * hullSafety;
   } else {
     fMotorCap = ((Math.min(hardLimits.motorCapAccelMps2, hardLimits.brakingCapAccelMps2) * mass) / 4) * forceSafety * hullSafety;
     fTrac0 = (((dm.wheelFrictionCoefficient ?? 1.2) * mass * GRAVITY_MPS2) / 4) * forceSafety * hullSafety;
@@ -164,7 +166,7 @@ export function resolvePhysics(
 
   return {
     physicsMode, drivingStyle, isMaxAll, physInput, mass, moi, halfL, halfW, rMod2, modRobot, basis, nFlat,
-    hasLoadTransfer, hasElectrical, busModel, cxM, cyM, vMax, rawFreeSpeed, rawFreeSpeedElec,
+    hasLoadTransfer, hasElectrical, busModel, cxM, cyM, vMax, rawFreeSpeed, rawFreeSpeedElec, matchedWheelForceLimitN,
     fTrac0, invFTrac02: 1 / (fTrac0 * fTrac0), fMotorCap, invFMotor2: 1 / (fMotorCap * fMotorCap),
     fStallLine, fMotorCapElec, invFMotorCapElec2: 1 / (fMotorCapElec * fMotorCapElec), fBrakeCapElec,
     aMotorChassis, vLim, aLim, aTanPosLim, aTanNegLim, wLim, alphaLim, hardMaxJerkMps3, hardMaxAngJerkRadps3,

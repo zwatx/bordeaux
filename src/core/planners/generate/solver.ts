@@ -479,7 +479,7 @@ function qualifyNormalIncumbent(
     const verts = obstacleModel?.vertices ?? robotFootprintVertices(robot);
     for (const kr of regionRules) {
       const r = certifyKeepInRegionContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, timeline, verts, kr);
-      if (r.inconclusive || r.maxViolationM > 5e-4) return fail;
+      if (r.inconclusive || r.maxViolationM > 1e-9) return fail;
     }
     if (pointRules.length > 0) {
       const d = certifyPartRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, timeline, pointRules);
@@ -760,7 +760,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
     }
     if (cert.regionRuleInconclusive) return { ok: false, failureKind: "inconclusive", reason: "KeepInRegion continuous rotated-footprint bound was inconclusive within subdivision budget." };
     for (let ri = 0; ri < regionRules.length; ri += 1) {
-      if (cert.regionRuleMaxViolationM[ri] > 5e-4) return { ok: false, failureKind: "infeasible-rules", conflictSegment: regionRules[ri].startWaypoint, reason: `KeepInRegion "${regionRules[ri].label ?? `#${ri + 1}`}" exceeded boundary by ${(cert.regionRuleMaxViolationM[ri] * 100).toFixed(2)} cm.` };
+      if (cert.regionRuleMaxViolationM[ri] > 1e-9) return { ok: false, failureKind: "infeasible-rules", conflictSegment: regionRules[ri].startWaypoint, reason: `KeepInRegion "${regionRules[ri].label ?? `#${ri + 1}`}" exceeded boundary by ${(cert.regionRuleMaxViolationM[ri] * 100).toFixed(2)} cm.` };
     }
     for (let pi = 0; pi < pointRules.length; pi += 1) {
       if (cert.partRuleMaxDistM[pi] > monotoneZeroTol(pointRules[pi].maxRadiusM, 1e-4)) return { ok: false, failureKind: "infeasible-rules", reason: `Part rule "${pointRules[pi].label ?? `#${pi + 1}`}" exceeded radius (${(cert.partRuleMaxDistM[pi] * 100).toFixed(2)} cm > ${(pointRules[pi].maxRadiusM * 100).toFixed(1)} cm).` };
@@ -775,8 +775,15 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
       if (!cert.jerkDiagnostics.valid) return { ok: false, failureKind: "infeasible-rules", reason: cert.jerkDiagnostics.messages[0] ?? "Final trajectory exceeded authored maxJerk / maxAngJerk limits." };
       if (!cert.bordeauxValidation.valid) return { ok: false, failureKind: "validation-failed", reason: `Bordeaux validation failed (${cert.bordeauxValidation.kinds.join(", ")}).` };
       if (!cert.electricalValid) return { ok: false, failureKind: "validation-failed", reason: "Shared-bus electrical check (predictBus) failed on solver allocation." };
-      if (!cert.exportedForcesValid) return { ok: false, failureKind: "validation-failed", reason: "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus)." };
       if (phys.hasLoadTransfer && cert.minWheelLoadFrac < 0.03) return { ok: false, failureKind: "validation-failed", reason: `Full-contact wheel load check failed (minimum wheel load fraction ${(cert.minWheelLoadFrac * 100).toFixed(2)}% < 3.0%).` };
+    }
+    if (!cert.exportedForcesValid) {
+      return {
+        ok: false, failureKind: "validation-failed",
+        reason: physicsMode === "bordeaux"
+          ? "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus)."
+          : `Exported module forces exceeded matched-choreo wheel force limit (${phys.matchedWheelForceLimitN.toFixed(1)} N).`,
+      };
     }
     if (!cert.kinematicValid) return { ok: false, failureKind: "validation-failed", reason: cert.kinematicReason ?? "Exported pose kinematics disagreed with reported values or exceeded limits." };
     if (!cert.subdivisionValid) return { ok: false, failureKind: "validation-failed", reason: cert.subdivisionError ?? "Export subdivision check failed." };
@@ -894,6 +901,21 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
         if (!pol) return emptyFailure("cancelled", "Generate was cancelled.");
         if (pol.chk.ok || (pol.core.converged && pol.cert.curveDeviation.maxFrechetM < ev.cert.curveDeviation.maxFrechetM)) ev = pol;
         else break;
+      }
+
+      if (!ev.chk.ok && (ev.chk.failureKind === "infeasible-rules" || ev.chk.failureKind === "non-convergent") && (stayInLaneRules.length > 0 || regionRules.length > 0)) {
+        const relaxedOpts: CoreSolveOptions = { laneMarginScale: 0, regionPadScale: 0.15 };
+        let relaxed = attempt(seed, phys, phys, maxOuterDefault, [], ev.obsPins, relaxedOpts);
+        if (!relaxed) return emptyFailure("cancelled", "Generate was cancelled.");
+        if (!relaxed.chk.ok && relaxed.core.converged && relaxed.chk.failureKind === "infeasible-rules" && stayInLaneRules.length > 0) {
+          const nextPins = collectFrechetPins(relaxed.core, relaxed.cert, mesh, polylines, segDrawnLaneLimit, freePositions, relaxed.pins);
+          if (nextPins.length > 0) {
+            const pol = attempt({ X: relaxed.core.X, T: relaxed.core.T, Z: relaxed.core.Z }, phys, phys, maxOuterDefault, nextPins, relaxed.obsPins, { ...relaxedOpts, minOuter: 2 });
+            if (!pol) return emptyFailure("cancelled", "Generate was cancelled.");
+            if (pol.chk.ok) relaxed = pol;
+          }
+        }
+        if (relaxed.chk.ok) ev = relaxed;
       }
 
       if (!ev.chk.ok && ev.core.converged && ev.chk.failureKind === "validation-failed" && physicsMode === "bordeaux" && (!useObstacles || ev.cert.routeSafetyValid)) {

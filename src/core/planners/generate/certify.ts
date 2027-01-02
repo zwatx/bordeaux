@@ -4,6 +4,7 @@ import { minimumBusVoltage, predictBus } from "../../electricalPower";
 import { buildModuleForces, type ModuleForcesN } from "../../export/moduleForces";
 import { assertSubdivisionKeepsMotion, densifyRobotSamples } from "../../export/robotSamples";
 import { ACTIVE_FIELD_REFERENCE } from "../../field/rebuilt2026";
+import { GRAVITY_MPS2 } from "../../loadTransfer";
 import { movingTurnDelta, wrapRadians } from "../../math/angles";
 import { robotHardLimits } from "../../robotLimits";
 import type {
@@ -778,6 +779,29 @@ export function finalizeCertifiedCandidate(
   return out;
 }
 
+/** Build a flat-load, electrical-free RobotConfig matching `matched-choreo` speed & wheel-force caps for BDX force export. */
+function matchedChoreoExportRobot(plannedRobot: RobotConfig, phys: ResolvedPhysics): RobotConfig {
+  const dm = plannedRobot.driveModel!;
+  const wheelDiam = dm.wheelDiameterM > 0 ? dm.wheelDiameterM : 0.1016;
+  const gear = dm.gearRatio > 0 ? dm.gearRatio : 6.12;
+  const fLim = Math.max(1e-3, phys.matchedWheelForceLimitN);
+  return {
+    ...plannedRobot,
+    maxSpeed: phys.rawFreeSpeed,
+    driveModel: {
+      ...dm,
+      motorId: "custom", motorCount: 4, wheelDiameterM: wheelDiam, gearRatio: gear,
+      motorFreeRpm: (phys.rawFreeSpeed * 60 * gear) / (Math.PI * wheelDiam),
+      motorMaxTorqueNm: (fLim * (wheelDiam * 0.5)) / gear,
+      wheelFrictionCoefficient: (4 * fLim) / (phys.mass * GRAVITY_MPS2),
+      cgHeightM: 0,
+      motorStallCurrentA: undefined, motorFreeCurrentA: undefined, driveCurrentLimitA: undefined,
+      batteryVoltageV: undefined, batteryResistanceOhm: undefined, driveEfficiency: undefined,
+      controlReserve: undefined, otherLoadA: undefined,
+    },
+  };
+}
+
 /** Certify solved collocation trajectory after Bordeaux stationary actions (`"intermediate"` defers `routeSafetyIssue` & uncorridored Fréchet to `finalizeCertifiedCandidate`). */
 export function certifyGeneratedTrajectory(
   X: Float64Array, T: Float64Array, Z: Float64Array, mesh: CollocationMesh, headingPlan: CompiledHeadingPlan,
@@ -790,6 +814,7 @@ export function certifyGeneratedTrajectory(
 ): CertifiedTrajectoryOutput {
   const plannedRobot = planningRobotForPath(robot, pathDoc);
   const hardLimits = robotHardLimits(plannedRobot);
+  const exportForceRobot = phys.physicsMode === "matched-choreo" ? matchedChoreoExportRobot(plannedRobot, phys) : plannedRobot;
   const wpDepartureHeadings = mesh.wpDepNode.map((kDep) => X[6 * kDep + 2]);
 
   const evaluateExported = (postSamples: readonly TrajectorySample[], fallbackSamples: GenerateSample[], solvedPath: PathDoc) => {
@@ -804,7 +829,7 @@ export function certifyGeneratedTrajectory(
       const dense = densifyRobotSamples(postSamples, exportedTangents, canonical.points.map((p) => p.curvatureInvM));
       assertSubdivisionKeepsMotion(postSamples, dense.samples, dense.sourceIndices);
       if (dense.samples.length > MAX_BDX_SAMPLES) { subdivisionValid = false; subdivisionError = `Densified sample count ${dense.samples.length} exceeds BDX limit ${MAX_BDX_SAMPLES}.`; }
-      exportedModuleForces = buildModuleForces(plannedRobot, dense.samples, dense.travelHeadings, dense.curvatures);
+      exportedModuleForces = buildModuleForces(exportForceRobot, dense.samples, dense.travelHeadings, dense.curvatures);
       const allFinite = exportedModuleForces.length === dense.samples.length && exportedModuleForces.every((row) => row.every(Number.isFinite));
       if (allFinite) {
         if (phys.physicsMode === "bordeaux") {
@@ -831,7 +856,10 @@ export function certifyGeneratedTrajectory(
             }
           }
           exportedForcesValid = ok;
-        } else exportedForcesValid = true;
+        } else {
+          const fCap = phys.matchedWheelForceLimitN + Math.max(1e-3, 1e-3 * phys.matchedWheelForceLimitN);
+          exportedForcesValid = exportedModuleForces.every((row) => row.every((f) => Math.abs(f) <= fCap));
+        }
       }
     } catch (err) {
       subdivisionValid = false; subdivisionError = err instanceof Error ? err.message : String(err); exportedForcesValid = false;
@@ -869,9 +897,9 @@ export function certifyGeneratedTrajectory(
       exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples, validationInput.path),
     };
   };
-  const needsPolish = (r: RunCertResult) =>
-    phys.physicsMode === "bordeaux" && !r.stat.errorMessage
-    && (r.val.violations.length > 0 || !r.jerk.valid || (phys.hasLoadTransfer && r.minWheelLoadFrac < 0.03) || (r.exp !== null && !r.exp.exportedForcesValid));
+  const needsPolish = (r: RunCertResult) => !r.stat.errorMessage && (phys.physicsMode === "bordeaux"
+    ? (r.val.violations.length > 0 || !r.jerk.valid || (phys.hasLoadTransfer && r.minWheelLoadFrac < 0.03) || (r.exp !== null && !r.exp.exportedForcesValid))
+    : (r.exp !== null && !r.exp.exportedForcesValid));
 
   let cur = runCert(1.0, false);
   if (needsPolish(cur)) {

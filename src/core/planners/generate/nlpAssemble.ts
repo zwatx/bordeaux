@@ -3,6 +3,7 @@ import { movingTurnDelta, wrapRadians } from "../../math/angles";
 import { FIELD_X_MAX, FIELD_X_MIN, FIELD_Y_MAX, FIELD_Y_MIN } from "../../math/fieldBounds";
 import type { ControlPoint, PathDoc, RobotConfig } from "../../types";
 import { spansOverLookAtPoint } from "../headingTransitions";
+import { waypointTurnDelta } from "../stationaryActions";
 import {
   closestOnPolylineInto,
   computeSoftGuideScales,
@@ -42,7 +43,10 @@ export interface CoreSolveDuals {
   rhoEq: number; rhoIneq: number; rhoQuad: number; lamEq: Float64Array; muIneq: Float64Array;
   nEq: number; nIneq: number; offObsPin: number; nObsPin: number; outerDone: number;
 }
-export interface CoreSolveOptions { minOuter?: number; strictMaxOuter?: boolean; warmDuals?: CoreSolveDuals; }
+export interface CoreSolveOptions {
+  minOuter?: number; strictMaxOuter?: boolean; warmDuals?: CoreSolveDuals;
+  laneMarginScale?: number; regionPadScale?: number;
+}
 export interface CoreSolveResult {
   converged: boolean; cancelled: boolean; X: Float64Array; T: Float64Array; Z: Float64Array;
   newtonIters: number; maxEq: number; maxIneq: number; guideCostS: number;
@@ -335,27 +339,29 @@ export function runCoreSolve(
   }
 
   // 2) Drawn lane, chord lane, and soft drawing preference setup
+  const laneScale = solveOpts.laneMarginScale ?? 1.0;
   const hasAnyDrawnLane = segDrawnLaneLimit.some((d) => d !== null && Number.isFinite(d));
   const segEffR = segDrawnLaneLimit.map((d, sIdx) => {
     if (d === null || !Number.isFinite(d)) return null;
     if (d <= 5e-5) return 0;
     const epsC = polylines[sIdx]?.epsCurveM ?? 0;
-    return Math.max(1e-5, d - Math.min(0.007, 0.14 * d) - epsC);
+    return Math.max(1e-5, d - laneScale * Math.min(0.007, 0.14 * d) - epsC);
   });
   const drawnEndEqs: Array<{ k: number; px: number; py: number }> = [];
   const drawnEndIneqs: Array<{ k: number; px: number; py: number; invR2: number }> = [];
   const seenDrawnEndEq = new Set<number>();
   for (let s = 0; s < segCount; s += 1) {
-    const effR = segEffR[s];
-    if (effR === null) continue;
+    const rawD = segDrawnLaneLimit[s], effR = segEffR[s];
+    if (rawD === null || effR === null) continue;
     const pts = polylines[s].points;
     if (pts.length < 2) continue;
+    const endR = effR === 0 ? 0 : Math.max(1e-5, rawD - (polylines[s]?.epsCurveM ?? 0));
     for (const [k, pt] of [[segStartNode[s], pts[0]], [segEndNode[s], pts[pts.length - 1]]] as const) {
       if (fixed[6 * k]) continue;
-      if (effR === 0) {
+      if (endR === 0) {
         if (!seenDrawnEndEq.has(k)) { seenDrawnEndEq.add(k); drawnEndEqs.push({ k, px: pt.x, py: pt.y }); }
       } else {
-        drawnEndIneqs.push({ k, px: pt.x, py: pt.y, invR2: 1 / (effR * effR) });
+        drawnEndIneqs.push({ k, px: pt.x, py: pt.y, invR2: 1 / (endR * endR) });
       }
     }
   }
@@ -370,14 +376,17 @@ export function runCoreSolve(
     if (len < 1e-9) continue;
     const nx = -(bWp.y - aWp.y) / len, ny = (bWp.x - aWp.x) / len;
     const isExact = cr.maxDistanceM < 5e-5;
-    const effR = isExact ? 0 : Math.max(1e-5, cr.maxDistanceM - Math.min(0.005, 0.10 * cr.maxDistanceM));
+    const effR = isExact ? 0 : Math.max(1e-5, cr.maxDistanceM - laneScale * Math.min(0.005, 0.10 * cr.maxDistanceM));
     const invR2 = isExact ? 0 : 1 / (effR * effR);
+    const endInvR2 = isExact ? 0 : 1 / (cr.maxDistanceM * cr.maxDistanceM);
     for (let s = cr.startWaypoint; s < cr.endWaypoint; s += 1) {
       segHasAnyLane[s] = 1;
       for (let k = segStartNode[s]; k <= segEndNode[s]; k += 1) {
         if (fixed[6 * k] && fixed[6 * k + 1]) continue;
+        const isEnd = k === wpArrNode[cr.startWaypoint] || k === wpDepNode[cr.startWaypoint]
+          || k === wpArrNode[cr.endWaypoint] || k === wpDepNode[cr.endWaypoint];
         if (isExact) chordExactSites.push({ k, e: -1, ax: aWp.x, ay: aWp.y, nx, ny });
-        else chordIneqSites.push({ k, e: -1, ax: aWp.x, ay: aWp.y, nx, ny, invR2 });
+        else chordIneqSites.push({ k, e: -1, ax: aWp.x, ay: aWp.y, nx, ny, invR2: isEnd ? endInvR2 : invR2 });
       }
     }
     for (let e = 0; e < N; e += 1) {
@@ -496,25 +505,43 @@ export function runCoreSolve(
   const footprintVerts: readonly ControlPoint[] = obstacleModel?.vertices ?? robotFootprintVertices(prob.robot);
   const nFootVerts = footprintVerts.length;
 
-  const regionSites: Array<PoseSite & { rule: KeepInRegionRule; padM: number; slotBase: number }> = [];
+  const regionSites: Array<PoseSite & {
+    rule: KeepInRegionRule; padM: number; slotBase: number;
+    wpIdx?: number; turnU?: number; turnDepH?: number; fixedH?: number; ox?: number; oy?: number;
+  }> = [];
   let totalRegSlots = 0;
+  const regPadM = Math.max(3e-4, 0.004 * (solveOpts.regionPadScale ?? 1.0));
   for (const kr of regionRules) {
     const w0 = kr.startWaypoint, w1 = kr.endWaypoint ?? kr.startWaypoint;
-    const padM = 0.004;
+    const padM = regPadM;
     const count = kr.shape.kind === "circle" ? nFootVerts : 4 * nFootVerts;
-    const pushReg = (k: number, e: number) => {
-      regionSites.push({ k, e, rule: kr, padM, slotBase: totalRegSlots });
+    const pushReg = (k: number, e: number, extra?: { wpIdx?: number; turnU?: number; turnDepH?: number; fixedH?: number; ox?: number; oy?: number }) => {
+      regionSites.push({ k, e, rule: kr, padM, slotBase: totalRegSlots, ...extra });
       totalRegSlots += count;
     };
-    if (w0 === w1) {
-      pushReg(wpArrNode[w0], -1);
-      if (wpDepNode[w0] !== wpArrNode[w0]) pushReg(wpDepNode[w0], -1);
-    } else {
-      const seenK = new Set<number>();
+    const seenK = new Set<number>();
+    if (w0 < w1) {
       for (let s = w0; s < w1; s += 1) {
         for (let k = segStartNode[s]; k <= segEndNode[s]; k += 1) if (!seenK.has(k)) { seenK.add(k); pushReg(k, -1); }
       }
       for (let e = 0; e < N; e += 1) if (intSeg[e] >= w0 && intSeg[e] < w1) pushReg(-1, e);
+    }
+    for (let w = w0; w <= w1; w += 1) {
+      const kArr = wpArrNode[w], kDep = wpDepNode[w], wp = rawWps[w], wSpec = headingPlan.waypoints[w];
+      if (!seenK.has(kArr)) { seenK.add(kArr); pushReg(kArr, -1); }
+      if (!seenK.has(kDep)) { seenK.add(kDep); pushReg(kDep, -1); }
+      const hasTurn = Boolean(wp.turnInPlace || wSpec.hasStationaryHeadingBreak);
+      const depH = wp.turnInPlace ? wp.turnInPlace.headingDeg * DEG + headingPlan.revRad : wSpec.depHeadingRad;
+      if (hasTurn) {
+        for (const turnU of [0.25, 0.5, 0.75]) pushReg(kArr, -1, { wpIdx: w, turnU, turnDepH: depH });
+      }
+      if (wp.jiggle) {
+        const postH = hasTurn ? depH : wSpec.arrHeadingRad, d = wp.jiggle.distanceM;
+        for (let st = 0; st < wp.jiggle.strokes; st += 1) {
+          const ang = postH + (wp.jiggle.startDeg + wp.jiggle.stepDeg * st) * DEG;
+          pushReg(kArr, -1, { fixedH: postH, ox: Math.cos(ang) * d, oy: Math.sin(ang) * d });
+        }
+      }
     }
   }
 
@@ -1546,7 +1573,11 @@ export function runCoreSolve(
     for (let ri = 0; ri < regionSites.length; ri += 1) {
       const rs = regionSites[ri];
       evalSitePose(curX, curT, rs);
-      const co = Math.cos(sitePose.h), sn = Math.sin(sitePose.h);
+      const h = rs.fixedH !== undefined ? rs.fixedH
+        : (rs.turnU !== undefined ? sitePose.h + waypointTurnDelta(rawWps[rs.wpIdx!], sitePose.h, rs.turnDepH!) * rs.turnU : sitePose.h);
+      const dhScale = rs.fixedH !== undefined ? 0 : (rs.turnU !== undefined ? 1 - rs.turnU : 1);
+      const px = sitePose.x + (rs.ox ?? 0), py = sitePose.y + (rs.oy ?? 0);
+      const co = Math.cos(h), sn = Math.sin(h);
       const baseSlot = offReg + rs.slotBase;
       const sh = rs.rule.shape;
       if (sh.kind === "circle") {
@@ -1554,22 +1585,22 @@ export function runCoreSolve(
         for (let vi = 0; vi < nFootVerts; vi += 1) {
           const rxW = co * footprintVerts[vi].x - sn * footprintVerts[vi].y;
           const ryW = sn * footprintVerts[vi].x + co * footprintVerts[vi].y;
-          const ex = sitePose.x + rxW - sh.centerM.x, ey = sitePose.y + ryW - sh.centerM.y;
+          const ex = px + rxW - sh.centerM.x, ey = py + ryW - sh.centerM.y;
           if (recIneq(baseSlot + vi, (ex * ex + ey * ey) * invR2 - 1.0) && assemble) {
             const gx = 2 * ex * invR2, gy = 2 * ey * invR2;
-            pullbackSite(curX, curT, rs, gx, gy, gx * -ryW + gy * rxW, tmpD1, tmpD2);
+            pullbackSite(curX, curT, rs, gx, gy, (gx * -ryW + gy * rxW) * dhScale, tmpD1, tmpD2);
           }
         }
       } else {
         for (let vi = 0; vi < nFootVerts; vi += 1) {
           const rxW = co * footprintVerts[vi].x - sn * footprintVerts[vi].y;
           const ryW = sn * footprintVerts[vi].x + co * footprintVerts[vi].y;
-          const wx = sitePose.x + rxW, wy = sitePose.y + ryW;
+          const wx = px + rxW, wy = py + ryW;
           const sB = baseSlot + 4 * vi;
-          if (recIneq(sB, (sh.xMin + rs.padM - wx) * invObsScale) && assemble) pullbackSite(curX, curT, rs, -invObsScale, 0, ryW * invObsScale, tmpD1, tmpD2);
-          if (recIneq(sB + 1, (wx - (sh.xMax - rs.padM)) * invObsScale) && assemble) pullbackSite(curX, curT, rs, invObsScale, 0, -ryW * invObsScale, tmpD1, tmpD2);
-          if (recIneq(sB + 2, (sh.yMin + rs.padM - wy) * invObsScale) && assemble) pullbackSite(curX, curT, rs, 0, -invObsScale, -rxW * invObsScale, tmpD1, tmpD2);
-          if (recIneq(sB + 3, (wy - (sh.yMax - rs.padM)) * invObsScale) && assemble) pullbackSite(curX, curT, rs, 0, invObsScale, rxW * invObsScale, tmpD1, tmpD2);
+          if (recIneq(sB, (sh.xMin + rs.padM - wx) * invObsScale) && assemble) pullbackSite(curX, curT, rs, -invObsScale, 0, ryW * invObsScale * dhScale, tmpD1, tmpD2);
+          if (recIneq(sB + 1, (wx - (sh.xMax - rs.padM)) * invObsScale) && assemble) pullbackSite(curX, curT, rs, invObsScale, 0, -ryW * invObsScale * dhScale, tmpD1, tmpD2);
+          if (recIneq(sB + 2, (sh.yMin + rs.padM - wy) * invObsScale) && assemble) pullbackSite(curX, curT, rs, 0, -invObsScale, -rxW * invObsScale * dhScale, tmpD1, tmpD2);
+          if (recIneq(sB + 3, (wy - (sh.yMax - rs.padM)) * invObsScale) && assemble) pullbackSite(curX, curT, rs, 0, invObsScale, rxW * invObsScale * dhScale, tmpD1, tmpD2);
         }
       }
     }
@@ -1934,10 +1965,13 @@ export function runCoreSolve(
       muIneq[i] = Math.min(200, Math.max(muFloor, nextMu));
     }
 
+    const hasExactPosEq = exactPointEqs.length > 0 || drawnEndEqs.length > 0 || chordExactSites.length > 0;
+    const eqTightTol = hasExactPosEq ? 5e-5 : 2e-4;
+    const eqLooseTol = hasExactPosEq ? 8e-5 : 2e-3;
     const kinTight = post.maxVelDef < 0.025 && post.maxOmegaDef < 0.05 && post.maxDriftNorm < 0.5 && post.maxHDrift < 0.25 * DEG;
     const kinOk = post.maxVelDef < 0.05 && post.maxOmegaDef < 0.10 && post.maxDriftNorm <= 1.0 && post.maxHDrift <= 0.6 * DEG;
-    if (post.maxEq < 2e-4 && post.maxIneq < 2e-3 && kinTight && outer >= minOuter) break;
-    if (outer + 1 >= maxOuter && (solveOpts.strictMaxOuter || (post.maxEq < 2e-3 && post.maxIneq < 0.02 && kinOk))) break;
+    if (post.maxEq < eqTightTol && post.maxIneq < 2e-3 && kinTight && outer >= minOuter) break;
+    if (outer + 1 >= maxOuter && (solveOpts.strictMaxOuter || (post.maxEq < eqLooseTol && post.maxIneq < 0.02 && kinOk))) break;
     rhoEq = Math.min(200000, rhoEq * 2.1);
     rhoIneq = Math.min(600, rhoIneq * 1.75);
     rhoQuad = Math.min(15000, rhoQuad * 2.0);
