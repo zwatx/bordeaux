@@ -2545,5 +2545,151 @@ describe("Generate production solver core (PR 1)", () => {
         expect(rObsA.remappingIterations, `anchor=${anchor}`).toBeLessThanOrEqual(2);
       }
     }, 20_000);
+
+    it("R4-Finding 1 & 3: enforces exact zone boundaries for turns, jiggles, and waits at start/mid/end (dist & wp) and matched-choreo stationary limits", () => {
+      const robot = newRobot();
+      const jig = { distanceM: 0.12, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.1 };
+      const measureActionSpan = (samples: readonly { t: number; x: number; y: number; headingRad: number }[], i0: number, i1: number) => {
+        let maxW = 0, maxV = 0, maxA = 0, pV = 0, pDt = 0, hasPrev = false;
+        for (let i = i0 + 1; i <= i1; i += 1) {
+          const a = samples[i - 1], b = samples[i], dt = b.t - a.t;
+          if (dt <= 1e-9) { hasPrev = false; continue; }
+          const v = Math.hypot(b.x - a.x, b.y - a.y) / dt;
+          const w = Math.abs(b.headingRad - a.headingRad) / dt;
+          maxV = Math.max(maxV, v); maxW = Math.max(maxW, w);
+          if (hasPrev) maxA = Math.max(maxA, Math.abs(v - pV) / (0.5 * (pDt + dt)));
+          pV = v; pDt = dt; hasPrev = true;
+        }
+        return { maxWDeg: (maxW * 180) / Math.PI, maxV, maxA };
+      };
+
+      // #1a: Exact distance consistency + terminal dist [0, 2] turn & jiggle repros
+      const pEndTurn = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90 } },
+      ], { ranges: [{ anchor: "dist", f0: 0, f1: 1, d0: 0, d1: 2, maxAngVel: 30 }] });
+      const rEndTurn = generateTrajectory({ path: pEndTurn, robot });
+      expect(rEndTurn.ok, rEndTurn.reason).toBe(true);
+      expect(Math.abs(rEndTurn.movingDistanceM - 2)).toBeLessThan(1e-6);
+      const endTurnPeak = measureActionSpan(rEndTurn.plannerResult!.samples, 0, rEndTurn.plannerResult!.samples.length - 1);
+      expect(endTurnPeak.maxWDeg).toBeLessThanOrEqual(30.6);
+
+      const pEndJig = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+      ], { ranges: [{ anchor: "dist", f0: 0, f1: 1, d0: 0, d1: 2, maxAccel: 1.5, maxDecel: 1.5 }] });
+      const rEndJig = generateTrajectory({ path: pEndJig, robot });
+      expect(rEndJig.ok, rEndJig.reason).toBe(true);
+      const sEndJig = rEndJig.plannerResult!.samples;
+      const jigStartIdx = rEndJig.plannerResult!.waypointSampleIndices![1];
+      expect(measureActionSpan(sEndJig, jigStartIdx, sEndJig.length - 1).maxA).toBeLessThanOrEqual(1.65);
+
+      // #1b: Matrix of turns, jiggles, and waits at start (wp 0), middle (wp 1), and end (wp 2),
+      // with zones starting or ending exactly at that waypoint, for both dist and wp anchors.
+      type ZoneCase = { label: string; wpIdx: 0 | 1 | 2; anchor: "dist" | "wp"; d0: number; d1: number; w0: number; w1: number };
+      const zoneCases: ZoneCase[] = [
+        { label: "start-starts-dist", wpIdx: 0, anchor: "dist", d0: 0, d1: 1, w0: 0, w1: 1 },
+        { label: "start-starts-wp",   wpIdx: 0, anchor: "wp",   d0: 0, d1: 1, w0: 0, w1: 1 },
+        { label: "mid-ends-dist",     wpIdx: 1, anchor: "dist", d0: 0, d1: 1, w0: 0, w1: 1 },
+        { label: "mid-starts-dist",   wpIdx: 1, anchor: "dist", d0: 1, d1: 2, w0: 1, w1: 2 },
+        { label: "mid-ends-wp",       wpIdx: 1, anchor: "wp",   d0: 0, d1: 1, w0: 0, w1: 1 },
+        { label: "mid-starts-wp",     wpIdx: 1, anchor: "wp",   d0: 1, d1: 2, w0: 1, w1: 2 },
+        { label: "end-ends-dist",     wpIdx: 2, anchor: "dist", d0: 1, d1: 2, w0: 1, w1: 2 },
+        { label: "end-ends-wp",       wpIdx: 2, anchor: "wp",   d0: 1, d1: 2, w0: 1, w1: 2 },
+      ];
+      for (const zc of zoneCases) {
+        const range = zc.anchor === "dist"
+          ? { anchor: "dist" as const, f0: zc.d0 / 2, f1: zc.d1 / 2, d0: zc.d0, d1: zc.d1, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30 }
+          : { anchor: "wp" as const, f0: zc.w0 / 2, f1: zc.w1 / 2, w0: zc.w0, w1: zc.w1, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30 };
+
+        // Turn + Wait at wpIdx
+        const wpsTurn = [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+          { x: 0, y: 0, theta: zc.wpIdx === 0 ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+          { x: 1, y: 0, theta: zc.wpIdx <= 1 ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+        ];
+        (wpsTurn[zc.wpIdx] as Record<string, unknown>).turnInPlace = { headingDeg: 90 };
+        (wpsTurn[zc.wpIdx] as Record<string, unknown>).wait = 0.25;
+        const rTurn = generateTrajectory({ path: makePath(robot, wpsTurn, { ranges: [range] }), robot, options: { obstacles: { enabled: false } } });
+        expect(rTurn.ok, `turn+wait ${zc.label}: ${rTurn.reason ?? ""}`).toBe(true);
+        const acts = rTurn.plannerResult!.stationaryActions ?? [];
+        const turnAct = acts.find((a) => a.kind === "turn" && a.waypointIndex === zc.wpIdx);
+        const waitAct = acts.find((a) => a.kind === "wait" && a.waypointIndex === zc.wpIdx);
+        expect(turnAct, `turnAct ${zc.label}`).toBeDefined();
+        expect(waitAct, `waitAct ${zc.label}`).toBeDefined();
+        expect(waitAct!.endTimeS - waitAct!.startTimeS).toBeCloseTo(0.25, 2);
+        const sTurn = rTurn.plannerResult!.samples;
+        const iTurn0 = sTurn.findIndex((q) => q.t >= turnAct!.startTimeS - 1e-6);
+        const iTurn1 = sTurn.findIndex((q) => q.t >= turnAct!.endTimeS - 1e-6);
+        expect(measureActionSpan(sTurn, iTurn0, iTurn1).maxWDeg, `turn omega ${zc.label}`).toBeLessThanOrEqual(30.6);
+
+        // Jiggle + Wait at wpIdx
+        const wpsJig = [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+        ];
+        (wpsJig[zc.wpIdx] as Record<string, unknown>).jiggle = jig;
+        (wpsJig[zc.wpIdx] as Record<string, unknown>).wait = 0.25;
+        const rJig = generateTrajectory({ path: makePath(robot, wpsJig, { ranges: [range] }), robot, options: { obstacles: { enabled: false } } });
+        expect(rJig.ok, `jiggle+wait ${zc.label}: ${rJig.reason ?? ""}`).toBe(true);
+        const jActs = rJig.plannerResult!.stationaryActions ?? [];
+        const jigAct = jActs.find((a) => a.kind === "jiggle" && a.waypointIndex === zc.wpIdx);
+        const jWaitAct = jActs.find((a) => a.kind === "wait" && a.waypointIndex === zc.wpIdx);
+        expect(jigAct, `jigAct ${zc.label}`).toBeDefined();
+        expect(jWaitAct, `jWaitAct ${zc.label}`).toBeDefined();
+        expect(jWaitAct!.endTimeS - jWaitAct!.startTimeS).toBeCloseTo(0.25, 2);
+        const sJig = rJig.plannerResult!.samples;
+        const iJig0 = sJig.findIndex((q) => q.t >= jigAct!.startTimeS - 1e-6);
+        const iJig1 = sJig.findIndex((q) => q.t >= jigAct!.endTimeS - 1e-6);
+        const jigPeak = measureActionSpan(sJig, iJig0, iJig1);
+        expect(jigPeak.maxV, `jiggle v ${zc.label}`).toBeLessThanOrEqual(0.415);
+        expect(jigPeak.maxA, `jiggle a ${zc.label}`).toBeLessThanOrEqual(1.65);
+      }
+
+      // #3: Matched-choreo speed/force overrides enforced on stationary turns and jiggles
+      const pChoreoTurn = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90 } },
+        { x: 1, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 180 } },
+      ]);
+      const rChoreoTurn = generateTrajectory({
+        path: pChoreoTurn, robot,
+        options: { physicsMode: "matched-choreo", obstacles: { enabled: false }, matchedChoreo: { maxSpeedMps: 0.5, maxWheelForceN: 25 } },
+      });
+      expect(rChoreoTurn.ok, rChoreoTurn.reason).toBe(true);
+      const halfL = (robot.driveModel!.wheelbaseM ?? 0.6) * 0.5, halfW = (robot.driveModel!.trackwidthM ?? 0.6) * 0.5;
+      const rMod = Math.hypot(halfL, halfW);
+      const maxChoreoW = 0.5 / rMod;
+      const sCT = rChoreoTurn.plannerResult!.samples;
+      let peakModSpeed = 0, peakChoreoW = 0;
+      for (let i = 1; i < sCT.length; i += 1) {
+        const dt = sCT[i].t - sCT[i - 1].t;
+        if (dt <= 1e-9) continue;
+        const vx = (sCT[i].x - sCT[i - 1].x) / dt, vy = (sCT[i].y - sCT[i - 1].y) / dt;
+        const w = (sCT[i].headingRad - sCT[i - 1].headingRad) / dt;
+        peakChoreoW = Math.max(peakChoreoW, Math.abs(w));
+        const hMid = 0.5 * (sCT[i - 1].headingRad + sCT[i].headingRad);
+        const vxR = Math.cos(hMid) * vx + Math.sin(hMid) * vy, vyR = -Math.sin(hMid) * vx + Math.cos(hMid) * vy;
+        for (const [mx, my] of [[halfL, halfW], [halfL, -halfW], [-halfL, halfW], [-halfL, -halfW]]) {
+          peakModSpeed = Math.max(peakModSpeed, Math.hypot(vxR - w * my, vyR + w * mx));
+        }
+      }
+      expect(peakModSpeed).toBeLessThanOrEqual(0.51);
+      expect(peakChoreoW).toBeLessThanOrEqual(maxChoreoW + 0.02);
+
+      const pChoreoJig = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+      ]);
+      const rChoreoJig = generateTrajectory({
+        path: pChoreoJig, robot,
+        options: { physicsMode: "matched-choreo", obstacles: { enabled: false }, matchedChoreo: { maxSpeedMps: 0.5, maxWheelForceN: 25 } },
+      });
+      expect(rChoreoJig.ok, rChoreoJig.reason).toBe(true);
+      const sCJ = rChoreoJig.plannerResult!.samples;
+      const cjPeak = measureActionSpan(sCJ, rChoreoJig.plannerResult!.waypointSampleIndices![1], sCJ.length - 1);
+      expect(cjPeak.maxV).toBeLessThanOrEqual(0.51);
+      expect(cjPeak.maxA).toBeLessThanOrEqual((4 * 25) / (robot.driveModel!.massKg ?? 55) + 0.15);
+    }, 30_000);
   });
 });

@@ -19,13 +19,43 @@ import {
 import { jigglePositions } from "../jiggle";
 import { MAX_TRAJECTORY_SAMPLES } from "../limits";
 import { buildCanonicalPathState, isStationaryHeadingTransition } from "../pathState";
-import { activeRanges, effectiveRanges } from "../rotationPriority";
-import { activeAngularLimits, nextMovingSampleIndices, waypointTurnDelta } from "../stationaryActions";
+import { activeRanges, effectiveRanges, type EffectiveRange } from "../rotationPriority";
+import { nextMovingSampleIndices, waypointTurnDelta } from "../stationaryActions";
 import { interpTable } from "./bisect";
 import type { ResolvedPhysics } from "./physics";
 
 const DEG = Math.PI / 180;
 const EPS = 1e-9;
+const BOUNDARY_DIST_TOL_M = 1e-4;
+
+/**
+ * Resolve `ConstraintRange` spans against moving distance, snapping `dist` boundaries within 0.1 mm
+ * of a waypoint's moving distance so stationary actions at a zone's start or end stay covered.
+ */
+export function resolveMovingEffectiveRanges(
+  path: PathDoc, samples: readonly TrajectorySample[], movingDistanceM: number, wpIndices: readonly number[],
+): EffectiveRange[] {
+  const ranges = effectiveRanges(path, samples, movingDistanceM, wpIndices);
+  if (ranges.length === 0 || samples.length === 0) return ranges;
+  for (let i = 0; i < ranges.length; i += 1) {
+    const rg = ranges[i];
+    if (rg.anchor !== "dist") continue;
+    const d0 = rg.d0 ?? rg.f0 * movingDistanceM, d1 = rg.d1 ?? rg.f1 * movingDistanceM;
+    const sLo = Math.min(d0, d1), sHi = Math.max(d0, d1);
+    let { start, end } = rg;
+    for (let w = 0; w < wpIndices.length; w += 1) {
+      const smp = samples[wpIndices[w]];
+      if (!smp) continue;
+      const wpS = smp.f * movingDistanceM;
+      if (wpS >= sLo - BOUNDARY_DIST_TOL_M && wpS <= sHi + BOUNDARY_DIST_TOL_M) {
+        if (smp.f < start) start = smp.f;
+        if (smp.f > end) end = smp.f;
+      }
+    }
+    if (start !== rg.start || end !== rg.end) ranges[i] = { ...rg, start, end };
+  }
+  return ranges;
+}
 
 // Bounded-jerk soft-turnaround half-stroke profile on u in [0, 1], symmetric around u = 0.5:
 //   [0, U1]: constant small accel (RATIO * A_HIGH) over >= 3 ticks so 180-deg reversal ticks stay
@@ -262,10 +292,22 @@ export function applyGenerateStationaryActions(
           maxAngAccel: Math.min(rc.maxAngAccel, phys.alphaLim / DEG),
           maxAngDecel: Math.min(rc.maxAngDecel ?? rc.maxAngAccel, phys.alphaLim / DEG),
         }
-      : rc,
+      : {
+          ...rc,
+          maxVel: phys.vLim,
+          maxAccel: phys.aLim,
+          maxDecel: phys.aLim,
+          maxAngVel: phys.wLim / DEG,
+          maxAngAccel: phys.alphaLim / DEG,
+          maxAngDecel: phys.alphaLim / DEG,
+          maxJerk: 0,
+          maxAngJerk: 0,
+        },
   };
 
-  const effRanges = effectiveRanges(effPath, preActionSamples, movingDistanceM, preActionWpIndices);
+  const effRanges = phys.physicsMode === "bordeaux"
+    ? resolveMovingEffectiveRanges(effPath, preActionSamples, movingDistanceM, preActionWpIndices)
+    : [];
   const hasImplicitCand = pathDoc.waypoints.some((wp, w) => !wp.turnInPlace && wp.stop && w > 0 && w < wpCount - 1);
   const nextMoving = (hasImplicitCand || pathDoc.waypoints.some((wp) => wp.turnInPlace)) ? nextMovingSampleIndices(preActionSamples) : null;
   const canonState = hasImplicitCand ? buildCanonicalPathState(effPath, preActionSamples) : null;
@@ -309,7 +351,17 @@ export function applyGenerateStationaryActions(
     const turnTargetH = emitTurn ? startH + delta : startH;
     let turnTicks = 0, turnDur = 0;
     if (emitTurn) {
-      const reqDur = minQuinticTurnDuration(delta, activeAngularLimits(effPath, arrival.f, w, movingDistanceM));
+      let angVel = effPath.constraints.maxAngVel * DEG;
+      let angAcc = Math.min(effPath.constraints.maxAngAccel, effPath.constraints.maxAngDecel ?? effPath.constraints.maxAngAccel) * DEG;
+      for (const rg of activeRanges(effRanges, arrival.f)) {
+        if (rg.maxAngVel !== undefined && rg.maxAngVel > 0) angVel = Math.min(angVel, rg.maxAngVel * DEG);
+        if (rg.maxAngAccel !== undefined && rg.maxAngAccel > 0) angAcc = Math.min(angAcc, rg.maxAngAccel * DEG);
+      }
+      const reqDur = minQuinticTurnDuration(delta, {
+        velocity: Math.max(angVel, EPS),
+        acceleration: Math.max(angAcc, EPS),
+        jerk: (effPath.constraints.maxAngJerk ?? 0) * DEG,
+      });
       turnTicks = Math.max(Math.abs(delta) > 1e-3 ? 10 : 1, Math.ceil(reqDur / period - EPS));
       turnDur = Math.max(reqDur, turnTicks * period);
     }
@@ -324,13 +376,17 @@ export function applyGenerateStationaryActions(
         jiggleValid = true;
         let jVel = effPath.constraints.maxVel, jAcc = effPath.constraints.maxAccel, jDec = effPath.constraints.maxDecel ?? effPath.constraints.maxAccel;
         for (const rg of activeRanges(effRanges, arrival.f)) {
-          if (rg.maxVel !== undefined) jVel = Math.min(jVel, rg.maxVel);
-          if (rg.maxAccel !== undefined) jAcc = Math.min(jAcc, rg.maxAccel);
-          if (rg.maxDecel !== undefined) jDec = Math.min(jDec, rg.maxDecel);
+          if (rg.maxVel !== undefined && rg.maxVel > 0) jVel = Math.min(jVel, rg.maxVel);
+          if (rg.maxAccel !== undefined && rg.maxAccel > 0) jAcc = Math.min(jAcc, rg.maxAccel);
+          if (rg.maxDecel !== undefined && rg.maxDecel > 0) jDec = Math.min(jDec, rg.maxDecel);
         }
         jiggleStrokeDur = phys.physicsMode === "bordeaux"
           ? findSafeJiggleStrokeTimeS(wp.jiggle.strokeTimeS, wp.jiggle.distanceM, wp.jiggle.strokes, wp.jiggle.startDeg, wp.jiggle.stepDeg, turnTargetH, plannedRobot, phys, { velocity: jVel, acceleration: jAcc, deceleration: jDec })
-          : wp.jiggle.strokeTimeS;
+          : Math.max(
+              wp.jiggle.strokeTimeS,
+              (2 * JIGGLE_V_PEAK * wp.jiggle.distanceM) / Math.max(EPS, 0.98 * phys.vLim),
+              2 * Math.sqrt((JIGGLE_A_HIGH * wp.jiggle.distanceM) / Math.max(EPS, 0.98 * phys.aLim)),
+            );
         jHalfTicks = jiggleHalfTicks(jiggleStrokeDur, jigglePeriod);
       }
     }

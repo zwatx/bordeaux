@@ -209,8 +209,16 @@ export function buildCollocationMesh(
       const isDynamic = p0.isDynamic || p1.isDynamic;
       if (p0.sM > p1.sM) { const tmp = p0; p0 = p1; p1 = tmp; }
       const padM = isDynamic ? 0.006 : 0;
-      const loc0 = padM > 0 ? locateS(p0.sM - padM) : p0;
-      const loc1 = padM > 0 ? locateS(p1.sM + padM) : p1;
+      let s0Pad = p0.sM - padM, s1Pad = p1.sM + padM;
+      if (padM > 0) {
+        for (let w = 0; w <= segCount; w += 1) {
+          const ws = segStartS[w];
+          if (Math.abs(p0.sM - ws) <= 1e-4 || (headingPlan.waypoints[w].isStopped && p0.sM >= ws && s0Pad < ws)) s0Pad = Math.max(s0Pad, ws);
+          if (Math.abs(p1.sM - ws) <= 1e-4 || (headingPlan.waypoints[w].isStopped && p1.sM <= ws && s1Pad > ws)) s1Pad = Math.min(s1Pad, ws);
+        }
+      }
+      const loc0 = padM > 0 ? locateS(s0Pad) : p0;
+      const loc1 = padM > 0 ? locateS(s1Pad) : p1;
       resolvedRanges.push({
         rangeIndex: ri, f0: loc0.f, f1: loc1.f, s0M: loc0.sM, s1M: loc1.sM,
         seg0: loc0.segment, u0: loc0.u, seg1: loc1.segment, u1: loc1.u, range: rg, isDynamic,
