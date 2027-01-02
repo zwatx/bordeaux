@@ -50,6 +50,7 @@ import {
 import type { ResolvedPhysics } from "./physics";
 import type { CollocationMesh, SegArcProfile } from "./ranges";
 import { applyGenerateStationaryActions } from "./stationary";
+import { MIN_SEGMENT_LENGTH_M } from "./validation";
 import type {
   AimPartAtPointRule,
   GenerateCurveDeviation,
@@ -571,6 +572,9 @@ export function certifyExportedKinematics(
     for (let i = i0 + 1; i <= i1 && i < n; i += 1) {
       const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y), dr = samples[i].s - samples[i - 1].s;
       legChord += ds; legRep += dr; if (ds > dr) legExcess += ds - dr;
+    }
+    if (legChord < MIN_SEGMENT_LENGTH_M - 1e-5) {
+      return { valid: false, reason: `Segment ${s + 1} moving length (${(legChord * 1000).toFixed(3)} mm) is below the minimum supported length (1 mm).` };
     }
     const legRef = Math.max(legChord, legRep);
     if (legExcess > Math.min(5e-4, Math.max(3e-5, 0.01 * legRef)) || Math.abs(legChord - legRep) > Math.max(5e-5, 0.02 * legRef)) {

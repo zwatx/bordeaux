@@ -2459,5 +2459,91 @@ describe("Generate production solver core (PR 1)", () => {
       ];
       expect(generateTrajectory({ path: pSimple, robot: { ...robot, footprint: { kind: "polygon", verticesM: doubleTri } } }).ok).toBe(false);
     });
+
+    it("R4-Finding 2, 4 & Obs A: solves free-endpoint drawn lanes, refuses sub-1mm segments cleanly, and stops remapping when anchors settle", () => {
+      const robot = newRobot();
+
+      // #2: Feasible drawn StayInLane (0 cm and 2.5 cm) with movable start or end endpoint + wider KeepPartNearPoint
+      for (const [maxDistanceM, maxRadiusM] of [[0, 0.1], [0.025, 0.2]] as const) {
+        const pEnd = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ]);
+        const rEnd = generateTrajectory({
+          path: pEnd, robot,
+          options: {
+            freeWaypointPositions: [1],
+            rules: [
+              { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM },
+              { kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 1, y: 0 }, maxRadiusM },
+            ],
+          },
+        });
+        expect(rEnd.ok, `free-end lane=${maxDistanceM}, ptR=${maxRadiusM}: ${rEnd.reason ?? ""}`).toBe(true);
+        expect(rEnd.curveDeviation.perSegmentFrechetM[0]).toBeLessThanOrEqual(maxDistanceM + 1e-4);
+
+        const pStart = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ]);
+        const rStart = generateTrajectory({
+          path: pStart, robot,
+          options: {
+            freeWaypointPositions: [0],
+            rules: [
+              { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM },
+              { kind: "keepPartNearPoint", startWaypoint: 0, partOffsetM: { x: 0, y: 0 }, targetM: { x: -1, y: 0 }, maxRadiusM },
+            ],
+          },
+        });
+        expect(rStart.ok, `free-start lane=${maxDistanceM}, ptR=${maxRadiusM}: ${rStart.reason ?? ""}`).toBe(true);
+        expect(rStart.curveDeviation.perSegmentFrechetM[0]).toBeLessThanOrEqual(maxDistanceM + 1e-4);
+      }
+
+      // #4: Sub-1mm segment (10 um) refused clearly; collapsed free-endpoint segment also refused
+      const pMicro = makePath(robot, [
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1e-5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      pMicro.constraints = { ...pMicro.constraints, followRobotDefault: [], maxAccel: 0.1, maxDecel: 0.1 };
+      const rMicro = generateTrajectory({ path: pMicro, robot, options: { obstacles: { enabled: false } } });
+      expect(rMicro.ok).toBe(false);
+      expect(rMicro.failureKind).toBe("unsupported");
+      expect(rMicro.reason).toContain("1 mm");
+
+      const pCollapse = makePath(robot, [
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0.2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      const rCollapse = generateTrajectory({
+        path: pCollapse, robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [1],
+          rules: [{ kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 0, y: 0 }, maxRadiusM: 0 }],
+        },
+      });
+      expect(rCollapse.ok).toBe(false);
+
+      // Obs A: Dynamic param/dist ranges stop remapping once anchors settle and report the actual infeasible-rules aim error
+      const jig = { distanceM: 0.12, strokes: 2, startDeg: 90, stepDeg: 180, strokeTimeS: 0.5 };
+      for (const anchor of ["wp", "param", "dist"] as const) {
+        const pObsA = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ], {
+          ranges: [{ anchor, f0: 0, f1: 1, d0: 0, d1: 2, w0: 0, w1: 2, maxVel: 3 }],
+        });
+        const rObsA = generateTrajectory({
+          path: pObsA, robot,
+          options: { obstacles: { enabled: false }, rules: [{ kind: "aimPartAtPoint", startWaypoint: 0, endWaypoint: 2, targetM: { x: 2, y: 0 } }] },
+        });
+        expect(rObsA.ok).toBe(false);
+        expect(rObsA.failureKind, `anchor=${anchor}`).toBe("infeasible-rules");
+        expect(rObsA.reason, `anchor=${anchor}`).toContain("Aim rule");
+        expect(rObsA.remappingIterations, `anchor=${anchor}`).toBeLessThanOrEqual(2);
+      }
+    }, 20_000);
   });
 });

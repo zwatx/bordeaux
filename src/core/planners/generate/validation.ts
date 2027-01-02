@@ -34,6 +34,7 @@ export interface ValidatedRules {
 
 export const MIN_CURVED_DRAWN_LANE_M = 0.005;
 export const MIN_CHORD_LANE_SPAN_M = 1e-6;
+export const MIN_SEGMENT_LENGTH_M = 1e-3;
 export const MAX_COLLOCATION_NODES = 1200;
 
 const ALLOWED_OPTION_KEYS = new Set<string>([

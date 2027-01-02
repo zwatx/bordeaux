@@ -342,6 +342,23 @@ export function runCoreSolve(
     const epsC = polylines[sIdx]?.epsCurveM ?? 0;
     return Math.max(1e-5, d - Math.min(0.007, 0.14 * d) - epsC);
   });
+  const drawnEndEqs: Array<{ k: number; px: number; py: number }> = [];
+  const drawnEndIneqs: Array<{ k: number; px: number; py: number; invR2: number }> = [];
+  const seenDrawnEndEq = new Set<number>();
+  for (let s = 0; s < segCount; s += 1) {
+    const effR = segEffR[s];
+    if (effR === null) continue;
+    const pts = polylines[s].points;
+    if (pts.length < 2) continue;
+    for (const [k, pt] of [[segStartNode[s], pts[0]], [segEndNode[s], pts[pts.length - 1]]] as const) {
+      if (fixed[6 * k]) continue;
+      if (effR === 0) {
+        if (!seenDrawnEndEq.has(k)) { seenDrawnEndEq.add(k); drawnEndEqs.push({ k, px: pt.x, py: pt.y }); }
+      } else {
+        drawnEndIneqs.push({ k, px: pt.x, py: pt.y, invR2: 1 / (effR * effR) });
+      }
+    }
+  }
 
   const chordExactSites: Array<PoseSite & { ax: number; ay: number; nx: number; ny: number }> = [];
   const chordIneqSites: Array<PoseSite & { ax: number; ay: number; nx: number; ny: number; invR2: number }> = [];
@@ -590,6 +607,7 @@ export function runCoreSolve(
   const offEqSeam = eqOff; eqOff += 2 * seamPosTies.length;
   const offEqShapeNode = eqOff; eqOff += hasAnyDrawnLane ? nNodes : 0;
   const offEqShapeMid = eqOff; eqOff += hasAnyDrawnLane ? N : 0;
+  const offEqDrawnEnd = eqOff; eqOff += 2 * drawnEndEqs.length;
   const offEqChord = eqOff; eqOff += chordExactSites.length;
   const offEqExactPt = eqOff; eqOff += 2 * exactPointEqs.length;
   const offEqTanNode = eqOff; eqOff += tangentNodes.length;
@@ -617,6 +635,7 @@ export function runCoreSolve(
   const offHardAngTaper = curOff; curOff += hasHardAngJerk ? boundaryTaperIntervals.length : 0;
   const offShapeNode = curOff; curOff += hasAnyDrawnLane ? nNodes : 0;
   const offShapeMid = curOff; curOff += hasAnyDrawnLane ? 3 * N : 0;
+  const offDrawnEnd = curOff; curOff += drawnEndIneqs.length;
   const offChordIneq = curOff; curOff += chordIneqSites.length;
   const offReg = curOff; curOff += totalRegSlots;
   const offFrechetPin = curOff; curOff += frechetPins.length;
@@ -1587,6 +1606,22 @@ export function runCoreSolve(
       if (recIneq(offPtIneq + pi, (ex * ex + ey * ey) * pc.invR2 - 1.0) && assemble) {
         const gx = 2 * ex * pc.invR2, gy = 2 * ey * pc.invR2;
         pullbackSite(curX, curT, pc, gx, gy, gx * -offY + gy * offX, tmpD1, tmpD2);
+      }
+    }
+    for (let di = 0; di < drawnEndEqs.length; di += 1) {
+      const dc = drawnEndEqs[di], b = 6 * dc.k;
+      const wGx = recEq(offEqDrawnEnd + 2 * di, curX[b] - dc.px);
+      const wGy = recEq(offEqDrawnEnd + 2 * di + 1, curX[b + 1] - dc.py);
+      if (assemble) {
+        tmpIdx[0] = b; tmpValArr[0] = 1; addGradHessN(1, -1, 0, wGx, rhoEq);
+        tmpIdx[0] = b + 1; tmpValArr[0] = 1; addGradHessN(1, -1, 0, wGy, rhoEq);
+      }
+    }
+    for (let di = 0; di < drawnEndIneqs.length; di += 1) {
+      const dc = drawnEndIneqs[di], b = 6 * dc.k;
+      const ex = curX[b] - dc.px, ey = curX[b + 1] - dc.py;
+      if (recIneq(offDrawnEnd + di, (ex * ex + ey * ey) * dc.invR2 - 1.0) && assemble) {
+        add2(b, b + 1, 2 * ex * dc.invR2, 2 * ey * dc.invR2, -1, 0, tmpD1, tmpD2);
       }
     }
 
