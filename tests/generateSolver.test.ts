@@ -1835,5 +1835,107 @@ describe("Generate production solver core (PR 1)", () => {
       (pBadFollow.constraints as unknown as Record<string, unknown>).followRobotMax = 42;
       expect(generateTrajectory({ path: pBadFollow, robot: makeSwerveRobot(), options: { obstacles: { enabled: false } } }).ok).toBe(false);
     });
+
+    it("R3-Finding 6: preflight refuses malformed commandLoads, degenerate/offset footprints, and non-boolean safety switches", () => {
+      const robot = newRobot();
+      const base = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+
+      // Null entry in driveModel.commandLoads with marker invocation must return a structured failure, never throw
+      const badCmdRobot: RobotConfig = {
+        ...robot,
+        driveModel: { ...robot.driveModel!, commandLoads: [null as unknown as { commandId: string; currentA: number }] },
+      };
+      const withMarker: PathDoc = {
+        ...base,
+        markers: [{ id: "m1", f: 0.5, name: "A", invocation: { commandId: "take", arguments: {} } }],
+      };
+      const rCmd = generateTrajectory({ path: withMarker, robot: badCmdRobot, options: { obstacles: { enabled: false } } });
+      expect(rCmd.ok).toBe(false);
+      expect(rCmd.failureKind).toBe("infeasible-rules");
+
+      // Malformed marker invocation / commandGroup
+      const badMarkerPath: PathDoc = {
+        ...base,
+        markers: [{ id: "m2", f: 0.5, name: "B", invocation: 123 as unknown as NonNullable<PathDoc["markers"][number]["invocation"]> }],
+      };
+      expect(generateTrajectory({ path: badMarkerPath, robot, options: { obstacles: { enabled: false } } }).ok).toBe(false);
+
+      // Degenerate zero-area footprint polygon must be rejected (cannot pass a 1 mm KeepInRegion circle)
+      const degFootRobot: RobotConfig = {
+        ...robot,
+        footprint: { kind: "polygon", verticesM: [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }] },
+      };
+      const rDeg = generateTrajectory({
+        path: base,
+        robot: degFootRobot,
+        options: {
+          obstacles: { enabled: false },
+          rules: [{ kind: "keepInRegion", startWaypoint: 0, endWaypoint: 0, shape: { kind: "circle", centerM: { x: -1.5, y: 0 }, radiusM: 0.001 } }],
+        },
+      });
+      expect(rDeg.ok).toBe(false);
+      expect(rDeg.failureKind).toBe("infeasible-rules");
+
+      // Offset footprint excluding origin (0, 0) is rejected consistently for both chord and drawn lanes
+      const offsetRobot: RobotConfig = {
+        ...robot,
+        footprint: { kind: "polygon", verticesM: [{ x: -0.2, y: 0.2 }, { x: 0.2, y: 0.2 }, { x: 0.2, y: 0.6 }, { x: -0.2, y: 0.6 }] },
+      };
+      for (const reference of ["chord", "drawn"] as const) {
+        const rOff = generateTrajectory({
+          path: base,
+          robot: offsetRobot,
+          options: { rules: [{ kind: "stayInLane", reference, startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 }] },
+        });
+        expect(rOff.ok).toBe(false);
+        expect(rOff.failureKind).toBe("infeasible-rules");
+      }
+
+      // Non-boolean safety/behavior switches must never silently disable limits or obstacles
+      const slowPath: PathDoc = { ...base, ranges: [{ anchor: "param", f0: 0, f1: 1, maxVel: 1.0 }] };
+      const rBadRespect = generateTrajectory({
+        path: slowPath,
+        robot,
+        options: { obstacles: { enabled: false }, respectRanges: 0 as unknown as boolean },
+      });
+      expect(rBadRespect.ok).toBe(false);
+      expect(rBadRespect.failureKind).toBe("unsupported");
+
+      const rBadObs = generateTrajectory({
+        path: base,
+        robot,
+        options: {
+          obstacles: {
+            enabled: 0 as unknown as boolean,
+            extraBoxes: [{ xMin: -0.1, xMax: 0.1, yMin: -0.1, yMax: 0.1, name: "blocker" }],
+          },
+        },
+      });
+      expect(rBadObs.ok).toBe(false);
+      expect(rBadObs.failureKind).toBe("unsupported");
+
+      for (const badOpts of [
+        { obstacles: { enabled: false }, useDrawnGuess: 0 },
+        { obstacles: { enabled: false }, softGuide: { enabled: 0 } },
+        { obstacles: { enabled: false }, softGuide: { skipPointRule: 1 } },
+        { obstacles: { enabled: false }, drivingStyleOverrides: { noSlowerThanNormalGuard: 0 } },
+        { obstacles: { enabled: true, extraBoxes: [{ xMin: -0.1, xMax: 0.1, yMin: -0.1, yMax: 0.1, tooTall: 1 }] } },
+      ]) {
+        const r = generateTrajectory({ path: base, robot, options: badOpts as unknown as Record<string, unknown> });
+        expect(r.ok).toBe(false);
+        expect(r.failureKind).toBe("unsupported");
+      }
+
+      const badFlagPath: PathDoc = { ...base, driveBackward: 1 as unknown as boolean };
+      expect(generateTrajectory({ path: badFlagPath, robot, options: { obstacles: { enabled: false } } }).failureKind).toBe("unsupported");
+      const badWpFlagPath = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: 1 as unknown as boolean, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      expect(generateTrajectory({ path: badWpFlagPath, robot, options: { obstacles: { enabled: false } } }).failureKind).toBe("unsupported");
+    });
   });
 });

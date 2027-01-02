@@ -2,6 +2,7 @@ import { planningRobotForPath } from "../../commandLoads";
 import { robotFootprintVertices } from "../../agent/robotFootprint";
 import { electricalConfigurationError } from "../../robotLimits";
 import type { PathDoc, RobotConfig } from "../../types";
+import { validateRobotDetails } from "../../validation";
 import { isSegmentExactStraight } from "./geometry";
 import { footprintHalfDiameter, footprintInscribedRadius } from "./obstacles";
 import type {
@@ -39,20 +40,15 @@ const ALLOWED_OPTION_KEYS = new Set<string>([
   "curveSmoothing", "previousSamples", "abortSignal", "onProgress",
 ]);
 
-const DRIVE_MODEL_POS_FIELDS = [
-  "motorFreeRpm", "motorMaxTorqueNm", "motorCount", "gearRatio", "wheelDiameterM",
-  "massKg", "moiKgM2", "wheelbaseM", "trackwidthM", "wheelFrictionCoefficient",
-  "motorStallCurrentA", "driveCurrentLimitA", "batteryVoltageV", "driveEfficiency", "minimumBusVoltageV",
-] as const;
-const DRIVE_MODEL_NONNEG_FIELDS = ["cgHeightM", "motorFreeCurrentA", "batteryResistanceOhm", "otherLoadA", "controlReserve"] as const;
-
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isOptBool = (v: unknown): boolean => v === undefined || typeof v === "boolean";
 const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isPos = (v: unknown): v is number => isFin(v) && v > 0;
 const isNonNeg = (v: unknown): v is number => isFin(v) && v >= 0;
 const isFrac = (v: unknown): v is number => isFin(v) && v >= 0 && v <= 1;
 const isPt = (v: unknown): v is { x: number; y: number } => isObj(v) && isFin(v.x) && isFin(v.y);
 const isDir = (v: unknown): boolean => v === undefined || v === "shortest" || v === "cw" || v === "ccw";
+const isStrArr = (v: unknown): boolean => v === undefined || (Array.isArray(v) && v.every((s) => typeof s === "string"));
 
 /**
  * Preflight validation for Generate inputs: explicitly refuses unsupported drive/segment types,
@@ -78,7 +74,14 @@ export function validateGeneratePreflight(
     }
   }
   if (options.onProgress !== undefined && typeof options.onProgress !== "function") return fail("unsupported", "options.onProgress must be a function.");
-  if (options.abortSignal?.aborted) return fail("cancelled", "Generate was cancelled before starting.");
+  if (options.abortSignal !== undefined) {
+    if (!options.abortSignal || typeof options.abortSignal !== "object" || !isOptBool(options.abortSignal.aborted)) {
+      return fail("unsupported", "options.abortSignal must be an AbortSignal-like object.");
+    }
+    if (options.abortSignal.aborted) return fail("cancelled", "Generate was cancelled before starting.");
+  }
+  if (!isOptBool(options.respectRanges)) return fail("unsupported", "options.respectRanges must be a boolean.");
+  if (!isOptBool(options.useDrawnGuess)) return fail("unsupported", "options.useDrawnGuess must be a boolean.");
   if (options.physicsMode !== undefined && options.physicsMode !== "bordeaux" && options.physicsMode !== "matched-choreo") {
     return fail("unsupported", `Unsupported physicsMode "${String(options.physicsMode)}" (expected "bordeaux" or "matched-choreo").`);
   }
@@ -90,7 +93,9 @@ export function validateGeneratePreflight(
 
   if (options.softGuide !== undefined && options.softGuide !== null) {
     const sg = options.softGuide;
-    if (typeof sg !== "object") return fail("unsupported", "options.softGuide must be an object or null.");
+    if (!isObj(sg)) return fail("unsupported", "options.softGuide must be a plain object or null.");
+    if (!isOptBool(sg.enabled)) return fail("unsupported", "softGuide.enabled must be a boolean.");
+    if (!isOptBool(sg.skipPointRule)) return fail("unsupported", "softGuide.skipPointRule must be a boolean.");
     if (sg.weight !== undefined && !isNonNeg(sg.weight)) return fail("infeasible-rules", "softGuide.weight must be a finite non-negative number.");
     if (sg.huberDelta !== undefined && sg.huberDelta !== Number.POSITIVE_INFINITY && !isPos(sg.huberDelta)) return fail("infeasible-rules", "softGuide.huberDelta must be positive (or Infinity).");
     if (sg.scaleMode !== undefined && sg.scaleMode !== "blend" && sg.scaleMode !== "leg") return fail("unsupported", `Unsupported softGuide.scaleMode "${String(sg.scaleMode)}".`);
@@ -98,22 +103,26 @@ export function validateGeneratePreflight(
 
   if (options.obstacles !== undefined) {
     const obs = options.obstacles;
-    if (!obs || typeof obs !== "object") return fail("unsupported", "options.obstacles must be an object.");
+    if (!isObj(obs)) return fail("unsupported", "options.obstacles must be a plain object.");
+    if (!isOptBool(obs.enabled)) return fail("unsupported", "options.obstacles.enabled must be a boolean.");
     if (obs.clearanceMarginM !== undefined && !isNonNeg(obs.clearanceMarginM)) return fail("infeasible-rules", "obstacles.clearanceMarginM must be finite and >= 0.");
     if (obs.extraBoxes !== undefined) {
       if (!Array.isArray(obs.extraBoxes)) return fail("unsupported", "options.obstacles.extraBoxes must be an array.");
       for (let bi = 0; bi < obs.extraBoxes.length; bi += 1) {
         const b = obs.extraBoxes[bi];
-        if (!b || !isFin(b.xMin) || !isFin(b.xMax) || !isFin(b.yMin) || !isFin(b.yMax) || b.xMin >= b.xMax || b.yMin >= b.yMax) {
+        if (!isObj(b) || !isFin(b.xMin) || !isFin(b.xMax) || !isFin(b.yMin) || !isFin(b.yMax) || b.xMin >= b.xMax || b.yMin >= b.yMax) {
           return fail("infeasible-rules", `obstacles.extraBoxes[${bi}] must have finite bounds with xMin < xMax and yMin < yMax.`);
         }
+        if (!isOptBool(b.tooTall)) return fail("unsupported", `obstacles.extraBoxes[${bi}].tooTall must be a boolean.`);
+        if (b.name !== undefined && typeof b.name !== "string") return fail("unsupported", `obstacles.extraBoxes[${bi}].name must be a string.`);
       }
     }
   }
 
   if (options.drivingStyleOverrides !== undefined) {
     const ov = options.drivingStyleOverrides;
-    if (!ov || typeof ov !== "object") return fail("unsupported", "options.drivingStyleOverrides must be an object.");
+    if (!isObj(ov)) return fail("unsupported", "options.drivingStyleOverrides must be a plain object.");
+    if (!isOptBool(ov.noSlowerThanNormalGuard)) return fail("unsupported", "drivingStyleOverrides.noSlowerThanNormalGuard must be a boolean.");
     for (const [k, v] of [["latEdgeThresh", ov.latEdgeThresh], ["latEdgeWeight", ov.latEdgeWeight], ["jerkWeight", ov.jerkWeight]] as const) {
       if (v !== undefined && !isNonNeg(v)) return fail("infeasible-rules", `drivingStyleOverrides.${k} must be finite and >= 0.`);
     }
@@ -122,7 +131,7 @@ export function validateGeneratePreflight(
 
   if (options.matchedChoreo !== undefined) {
     const mc = options.matchedChoreo;
-    if (!mc || typeof mc !== "object") return fail("unsupported", "options.matchedChoreo must be an object.");
+    if (!isObj(mc)) return fail("unsupported", "options.matchedChoreo must be a plain object.");
     if (mc.maxSpeedMps !== undefined && !isPos(mc.maxSpeedMps)) return fail("infeasible-rules", "matchedChoreo.maxSpeedMps must be finite and > 0.");
     if (mc.maxWheelForceN !== undefined && !isPos(mc.maxWheelForceN)) return fail("infeasible-rules", "matchedChoreo.maxWheelForceN must be finite and > 0.");
   }
@@ -134,48 +143,21 @@ export function validateGeneratePreflight(
     }
   }
 
-  // Robot validation
-  if (!robot || typeof robot !== "object" || robot.drive !== "swerve") {
+  // Robot validation (reuses Bordeaux's shared validateRobotDetails for driveModel, commandLoads, and footprint geometry)
+  if (!isObj(robot) || robot.drive !== "swerve") {
     return fail("unsupported", "Generate supports swerve robots only (tank drive stays on Normal planning and Optimize).");
   }
-  if (!isPos(robot.l) || !isPos(robot.w) || !isPos(robot.maxSpeed)) return fail("infeasible-rules", "Robot length, width, and maxSpeed must be finite positive numbers.");
-  if (robot.heightM !== undefined && !isPos(robot.heightM)) return fail("infeasible-rules", "Robot heightM must be finite and > 0 (or omitted when unknown).");
-  if (robot.footprint !== undefined) {
-    if (!robot.footprint || typeof robot.footprint !== "object" || robot.footprint.kind !== "polygon"
-      || !Array.isArray(robot.footprint.verticesM) || robot.footprint.verticesM.length < 3) {
-      return fail("infeasible-rules", 'Robot custom footprint must be { kind: "polygon", verticesM } with at least 3 finite vertices.');
-    }
-    for (let vi = 0; vi < robot.footprint.verticesM.length; vi += 1) {
-      if (!isPt(robot.footprint.verticesM[vi])) return fail("infeasible-rules", `Robot footprint vertex #${vi + 1} must have finite x and y.`);
-    }
-  }
-  if (robot.driveModel !== undefined && robot.driveModel !== null) {
-    if (typeof robot.driveModel !== "object") return fail("unsupported", "robot.driveModel must be an object.");
-    const dm = robot.driveModel as unknown as Record<string, unknown>;
-    for (const field of DRIVE_MODEL_POS_FIELDS) {
-      if (dm[field] !== undefined && !isPos(dm[field])) return fail("infeasible-rules", `robot.driveModel.${field} must be a finite positive number.`);
-    }
-    for (const field of DRIVE_MODEL_NONNEG_FIELDS) {
-      if (dm[field] !== undefined && !isNonNeg(dm[field])) return fail("infeasible-rules", `robot.driveModel.${field} must be a finite non-negative number.`);
-    }
-    if (robot.driveModel.loadBursts !== undefined) {
-      if (!Array.isArray(robot.driveModel.loadBursts)) return fail("unsupported", "robot.driveModel.loadBursts must be an array.");
-      for (let bi = 0; bi < robot.driveModel.loadBursts.length; bi += 1) {
-        const b = robot.driveModel.loadBursts[bi];
-        if (!b || typeof b !== "object" || !isFin(b.currentA) || !isFin(b.startTimeS) || !isFin(b.endTimeS)) {
-          return fail("infeasible-rules", `robot.driveModel.loadBursts[${bi}] is malformed or has non-finite fields.`);
-        }
-        if (b.currentA > 0 && b.endTimeS > b.startTimeS) {
-          return fail("unsupported", "Generate does not yet support time-varying driveModel.loadBursts; move steady loads to command power estimates or otherLoadA.");
-        }
-      }
-    }
+  const robotIssues = validateRobotDetails(robot);
+  if (robotIssues.length > 0) return fail("infeasible-rules", `${robotIssues[0].path}: ${robotIssues[0].message}`);
+  if (robot.driveModel?.loadBursts?.some((b) => b.currentA > 0 && b.endTimeS > b.startTimeS)) {
+    return fail("unsupported", "Generate does not yet support time-varying driveModel.loadBursts; move steady loads to command power estimates or otherLoadA.");
   }
 
   // Path & waypoints
-  if (!pathDoc || typeof pathDoc !== "object" || !Array.isArray(pathDoc.waypoints) || pathDoc.waypoints.length < 2) {
+  if (!isObj(pathDoc) || !Array.isArray(pathDoc.waypoints) || pathDoc.waypoints.length < 2) {
     return fail("unsupported", "Path requires at least 2 waypoints.");
   }
+  if (!isOptBool(pathDoc.driveBackward)) return fail("unsupported", "path.driveBackward must be a boolean.");
   const wps = pathDoc.waypoints, segCount = wps.length - 1;
   if (options.intervalsPerSegment !== undefined) {
     const ips = options.intervalsPerSegment;
@@ -197,7 +179,10 @@ export function validateGeneratePreflight(
 
   for (let w = 0; w < wps.length; w += 1) {
     const wp = wps[w];
-    if (!wp || typeof wp !== "object") return fail("infeasible-rules", `Waypoint ${w + 1} is malformed.`, { conflictWaypoint: w });
+    if (!isObj(wp)) return fail("infeasible-rules", `Waypoint ${w + 1} is malformed.`, { conflictWaypoint: w });
+    if (!isOptBool(wp.stop) || !isOptBool(wp.thetaOn) || !isOptBool(wp.implicitHalfTurnClockwise)) {
+      return fail("unsupported", `Waypoint ${w + 1} boolean flags (stop, thetaOn, implicitHalfTurnClockwise) must be booleans.`, { conflictWaypoint: w });
+    }
     if (!isFin(wp.x) || !isFin(wp.y) || !isFin(wp.theta)) return fail("infeasible-rules", `Waypoint ${w + 1} has non-finite position or heading.`, { conflictWaypoint: w });
     if (!isPt(wp.prevC)) return fail("infeasible-rules", `Waypoint ${w + 1} has malformed prevC handle.`, { conflictWaypoint: w });
     if (!isPt(wp.nextC)) return fail("infeasible-rules", `Waypoint ${w + 1} has malformed nextC handle.`, { conflictWaypoint: w });
@@ -216,14 +201,14 @@ export function validateGeneratePreflight(
     if ((wp.wait ?? 0) > 0 && !wp.stop) return fail("infeasible-rules", `Waypoint ${w + 1} wait requires a stopped waypoint (stop: true).`, { conflictWaypoint: w });
     if (!isDir(wp.rotationDirection)) return fail("unsupported", `Waypoint ${w + 1} uses unsupported rotationDirection "${String(wp.rotationDirection)}".`, { conflictWaypoint: w });
     if (wp.turnInPlace !== undefined) {
-      if (!wp.turnInPlace || typeof wp.turnInPlace !== "object" || !isFin(wp.turnInPlace.headingDeg)) return fail("infeasible-rules", `Waypoint ${w + 1} turnInPlace heading must be finite.`, { conflictWaypoint: w });
+      if (!isObj(wp.turnInPlace) || !isFin(wp.turnInPlace.headingDeg)) return fail("infeasible-rules", `Waypoint ${w + 1} turnInPlace heading must be finite.`, { conflictWaypoint: w });
       if (wp.turnInPlace.direction !== undefined && !["shortest", "clockwise", "counterclockwise"].includes(wp.turnInPlace.direction)) {
         return fail("unsupported", `Waypoint ${w + 1} turnInPlace uses unsupported direction "${String(wp.turnInPlace.direction)}".`, { conflictWaypoint: w });
       }
     }
     if (wp.jiggle !== undefined) {
       const jg = wp.jiggle;
-      if (!jg || typeof jg !== "object") return fail("infeasible-rules", `Waypoint ${w + 1} jiggle configuration is malformed.`, { conflictWaypoint: w });
+      if (!isObj(jg)) return fail("infeasible-rules", `Waypoint ${w + 1} jiggle configuration is malformed.`, { conflictWaypoint: w });
       const strokes = Number(jg.strokes);
       if (!(Number(jg.distanceM) >= 0.03 && Number(jg.distanceM) <= 1.5 && Number(jg.strokeTimeS) >= 0.08 && Number(jg.strokeTimeS) <= 5.0
         && Number.isInteger(strokes) && strokes >= 2 && strokes <= 12 && isFin(jg.startDeg) && isFin(jg.stepDeg))) {
@@ -240,10 +225,10 @@ export function validateGeneratePreflight(
 
   // Constraints, velocities, ranges, targets, markers
   const c = pathDoc.constraints;
-  if (!c || !isPos(c.maxVel) || !isPos(c.maxAccel) || !isPos(c.maxDecel) || !isPos(c.maxAngVel) || !isPos(c.maxAngAccel)
+  if (!isObj(c) || !isPos(c.maxVel) || !isPos(c.maxAccel) || !isPos(c.maxDecel) || !isPos(c.maxAngVel) || !isPos(c.maxAngAccel)
     || (c.maxCentripetalAccel !== undefined && !isPos(c.maxCentripetalAccel)) || (c.maxAngDecel !== undefined && !isPos(c.maxAngDecel))
     || (c.maxJerk !== undefined && !isNonNeg(c.maxJerk)) || (c.maxAngJerk !== undefined && !isNonNeg(c.maxAngJerk))
-    || (c.followRobotMax !== undefined && !Array.isArray(c.followRobotMax))) {
+    || !isStrArr(c.followRobotMax) || !isStrArr(c.followRobotDefault)) {
     return fail("infeasible-rules", "Path constraints must be finite positive limits.");
   }
   if (!isNonNeg(pathDoc.startVel) || !isNonNeg(pathDoc.goalVel)) return fail("infeasible-rules", "Path startVel and goalVel must be finite non-negative numbers.");
@@ -274,7 +259,7 @@ export function validateGeneratePreflight(
   if (pathDoc.ranges !== undefined && !Array.isArray(pathDoc.ranges)) return fail("unsupported", "path.ranges must be an array.");
   for (let ri = 0; ri < (pathDoc.ranges ?? []).length; ri += 1) {
     const rg = pathDoc.ranges[ri], label = `Constraint range #${ri + 1}`;
-    if (!rg || typeof rg !== "object") return fail("unsupported", `${label} is malformed.`);
+    if (!isObj(rg)) return fail("unsupported", `${label} is malformed.`);
     const e0 = validateAnchorPoint(rg.anchor, true, true, rg.f0, rg.d0, rg.w0, rg.t0, 0, false, label);
     if (e0) return { error: e0, rules: emptyRules };
     const e1 = validateAnchorPoint(rg.anchor, true, true, rg.f1, rg.d1, rg.w1, rg.t1, segCount, false, label);
@@ -287,7 +272,7 @@ export function validateGeneratePreflight(
   if (pathDoc.targets !== undefined && !Array.isArray(pathDoc.targets)) return fail("unsupported", "path.targets must be an array.");
   for (let ti = 0; ti < (pathDoc.targets ?? []).length; ti += 1) {
     const tgt = pathDoc.targets[ti], label = `Rotation target #${ti + 1}`;
-    if (!tgt || typeof tgt !== "object" || !isFin(tgt.deg)) return fail("infeasible-rules", `${label} has non-finite heading.`);
+    if (!isObj(tgt) || !isFin(tgt.deg)) return fail("infeasible-rules", `${label} has non-finite heading.`);
     if (!isDir(tgt.rotationDirection)) return fail("unsupported", `${label} uses unsupported rotationDirection "${String(tgt.rotationDirection)}".`);
     const err = validateAnchorPoint(tgt.anchor, true, false, tgt.f, tgt.d, tgt.w, tgt.t, 0, true, label);
     if (err) return { error: err, rules: emptyRules };
@@ -296,7 +281,14 @@ export function validateGeneratePreflight(
   if (pathDoc.markers !== undefined && !Array.isArray(pathDoc.markers)) return fail("unsupported", "path.markers must be an array.");
   for (let mi = 0; mi < (pathDoc.markers ?? []).length; mi += 1) {
     const mk = pathDoc.markers[mi], label = `Marker #${mi + 1}`;
-    if (!mk || typeof mk !== "object") return fail("unsupported", `${label} is malformed.`);
+    if (!isObj(mk)) return fail("unsupported", `${label} is malformed.`);
+    if (mk.invocation !== undefined && (!isObj(mk.invocation) || typeof mk.invocation.commandId !== "string")) {
+      return fail("infeasible-rules", `${label} invocation must be an object with a string commandId.`);
+    }
+    if (mk.commandGroup !== undefined && (!isObj(mk.commandGroup) || !Array.isArray(mk.commandGroup.commands)
+      || !mk.commandGroup.commands.every((cmd) => isObj(cmd) && typeof cmd.commandId === "string"))) {
+      return fail("infeasible-rules", `${label} commandGroup must contain valid command invocations.`);
+    }
     const err = validateAnchorPoint(mk.anchor, false, false, mk.f, mk.d, undefined, undefined, 0, false, label);
     if (err) return { error: err, rules: emptyRules };
   }
@@ -315,7 +307,8 @@ export function validateGeneratePreflight(
   const rawRules: readonly unknown[] = options.rules ?? [];
   for (let idx = 0; idx < rawRules.length; idx += 1) {
     const rule = rawRules[idx] as (Partial<GenerateRule> & Record<string, unknown>) | null | undefined;
-    if (!rule || typeof rule !== "object" || typeof rule.kind !== "string") return fail("unsupported", `Rule #${idx + 1} is malformed or missing a rule kind.`);
+    if (!isObj(rule) || typeof rule.kind !== "string") return fail("unsupported", `Rule #${idx + 1} is malformed or missing a rule kind.`);
+    if (rule.label !== undefined && typeof rule.label !== "string") return fail("unsupported", `Rule #${idx + 1} label must be a string.`);
     const label = (rule.label as string | undefined) ?? `#${idx + 1}`;
     if (rule.kind === "stayInLane") {
       const sr = rule as StayInLaneRule;
@@ -345,7 +338,7 @@ export function validateGeneratePreflight(
       const kr = rule as KeepInRegionRule, endWp = kr.endWaypoint ?? kr.startWaypoint;
       if (!validSpan(kr.startWaypoint, endWp, false)) return fail("infeasible-rules", `KeepInRegion rule "${label}" has invalid waypoint span [${kr.startWaypoint}, ${endWp}].`);
       const sh = kr.shape;
-      if (!sh || (sh.kind !== "circle" && sh.kind !== "rect")) return fail("unsupported", `KeepInRegion rule "${label}" uses unsupported shape "${String((sh as { kind?: unknown })?.kind)}".`);
+      if (!isObj(sh) || (sh.kind !== "circle" && sh.kind !== "rect")) return fail("unsupported", `KeepInRegion rule "${label}" uses unsupported shape "${String((sh as { kind?: unknown })?.kind)}".`);
       if (sh.kind === "circle") {
         if (!isPt(sh.centerM) || !isPos(sh.radiusM)) return fail("infeasible-rules", `KeepInRegion circle "${label}" must have finite center and positive radius.`);
         const minR = Math.max(rInscribed, rHalfDiag);
