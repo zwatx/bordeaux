@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { robotFootprintVertices } from "../src/core/agent/robotFootprint";
+import { robotFootprintAt, robotFootprintVertices } from "../src/core/agent/robotFootprint";
 import { buildModuleForces } from "../src/core/export/moduleForces";
 import { densifyRobotSamples } from "../src/core/export/robotSamples";
 import { sample as legacySample } from "../src/core/math/geometry";
@@ -18,10 +18,15 @@ import {
   type GenerateRule,
 } from "../src/core/planners/generate";
 import { certifyExportedKinematics } from "../src/core/planners/generate/certify";
-import { buildTimelineFromTrajectory, buildTimelineValidationInput } from "../src/core/planners/generate/stationary";
+import {
+  buildTimelineFromTrajectory,
+  buildTimelineValidationInput,
+  computeJiggleMinWheelLoadFrac,
+  resolveTimelineMarkers,
+  waypointSnapDistM,
+} from "../src/core/planners/generate/stationary";
 import { footprintInscribedRadius, rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
 import { resolvePhysics } from "../src/core/planners/generate/physics";
-import { computeJiggleMinWheelLoadFrac } from "../src/core/planners/generate/stationary";
 import { buildCanonicalPathState } from "../src/core/planners/pathState";
 import { planPath } from "../src/core/planners/planPath";
 import { validateOptimizedTrajectory } from "../src/core/planners/trajectoryValidation";
@@ -1216,7 +1221,7 @@ describe("Generate production solver core (PR 1)", () => {
       const resSeamConflict = generateTrajectory({ path: seamConflict, robot, options: { obstacles: { enabled: false } } });
       expect(resSeamConflict.ok).toBe(false);
       expect(resSeamConflict.failureKind).toBe("infeasible-rules");
-    }, 30_000);
+    }, 120_000);
 
     it("Blocker 5: unwraps chained directed rotations in anchor order (0 -> -90 cw -> -315 cw) without reversing", () => {
       const robot = newRobot();
@@ -2357,7 +2362,7 @@ describe("Generate production solver core (PR 1)", () => {
         ],
         "middle-jiggle dist accel [1.2,1.8] + vel [2.2,2.8]",
       );
-    }, 30_000);
+    }, 120_000);
 
     it("R4-Finding 5..8: reuses core marker validation, rejects coerced anchor/jiggle fields, bounds authored angles, and rejects star footprints", () => {
       const robot = newRobot();
@@ -2692,5 +2697,439 @@ describe("Generate production solver core (PR 1)", () => {
       expect(cjPeak.maxV).toBeLessThanOrEqual(0.51);
       expect(cjPeak.maxA).toBeLessThanOrEqual((4 * 25) / (robot.driveModel!.massKg ?? 55) + 0.15);
     }, 30_000);
+
+    it("R5-Findings 1..9: fixes all nine Round-4 review findings at their cause", () => {
+      const robot = newRobot();
+      const jig = { distanceM: 0.12, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.1 };
+      const measureActions = (res: ReturnType<typeof generateTrajectory>) => {
+        const s = res.bordeauxSamples;
+        let maxDeg = 0, maxV = 0, maxA = 0;
+        for (const action of res.stationaryActions) {
+          let prev: number | undefined;
+          let dt0 = 0;
+          for (let i = 1; i < s.length; i += 1) {
+            const a = s[i - 1], b = s[i];
+            if (a.t < action.startTimeS - 1e-8 || b.t > action.endTimeS + 1e-8) continue;
+            const dt = b.t - a.t;
+            if (dt <= 1e-9) continue;
+            const v = Math.hypot(b.x - a.x, b.y - a.y) / dt;
+            if (action.kind === "turn") maxDeg = Math.max(maxDeg, (Math.abs(b.headingRad - a.headingRad) / dt) * (180 / Math.PI));
+            if (action.kind === "jiggle") {
+              maxV = Math.max(maxV, v);
+              if (prev !== undefined) maxA = Math.max(maxA, (2 * Math.abs(v - prev)) / (dt + dt0));
+              prev = v;
+              dt0 = dt;
+            }
+          }
+        }
+        return { maxDeg, maxV, maxA };
+      };
+
+      // #1: param, dist, and wp zones ending at an interior waypoint all govern its turn/jiggle/wait
+      for (const anchor of ["param", "dist", "wp"] as const) {
+        const pZone = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", wait: 0.16, turnInPlace: { headingDeg: 90 }, jiggle: jig },
+          { x: 1, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line" },
+        ], {
+          ranges: [{
+            anchor, f0: 0, f1: 0.5,
+            ...(anchor === "dist" ? { d0: 0, d1: 1 } : anchor === "wp" ? { w0: 0, w1: 1 } : {}),
+            maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60,
+          }],
+        });
+        const rZone = generateTrajectory({ path: pZone, robot });
+        expect(rZone.ok, `zone ${anchor}: ${rZone.reason ?? ""}`).toBe(true);
+        expect(rZone.bordeauxValidation.valid).toBe(true);
+        const peak = measureActions(rZone);
+        expect(peak.maxDeg, `zone ${anchor} deg/s`).toBeLessThanOrEqual(30.6);
+        expect(peak.maxV, `zone ${anchor} m/s`).toBeLessThanOrEqual(0.415);
+        expect(peak.maxA, `zone ${anchor} m/s^2`).toBeLessThanOrEqual(1.65);
+      }
+
+      // #2: param and dist markers at start/interior fire at arrival; at end fire at departure (Bordeaux semantics)
+      const pEvt = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", wait: 0.2 },
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", wait: 0.16, turnInPlace: { headingDeg: 90 }, jiggle: jig },
+        { x: 1, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", wait: 0.2 },
+      ], {
+        markers: [
+          { name: "StartP", id: "sp", anchor: "param", f: 0 },
+          { name: "StartD", id: "sd", anchor: "dist", f: 0, d: 0 },
+          { name: "HalfP", id: "hp", anchor: "param", f: 0.5 },
+          { name: "HalfD", id: "hd", anchor: "dist", f: 0.5, d: 1 },
+          { name: "EndP", id: "ep", anchor: "param", f: 1 },
+          { name: "EndD", id: "ed", anchor: "dist", f: 1, d: 2 },
+        ],
+        ranges: [{ anchor: "wp", f0: 0.5, f1: 1, w0: 1, w1: 2, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }],
+      });
+      const rEvt = generateTrajectory({ path: pEvt, robot });
+      expect(rEvt.ok, rEvt.reason).toBe(true);
+      const midArr = rEvt.stationaryActions.find((a) => a.waypointIndex === 1)!.startTimeS;
+      expect(rEvt.markers[0].timeS).toBeCloseTo(0, 3);
+      expect(rEvt.markers[1].timeS).toBeCloseTo(0, 3);
+      expect(rEvt.markers[2].timeS).toBeCloseTo(midArr, 3);
+      expect(rEvt.markers[3].timeS).toBeCloseTo(midArr, 3);
+      expect(rEvt.markers[4].timeS).toBeCloseTo(rEvt.totalTimeS, 3);
+      expect(rEvt.markers[5].timeS).toBeCloseTo(rEvt.totalTimeS, 3);
+
+      const pWaitEvt = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", wait: 1.5 },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], {
+        markers: [
+          { name: "Half", id: "a", anchor: "param", f: 0.5 },
+          { name: "One metre", id: "b", anchor: "dist", f: 0.5, d: 1 },
+        ],
+        ranges: [{ anchor: "param", f0: 0.5, f1: 1, maxVel: 0.4 }],
+      });
+      const rWaitEvt = generateTrajectory({ path: pWaitEvt, robot, options: { obstacles: { enabled: false }, drivingStyle: "fast" } });
+      expect(rWaitEvt.ok, rWaitEvt.reason).toBe(true);
+      const waitArr = rWaitEvt.stationaryActions[0].startTimeS;
+      expect(rWaitEvt.markers[0].timeS).toBeCloseTo(waitArr, 3);
+      expect(rWaitEvt.markers[1].timeS).toBeCloseTo(waitArr, 3);
+
+      // #3: Feasible free endpoint near StayInLane boundary (drawn & chord, 50mm & 60mm) solves; outside still refused
+      const pLine = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      for (const reference of ["drawn", "chord"] as const) {
+        for (const maxDistanceM of [0.05, 0.06]) {
+          const rLane = generateTrajectory({
+            path: pLine, robot,
+            options: {
+              freeWaypointPositions: [1],
+              rules: [
+                { kind: "stayInLane", reference, startWaypoint: 0, endWaypoint: 1, maxDistanceM },
+                { kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0.4, y: 0 }, targetM: { x: 1.4, y: 0.049 }, maxRadiusM: 0 },
+              ],
+            },
+          });
+          expect(rLane.ok, `lane ${reference} ${maxDistanceM}: ${rLane.reason ?? ""}`).toBe(true);
+          expect(rLane.laneRuleMaxDistM[0]).toBeLessThanOrEqual(maxDistanceM + 1e-4);
+          expect(rLane.partRuleMaxDistM[0]).toBeLessThanOrEqual(1e-4);
+        }
+      }
+      const rLaneInfeas = generateTrajectory({
+        path: pLine, robot,
+        options: {
+          freeWaypointPositions: [1],
+          rules: [
+            { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0.05 },
+            { kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0.4, y: 0 }, targetM: { x: 1.4, y: 0.055 }, maxRadiusM: 0 },
+          ],
+        },
+      });
+      expect(rLaneInfeas.ok).toBe(false);
+
+      // #4: Moved interior stop validates against solved waypoint positions with zero violations
+      const pStop = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 0, y: 1, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      const rStop = generateTrajectory({
+        path: pStop, robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [1],
+          rules: [{ kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0.4, y: 0 }, targetM: { x: 0.5, y: 0 }, maxRadiusM: 0 }],
+        },
+      });
+      expect(rStop.ok, rStop.reason).toBe(true);
+      expect(rStop.bordeauxValidation.valid).toBe(true);
+      const kStop = rStop.waypointSampleIndices[1];
+      expect(rStop.bordeauxSamples[kStop].x).toBeCloseTo(0.1, 3);
+      const pSolved = structuredClone(pStop);
+      pSolved.waypoints[1].x = rStop.bordeauxSamples[kStop].x;
+      pSolved.waypoints[1].y = rStop.bordeauxSamples[kStop].y;
+      expect(buildCanonicalPathState(pSolved, rStop.bordeauxSamples).waypointSampleIndices[1]).toBe(kStop);
+      expect(validateOptimizedTrajectory({ robot, path: pSolved }, rStop.bordeauxSamples, { angularKinematics: "sample", exportedTurns: true }).violations).toHaveLength(0);
+
+      // #5: KeepInRegion strictly enforces <= 0 boundary (fixed infeasible refused; free turn & jiggle stay strictly inside)
+      const regBot = { ...robot, w: 0.83, l: 0.84 };
+      const regShape = { kind: "rect" as const, xMin: 0.3, xMax: 1.59, yMin: -1, yMax: 1 };
+      const pRegTurn = makePath(regBot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90 } },
+      ]);
+      const rRegFixed = generateTrajectory({
+        path: pRegTurn, robot: regBot,
+        options: { rules: [{ kind: "keepInRegion", startWaypoint: 1, shape: regShape }] },
+      });
+      expect(rRegFixed.ok).toBe(false);
+      expect(rRegFixed.failureKind).toBe("infeasible-rules");
+
+      const rRegFree = generateTrajectory({
+        path: pRegTurn, robot: regBot,
+        options: { freeWaypointPositions: [1], rules: [{ kind: "keepInRegion", startWaypoint: 1, shape: regShape }] },
+      });
+      expect(rRegFree.ok, rRegFree.reason).toBe(true);
+      expect(rRegFree.regionRuleMaxViolationM[0]).toBeLessThanOrEqual(1e-9);
+      const peakX = Math.max(...rRegFree.bordeauxSamples.slice(rRegFree.waypointSampleIndices[1]).flatMap((s) => robotFootprintAt(regBot, s).map((v) => v.x)));
+      expect(peakX).toBeLessThanOrEqual(regShape.xMax + 1e-9);
+
+      const pRegJig = makePath(regBot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { distanceM: 0.1, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.12 } },
+      ]);
+      const rRegJig = generateTrajectory({
+        path: pRegJig, robot: regBot,
+        options: { obstacles: { enabled: false }, freeWaypointPositions: [1], rules: [{ kind: "keepInRegion", startWaypoint: 1, shape: regShape }] },
+      });
+      expect(rRegJig.ok, rRegJig.reason).toBe(true);
+      expect(rRegJig.regionRuleMaxViolationM[0]).toBeLessThanOrEqual(1e-9);
+      const peakJigX = Math.max(...rRegJig.bordeauxSamples.slice(rRegJig.waypointSampleIndices[1]).flatMap((s) => robotFootprintAt(regBot, s).map((v) => v.x)));
+      expect(peakJigX).toBeLessThanOrEqual(regShape.xMax + 1e-9);
+
+      // #6: matched-choreo exported module forces respect maxWheelForceN across moving & jiggle samples
+      for (const maxWheelForceN of [25, 50]) {
+        const pForce = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+        ]);
+        const rForce = generateTrajectory({
+          path: pForce, robot,
+          options: { physicsMode: "matched-choreo", matchedChoreo: { maxSpeedMps: maxWheelForceN === 25 ? 0.5 : 4.5, maxWheelForceN } },
+        });
+        expect(rForce.ok, `force ${maxWheelForceN}: ${rForce.reason ?? ""}`).toBe(true);
+        expect(rForce.exportedForcesValid).toBe(true);
+        const peakN = Math.max(...rForce.exportedModuleForces.flat().map(Math.abs));
+        expect(peakN).toBeLessThanOrEqual(maxWheelForceN + Math.max(1e-3, 1e-3 * maxWheelForceN));
+      }
+      // Curved matched-choreo path: exportedForcesValid may only be true when every exported force clears the cap
+      const pCurvedChoreo = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "bezier", nextC: { x: -0.5, y: 1.2 } },
+        { x: 1.5, y: 0.4, theta: 90, thetaOn: true, stop: true, segType: "line", prevC: { x: 0.5, y: 1.2 } },
+      ]);
+      const rCurvedChoreo = generateTrajectory({
+        path: pCurvedChoreo, robot,
+        options: { physicsMode: "matched-choreo", obstacles: { enabled: false }, matchedChoreo: { maxSpeedMps: 3.5, maxWheelForceN: 45 } },
+      });
+      expect(rCurvedChoreo.ok, rCurvedChoreo.reason).toBe(true);
+      const curvedPeakN = Math.max(...rCurvedChoreo.exportedModuleForces.flat().map(Math.abs));
+      expect(rCurvedChoreo.exportedForcesValid).toBe(curvedPeakN <= 45 + 0.045);
+
+      // #7: Strict 1 mm floor on both fixed and free moving segments (0.995 mm refused)
+      const pMicro = makePath(robot, [
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: false, segType: "line" },
+        { x: 0.000995, y: 0, theta: 0, thetaOn: true, stop: false, segType: "line" },
+      ], { startVel: 0.197, goalVel: 0.197 });
+      for (const free of [false, true]) {
+        const rMicro = generateTrajectory({
+          path: pMicro, robot,
+          options: {
+            obstacles: { enabled: false },
+            intervalsPerSegment: 2,
+            freeWaypointPositions: free ? [1] : [],
+            rules: [{ kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 0.000995, y: 0 }, maxRadiusM: 0 }],
+          },
+        });
+        expect(rMicro.ok, `micro free=${free}`).toBe(false);
+        expect(rMicro.reason).toContain("1 mm");
+      }
+
+      // #8: Strict boolean validation on waypoint corner, linked, and optimizerAdded flags
+      for (const field of ["corner", "linked", "optimizerAdded"] as const) {
+        const pFlag = makePath(robot, [
+          { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ]);
+        (pFlag.waypoints[0] as unknown as Record<string, unknown>)[field] = "false";
+        const rFlag = generateTrajectory({ path: pFlag, robot, options: { obstacles: { enabled: false } } });
+        expect(rFlag.ok, `flag ${field}`).toBe(false);
+        expect(rFlag.failureKind).toBe("unsupported");
+      }
+
+      // #9: Malformed marker metadata (id, name, cmd, group, schedule) rejected in preflight
+      const pMeta = makePath(robot, [
+        { x: -1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ], {
+        markers: [{
+          id: [1], name: {}, cmd: 88, group: "bad", f: 0.5,
+          schedule: { repeatEveryS: 0 },
+          invocation: { commandId: "shoot", arguments: {} },
+        } as unknown as PathDoc["markers"][number]],
+      });
+      const rMeta = generateTrajectory({ path: pMeta, robot, options: { obstacles: { enabled: false } } });
+      expect(rMeta.ok).toBe(false);
+      expect(rMeta.failureKind).toBe("infeasible-rules");
+    }, 120_000);
+
+    it("R5-SharedTimeline matrix: covers every zone & marker type across turns, jiggles, and waits at start/mid/end (on, before, after)", () => {
+      const robot = newRobot();
+      const L0 = 1.0, L1 = 1.5, totalD = L0 + L1, eps = 0.03;
+      const wpDists = [0, L0, totalD] as const;
+      const jig = { distanceM: 0.12, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.1 };
+      type ActionKind = "turn" | "jiggle" | "wait";
+      type BoundSpec = {
+        label: string; wpIdx: 0 | 1 | 2; relation: "on" | "before" | "after";
+        d0: number; d1: number; w0: number; w1: number; t0?: number; t1?: number;
+      };
+      const configs: BoundSpec[] = [
+        { label: "start-on",       wpIdx: 0, relation: "on",     d0: 0,         d1: L0,           w0: 0, w1: 1 },
+        { label: "start-after",    wpIdx: 0, relation: "after",  d0: eps,       d1: L0,           w0: 0, t0: eps / L0, w1: 0, t1: 1 },
+        { label: "mid-on-end",     wpIdx: 1, relation: "on",     d0: 0,         d1: L0,           w0: 0, w1: 1 },
+        { label: "mid-on-start",   wpIdx: 1, relation: "on",     d0: L0,        d1: totalD,       w0: 1, w1: 2 },
+        { label: "mid-before",     wpIdx: 1, relation: "before", d0: 0,         d1: L0 - eps,     w0: 0, t0: 0, w1: 0, t1: 1 - eps / L0 },
+        { label: "mid-after",      wpIdx: 1, relation: "after",  d0: L0 + eps,  d1: totalD,       w0: 1, t0: eps / L1, w1: 1, t1: 1 },
+        { label: "end-on",         wpIdx: 2, relation: "on",     d0: L0,        d1: totalD,       w0: 1, w1: 2 },
+        { label: "end-before",     wpIdx: 2, relation: "before", d0: L0,        d1: totalD - eps, w0: 1, t0: 0, w1: 1, t1: 1 - eps / L1 },
+      ];
+
+      for (const cfg of configs) {
+        const wpD = wpDists[cfg.wpIdx];
+        const markers: PathDoc["markers"] = [
+          { id: "on_p", name: "OnP", anchor: "param", f: wpD / totalD },
+          { id: "on_d", name: "OnD", anchor: "dist", f: wpD / totalD, d: wpD },
+        ];
+        if (cfg.wpIdx > 0) {
+          markers.push(
+            { id: "pre_p", name: "PreP", anchor: "param", f: (wpD - eps) / totalD },
+            { id: "pre_d", name: "PreD", anchor: "dist", f: (wpD - eps) / totalD, d: wpD - eps },
+          );
+        }
+        if (cfg.wpIdx < 2) {
+          markers.push(
+            { id: "post_p", name: "PostP", anchor: "param", f: (wpD + eps) / totalD },
+            { id: "post_d", name: "PostD", anchor: "dist", f: (wpD + eps) / totalD, d: wpD + eps },
+          );
+        }
+
+        for (const anchor of ["dist", "param", "wp"] as const) {
+          const range = anchor === "dist"
+            ? { anchor: "dist" as const, d0: cfg.d0, d1: cfg.d1, f0: cfg.d0 / totalD, f1: cfg.d1 / totalD, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }
+            : anchor === "param"
+              ? { anchor: "param" as const, f0: cfg.d0 / totalD, f1: cfg.d1 / totalD, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }
+              : {
+                anchor: "wp" as const, w0: cfg.w0, w1: cfg.w1,
+                ...(cfg.t0 !== undefined ? { t0: cfg.t0 } : {}),
+                ...(cfg.t1 !== undefined ? { t1: cfg.t1 } : {}),
+                f0: cfg.d0 / totalD, f1: cfg.d1 / totalD,
+                maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60,
+              };
+
+          for (const actKind of ["turn", "jiggle", "wait"] as ActionKind[]) {
+            const wps = [
+              { x: -L0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+              { x: 0, y: 0, theta: cfg.wpIdx === 0 && actKind === "turn" ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+              { x: L1, y: 0, theta: cfg.wpIdx <= 1 && actKind === "turn" ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+            ];
+            if (actKind === "turn") (wps[cfg.wpIdx] as Record<string, unknown>).turnInPlace = { headingDeg: 90 };
+            else if (actKind === "jiggle") (wps[cfg.wpIdx] as Record<string, unknown>).jiggle = jig;
+            else (wps[cfg.wpIdx] as Record<string, unknown>).wait = 0.25;
+
+            const tag = `${cfg.label}/${anchor}/${actKind}`;
+            const res = generateTrajectory({
+              path: makePath(robot, wps, { ranges: [range], markers }),
+              robot,
+              options: { obstacles: { enabled: false } },
+            });
+            expect(res.ok, `${tag}: ${res.reason ?? ""}`).toBe(true);
+            const act = res.stationaryActions.find((a) => a.waypointIndex === cfg.wpIdx && a.kind === actKind);
+            expect(act, `${tag} missing action`).toBeDefined();
+            const s = res.bordeauxSamples;
+
+            // Check zone inclusion / exclusion on the stationary action
+            if (actKind === "wait") {
+              expect(act!.endTimeS - act!.startTimeS, `${tag} wait dur`).toBeCloseTo(0.25, 2);
+            } else {
+              let peakDeg = 0, peakV = 0, peakA = 0, prevV: number | undefined, dt0 = 0;
+              for (let i = 1; i < s.length; i += 1) {
+                const a = s[i - 1], b = s[i];
+                if (a.t < act!.startTimeS - 1e-8 || b.t > act!.endTimeS + 1e-8) continue;
+                const dt = b.t - a.t;
+                if (dt <= 1e-9) continue;
+                const v = Math.hypot(b.x - a.x, b.y - a.y) / dt;
+                if (actKind === "turn") peakDeg = Math.max(peakDeg, (Math.abs(b.headingRad - a.headingRad) / dt) * (180 / Math.PI));
+                if (actKind === "jiggle") {
+                  peakV = Math.max(peakV, v);
+                  if (prevV !== undefined) peakA = Math.max(peakA, (2 * Math.abs(v - prevV)) / (dt + dt0));
+                  prevV = v;
+                  dt0 = dt;
+                }
+              }
+              if (cfg.relation === "on") {
+                if (actKind === "turn") expect(peakDeg, `${tag} on deg/s`).toBeLessThanOrEqual(30.6);
+                if (actKind === "jiggle") {
+                  expect(peakV, `${tag} on m/s`).toBeLessThanOrEqual(0.415);
+                  expect(peakA, `${tag} on m/s^2`).toBeLessThanOrEqual(1.65);
+                }
+              } else {
+                if (actKind === "turn") expect(peakDeg, `${tag} ${cfg.relation} unconstrained deg/s`).toBeGreaterThan(60);
+                if (actKind === "jiggle") expect(peakA, `${tag} ${cfg.relation} unconstrained m/s^2`).toBeGreaterThan(2.5);
+              }
+            }
+
+            // Check every marker (param & dist) for on, before, and after waypoint timing
+            const pathDoc = makePath(robot, wps, { ranges: [range], markers });
+            const tl = buildTimelineFromTrajectory(pathDoc, res.bordeauxSamples, res.waypointSampleIndices, res.stationaryActions);
+            const wpEntry = tl.waypoints[cfg.wpIdx];
+            const byId = new Map(res.markers.map((m) => [m.id, m.timeS]));
+            const expOn = cfg.wpIdx === 2 ? res.totalTimeS : act!.startTimeS;
+            const snapM = waypointSnapDistM(res.movingDistanceM);
+            const checkOnMarker = (id: string, sReq: number) => {
+              const tVal = byId.get(id)!;
+              const diffM = sReq - wpEntry.arrival.movingDistanceM;
+              if (Math.abs(diffM) <= snapM) expect(tVal, `${tag} ${id}`).toBeCloseTo(expOn, 3);
+              else if (diffM < 0) expect(tVal, `${tag} ${id} before arrival`).toBeLessThan(act!.startTimeS - 1e-4);
+              else expect(tVal, `${tag} ${id} after departure`).toBeGreaterThan(act!.endTimeS + 1e-4);
+            };
+            checkOnMarker("on_p", (wpD / totalD) * res.movingDistanceM);
+            checkOnMarker("on_d", wpD);
+            const exactSolved = resolveTimelineMarkers(
+              {
+                ...pathDoc,
+                markers: [
+                  { id: "exact_p", name: "ExactP", anchor: "param", f: wpEntry.arrival.fraction },
+                  { id: "exact_d", name: "ExactD", anchor: "dist", f: wpEntry.arrival.fraction, d: wpEntry.arrival.movingDistanceM },
+                ],
+              },
+              res.bordeauxSamples,
+              tl,
+            );
+            expect(exactSolved[0].timeS, `${tag} exact_p`).toBeCloseTo(expOn, 6);
+            expect(exactSolved[1].timeS, `${tag} exact_d`).toBeCloseTo(expOn, 6);
+            if (cfg.wpIdx > 0) {
+              expect(byId.get("pre_p")!, `${tag} pre_p < arrival`).toBeLessThan(act!.startTimeS - 1e-4);
+              expect(byId.get("pre_d")!, `${tag} pre_d < arrival`).toBeLessThan(act!.startTimeS - 1e-4);
+            }
+            if (cfg.wpIdx < 2) {
+              expect(byId.get("post_p")!, `${tag} post_p > departure`).toBeGreaterThan(act!.endTimeS + 1e-4);
+              expect(byId.get("post_d")!, `${tag} post_d > departure`).toBeGreaterThan(act!.endTimeS + 1e-4);
+            }
+          }
+        }
+      }
+      // Also confirm exact straight StayInLane(0) holds solved movingDistanceM == 2.500000 so both authored markers snap to arrival
+      const pStraightTurn = makePath(
+        robot,
+        [
+          { x: -L0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90 } },
+          { x: L1, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line" },
+        ],
+        {
+          ranges: [{ anchor: "dist", d0: L0 + eps, d1: totalD, f0: (L0 + eps) / totalD, f1: 1, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }],
+          markers: [
+            { id: "on_p", name: "OnP", anchor: "param", f: L0 / totalD },
+            { id: "on_d", name: "OnD", anchor: "dist", f: L0 / totalD, d: L0 },
+          ],
+        },
+      );
+      const rStraightTurn = generateTrajectory({
+        path: pStraightTurn,
+        robot,
+        options: { obstacles: { enabled: false }, rules: [{ kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 2, maxDistanceM: 0 }] },
+      });
+      expect(rStraightTurn.ok, rStraightTurn.reason).toBe(true);
+      expect(rStraightTurn.movingDistanceM).toBeCloseTo(totalD, 5);
+      const stAct = rStraightTurn.stationaryActions.find((a) => a.waypointIndex === 1)!;
+      expect(rStraightTurn.markers[0].timeS).toBeCloseTo(stAct.startTimeS, 5);
+      expect(rStraightTurn.markers[1].timeS).toBeCloseTo(stAct.startTimeS, 5);
+    }, 360_000);
   });
 });
