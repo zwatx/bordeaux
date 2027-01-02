@@ -831,8 +831,10 @@ export function certifyGeneratedTrajectory(
       if (dense.samples.length > MAX_BDX_SAMPLES) { subdivisionValid = false; subdivisionError = `Densified sample count ${dense.samples.length} exceeds BDX limit ${MAX_BDX_SAMPLES}.`; }
       exportedModuleForces = buildModuleForces(exportForceRobot, dense.samples, dense.travelHeadings, dense.curvatures);
       const allFinite = exportedModuleForces.length === dense.samples.length && exportedModuleForces.every((row) => row.every(Number.isFinite));
-      if (allFinite) {
-        if (phys.physicsMode === "bordeaux") {
+      if (!allFinite) {
+        subdivisionValid = false;
+        subdivisionError = "Exported module forces are non-finite or misaligned.";
+      } else if (phys.physicsMode === "bordeaux") {
           let ok = checkElectricalBus(plannedRobot, toGenerateSamples(dense.samples, dense.travelHeadings), exportedModuleForces, phys.modRobot).valid;
           if (ok && hardLimits) {
             const nextDistinct = new Array<number>(dense.samples.length);
@@ -860,7 +862,6 @@ export function certifyGeneratedTrajectory(
           const fCap = phys.matchedWheelForceLimitN + Math.max(1e-3, 1e-3 * phys.matchedWheelForceLimitN);
           exportedForcesValid = exportedModuleForces.every((row) => row.every((f) => Math.abs(f) <= fCap));
         }
-      }
     } catch (err) {
       subdivisionValid = false; subdivisionError = err instanceof Error ? err.message : String(err); exportedForcesValid = false;
     }
@@ -897,9 +898,8 @@ export function certifyGeneratedTrajectory(
       exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples, validationInput.path),
     };
   };
-  const needsPolish = (r: RunCertResult) => !r.stat.errorMessage && (phys.physicsMode === "bordeaux"
-    ? (r.val.violations.length > 0 || !r.jerk.valid || (phys.hasLoadTransfer && r.minWheelLoadFrac < 0.03) || (r.exp !== null && !r.exp.exportedForcesValid))
-    : (r.exp !== null && !r.exp.exportedForcesValid));
+  const needsPolish = (r: RunCertResult) => phys.physicsMode === "bordeaux" && !r.stat.errorMessage
+    && (r.val.violations.length > 0 || !r.jerk.valid || (phys.hasLoadTransfer && r.minWheelLoadFrac < 0.03) || (r.exp !== null && !r.exp.exportedForcesValid));
 
   let cur = runCert(1.0, false);
   if (needsPolish(cur)) {

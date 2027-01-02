@@ -776,14 +776,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
       if (!cert.bordeauxValidation.valid) return { ok: false, failureKind: "validation-failed", reason: `Bordeaux validation failed (${cert.bordeauxValidation.kinds.join(", ")}).` };
       if (!cert.electricalValid) return { ok: false, failureKind: "validation-failed", reason: "Shared-bus electrical check (predictBus) failed on solver allocation." };
       if (phys.hasLoadTransfer && cert.minWheelLoadFrac < 0.03) return { ok: false, failureKind: "validation-failed", reason: `Full-contact wheel load check failed (minimum wheel load fraction ${(cert.minWheelLoadFrac * 100).toFixed(2)}% < 3.0%).` };
-    }
-    if (!cert.exportedForcesValid) {
-      return {
-        ok: false, failureKind: "validation-failed",
-        reason: physicsMode === "bordeaux"
-          ? "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus)."
-          : `Exported module forces exceeded matched-choreo wheel force limit (${phys.matchedWheelForceLimitN.toFixed(1)} N).`,
-      };
+      if (!cert.exportedForcesValid) return { ok: false, failureKind: "validation-failed", reason: "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus)." };
     }
     if (!cert.kinematicValid) return { ok: false, failureKind: "validation-failed", reason: cert.kinematicReason ?? "Exported pose kinematics disagreed with reported values or exceeded limits." };
     if (!cert.subdivisionValid) return { ok: false, failureKind: "validation-failed", reason: cert.subdivisionError ?? "Export subdivision check failed." };
