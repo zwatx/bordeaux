@@ -412,21 +412,24 @@ export function buildCollocationMesh(
   };
 }
 
-/** Measure maximum shift and topology/activation changes of dynamic anchors between two meshes. */
+/** Measure maximum shift, topology/activation changes, and signed residual of dynamic anchors between two meshes. */
 export function measureAnchorShift(
   prev: CollocationMesh,
   next: CollocationMesh,
-): { maxFracShift: number; maxDistShiftM: number; topologyChanged: boolean } {
+): { maxFracShift: number; maxDistShiftM: number; topologyChanged: boolean; residual: number[] } {
   let maxFracShift = 0, maxDistShiftM = 0;
   let topologyChanged = prev.resolvedTargets.length !== next.resolvedTargets.length
     || prev.resolvedRanges.length !== next.resolvedRanges.length;
+  const residual: number[] = [];
 
   const nextT = new Map(next.resolvedTargets.map((b) => [b.targetIndex, b]));
   for (const a of prev.resolvedTargets) {
     const b = nextT.get(a.targetIndex);
     if (!b || a.active !== b.active || (a.active && a.segment !== b.segment)) { topologyChanged = true; if (!b) continue; }
     if (!a.isDynamic) continue;
-    maxFracShift = Math.max(maxFracShift, Math.abs(b.f - a.f), Math.abs(b.u - a.u));
+    const df = b.f - a.f, du = b.u - a.u;
+    residual.push(df, du);
+    maxFracShift = Math.max(maxFracShift, Math.abs(df), Math.abs(du));
     maxDistShiftM = Math.max(maxDistShiftM, Math.abs(b.sM - a.sM));
   }
 
@@ -436,8 +439,10 @@ export function measureAnchorShift(
     if (!b) { topologyChanged = true; continue; }
     if (!a.isDynamic) continue;
     if (a.seg0 !== b.seg0 || a.seg1 !== b.seg1) topologyChanged = true;
-    maxFracShift = Math.max(maxFracShift, Math.abs(b.f0 - a.f0), Math.abs(b.f1 - a.f1), Math.abs(b.u0 - a.u0), Math.abs(b.u1 - a.u1));
+    const df0 = b.f0 - a.f0, df1 = b.f1 - a.f1, du0 = b.u0 - a.u0, du1 = b.u1 - a.u1;
+    residual.push(df0, df1, du0, du1);
+    maxFracShift = Math.max(maxFracShift, Math.abs(df0), Math.abs(df1), Math.abs(du0), Math.abs(du1));
     maxDistShiftM = Math.max(maxDistShiftM, Math.abs(b.s0M - a.s0M), Math.abs(b.s1M - a.s1M));
   }
-  return { maxFracShift, maxDistShiftM, topologyChanged };
+  return { maxFracShift, maxDistShiftM, topologyChanged, residual };
 }

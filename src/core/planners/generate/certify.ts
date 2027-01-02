@@ -277,6 +277,10 @@ function buildPreActionDenseTrajectory(
         const curvC = vC > 1e-3 ? (vxC * ay - vyC * ax) / (vC * vC * vC) : 0;
 
         appendDistance(xC, yC);
+        if (j > 0) {
+          const uSub = segFracAcc + intDtFrac[e] * uFrac;
+          if (uSub > profUT[profUT.length - 1] && uSub < 1) { profUT.push(uSub); profSM.push(Math.max(profSM[profSM.length - 1], sAcc - segS0)); }
+        }
         samples.push({ t: tC, x: xC, y: yC, h: hC, vx: vxC, vy: vyC, omega: wC });
         denseBdx.push(makeBdxSample(denseBdx.length, 0, sAcc, tC, xC, yC, hC, curvC, vC, aTanC, wC));
 

@@ -3029,6 +3029,7 @@ describe("Generate production solver core (PR 1)", () => {
               options: { obstacles: { enabled: false } },
             });
             expect(res.ok, `${tag}: ${res.reason ?? ""}`).toBe(true);
+            expect(res.remappingIterations, `${tag} remap headroom`).toBeLessThanOrEqual(5);
             const act = res.stationaryActions.find((a) => a.waypointIndex === cfg.wpIdx && a.kind === actKind);
             expect(act, `${tag} missing action`).toBeDefined();
             const s = res.bordeauxSamples;
@@ -3131,5 +3132,55 @@ describe("Generate production solver core (PR 1)", () => {
       expect(rStraightTurn.markers[0].timeS).toBeCloseTo(stAct.startTimeS, 5);
       expect(rStraightTurn.markers[1].timeS).toBeCloseTo(stAct.startTimeS, 5);
     }, 360_000);
+
+    it("R6-RemapConvergence: interior dynamic zone boundaries settle reliably with headroom under 1e-12..1e-9 perturbations", () => {
+      const perturbs = [-1e-9, -3.7e-11, 1e-12, 1e-9];
+      const jig = { distanceM: 0.12, strokes: 2, startDeg: 0, stepDeg: 180, strokeTimeS: 0.1 };
+      for (const epsP of perturbs) {
+        const baseRobot = newRobot();
+        const dm = baseRobot.driveModel!;
+        const robot = {
+          ...baseRobot,
+          driveModel: {
+            ...dm,
+            massKg: (dm.massKg ?? 54) * (1 + epsP),
+            moiKgM2: (dm.moiKgM2 ?? 6.35) * (1 - epsP),
+            wheelFrictionCoefficient: (dm.wheelFrictionCoefficient ?? 1.2) * (1 + 0.5 * epsP),
+          },
+        };
+        const L0 = 1.0 + epsP, L1 = 1.5 - 0.7 * epsP, totalD = L0 + L1, eps = 0.03 + 0.3 * epsP;
+        const cases = [
+          { label: "mid-before", wpIdx: 1, d0: 0, d1: L0 - eps, w0: 0, t0: 0, w1: 0, t1: 1 - eps / L0 },
+          ...(Math.abs(epsP) === 1e-9 ? [
+            { label: "start-after", wpIdx: 0, d0: eps, d1: L0, w0: 0, t0: eps / L0, w1: 0, t1: 1 },
+            { label: "mid-after", wpIdx: 1, d0: L0 + eps, d1: totalD, w0: 1, t0: eps / L1, w1: 1, t1: 1 },
+            { label: "end-before", wpIdx: 2, d0: L0, d1: totalD - eps, w0: 1, t0: 0, w1: 1, t1: 1 - eps / L1 },
+          ] : []),
+        ];
+        for (const cfg of cases) {
+          const actions = cfg.label === "mid-before" ? (["wait", "turn", "jiggle"] as const) : (["wait"] as const);
+          for (const anchor of ["dist", "param", "wp"] as const) {
+            const range = anchor === "dist"
+              ? { anchor: "dist" as const, d0: cfg.d0, d1: cfg.d1, f0: cfg.d0 / totalD, f1: cfg.d1 / totalD, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }
+              : anchor === "param"
+                ? { anchor: "param" as const, f0: cfg.d0 / totalD, f1: cfg.d1 / totalD, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 }
+                : { anchor: "wp" as const, w0: cfg.w0, t0: cfg.t0, w1: cfg.w1, t1: cfg.t1, f0: cfg.d0 / totalD, f1: cfg.d1 / totalD, maxVel: 0.4, maxAccel: 1.5, maxDecel: 1.5, maxAngVel: 30, maxAngAccel: 60 };
+            for (const actKind of actions) {
+              const wps = [
+                { x: -L0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" as const },
+                { x: 0, y: 0.5 * epsP, theta: cfg.wpIdx === 0 && actKind === "turn" ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+                { x: L1, y: -0.5 * epsP, theta: cfg.wpIdx <= 1 && actKind === "turn" ? 90 : 0, thetaOn: true, stop: true, segType: "line" as const },
+              ];
+              if (actKind === "turn") (wps[cfg.wpIdx] as Record<string, unknown>).turnInPlace = { headingDeg: 90 };
+              else if (actKind === "jiggle") (wps[cfg.wpIdx] as Record<string, unknown>).jiggle = jig;
+              else (wps[cfg.wpIdx] as Record<string, unknown>).wait = 0.25;
+              const res = generateTrajectory({ path: makePath(robot, wps, { ranges: [range] }), robot, options: { obstacles: { enabled: false } } });
+              expect(res.ok, `eps=${epsP} ${cfg.label}/${anchor}/${actKind}: ${res.reason ?? ""}`).toBe(true);
+              expect(res.remappingIterations, `eps=${epsP} ${cfg.label}/${anchor}/${actKind} rounds`).toBeLessThanOrEqual(5);
+            }
+          }
+        }
+      }
+    }, 180_000);
   });
 });

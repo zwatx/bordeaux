@@ -64,7 +64,7 @@ import type {
   KeepPartNearPointRule,
   StayInLaneRule,
 } from "./types";
-import { MIN_SEGMENT_LENGTH_M, validateGeneratePreflight, type PreflightError } from "./validation";
+import { MIN_SEGMENT_LENGTH_M, validateGeneratePreflight } from "./validation";
 
 const DEG = Math.PI / 180;
 const DEFAULT_SOFT_GUIDE_WEIGHT = 16.0;
@@ -85,7 +85,7 @@ const evalSegProfileAt = (profile: SegArcProfile | undefined, segLenM: number, u
   return profile && profile.uT.length >= 2 ? interpTable(profile.uT, profile.sM, uc) : uc * segLenM;
 };
 
-/** Damped relaxation of per-segment arc-length-vs-time profiles to prevent period-2 oscillation on ranges. */
+/** Knot-preserving relaxation of per-segment arc-length-vs-time profiles (alpha in (0, 1]). */
 function blendArcProfiles(
   prevProfiles: readonly SegArcProfile[] | undefined,
   prevLens: readonly number[],
@@ -93,23 +93,30 @@ function blendArcProfiles(
   nextLens: readonly number[],
   alpha: number,
 ): { segLengthsM: number[]; segArcProfiles: SegArcProfile[] } {
-  const segCount = nextLens.length, K = 64;
-  const segLengthsM = new Array<number>(segCount);
-  const segArcProfiles = new Array<SegArcProfile>(segCount);
+  const a = Math.max(0, Math.min(1, alpha)), segCount = nextLens.length;
+  const segLengthsM = new Array<number>(segCount), segArcProfiles = new Array<SegArcProfile>(segCount);
   for (let s = 0; s < segCount; s += 1) {
-    const lPrev = Math.max(1e-6, prevLens[s] ?? nextLens[s]);
-    const lNext = Math.max(1e-6, nextLens[s]);
-    const lBlend = Math.max(1e-6, (1 - alpha) * lPrev + alpha * lNext);
+    const lNext = Math.max(1e-6, nextLens[s]), lPrev = Math.max(1e-6, prevLens[s] ?? lNext);
+    if (Math.abs(a - 1) <= 1e-12 || !prevProfiles?.[s]) {
+      segLengthsM[s] = lNext;
+      segArcProfiles[s] = { uT: nextProfiles[s].uT.slice(), sM: nextProfiles[s].sM.slice() };
+      continue;
+    }
+    const lBlend = Math.max(1e-6, (1 - a) * lPrev + a * lNext);
     segLengthsM[s] = lBlend;
-    const uT = new Array<number>(K + 1), sM = new Array<number>(K + 1);
-    let lastS = 0;
-    for (let i = 0; i <= K; i += 1) {
-      const u = i / K;
-      const fBlend = (1 - alpha) * (evalSegProfileAt(prevProfiles?.[s], lPrev, u) / lPrev)
-        + alpha * (evalSegProfileAt(nextProfiles[s], lNext, u) / lNext);
-      uT[i] = u;
-      sM[i] = i === K ? lBlend : Math.max(lastS, Math.min(lBlend, fBlend * lBlend));
-      lastS = sM[i];
+    const pU = prevProfiles[s].uT, nU = nextProfiles[s].uT, uT: number[] = [0];
+    for (let pi = 0, ni = 0; pi < pU.length || ni < nU.length;) {
+      const takeP = ni >= nU.length || (pi < pU.length && !(pU[pi] > nU[ni]));
+      const u = takeP ? pU[pi++] : nU[ni++];
+      if (u < 1 - 1e-9 && u > uT[uT.length - 1] + 1e-5) uT.push(u);
+    }
+    uT.push(1);
+    const sM = new Array<number>(uT.length);
+    for (let i = 0; i < uT.length; i += 1) {
+      const u = uT[i];
+      const fBlend = (1 - a) * (evalSegProfileAt(prevProfiles[s], lPrev, u) / lPrev)
+        + a * (evalSegProfileAt(nextProfiles[s], lNext, u) / lNext);
+      sM[i] = i === 0 ? 0 : (i === uT.length - 1 ? lBlend : Math.max(sM[i - 1], Math.min(lBlend, fBlend * lBlend)));
     }
     segArcProfiles[s] = { uT, sM };
   }
@@ -790,6 +797,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
   let totalIters = 0, remappingIterations = 0, usedNoSlowerGuard = false, remappingConverged = true;
   let winning: EvaluatedCandidate | null = null;
   let prevRemapSeed: { X: Float64Array; T: Float64Array; mesh: CollocationMesh } | null = null;
+  let prevRemapRes: number[] | null = null;
 
   for (let remapRound = 0; remapRound < MAX_REMAPPING_ROUNDS; remapRound += 1) {
     if (opts.abortSignal?.aborted) return emptyFailure("cancelled", "Generate was cancelled.");
@@ -930,7 +938,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
       else if (!bestFailure) bestFailure = ev;
     }
 
-    const checkRemapConverged = (cand: EvaluatedCandidate): { converged: boolean; error?: PreflightError; nextLens: number[]; nextProfiles: SegArcProfile[] } => {
+    const checkRemapConverged = (cand: EvaluatedCandidate) => {
       const nextLens = cand.cert.movingSegLengthsM.map((l) => Math.max(1e-6, l));
       const nextProfiles = cand.cert.movingSegArcProfiles;
       const nextMeshCheck = buildCollocationMesh(
@@ -938,10 +946,25 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
         segDrawnLaneLimit, pointRules, aimRules, respectRanges, nextProfiles,
       );
       if (nextMeshCheck.error || !nextMeshCheck.mesh) {
-        return { converged: false, error: nextMeshCheck.error ?? { failureKind: "infeasible-rules", reason: "Dynamic anchor remapping encountered conflicting heading targets." }, nextLens, nextProfiles };
+        return { converged: false, error: nextMeshCheck.error ?? { failureKind: "infeasible-rules" as const, reason: "Dynamic anchor remapping encountered conflicting heading targets." }, nextLens, nextProfiles, topologyChanged: true, residual: [] as number[] };
       }
       const shift = measureAnchorShift(mesh, nextMeshCheck.mesh);
-      return { converged: !shift.topologyChanged && shift.maxFracShift < REMAPPING_FRAC_TOL && shift.maxDistShiftM < REMAPPING_DIST_TOL_M, nextLens, nextProfiles };
+      return { converged: !shift.topologyChanged && shift.maxFracShift < REMAPPING_FRAC_TOL && shift.maxDistShiftM < REMAPPING_DIST_TOL_M, nextLens, nextProfiles, topologyChanged: shift.topologyChanged, residual: shift.residual };
+    };
+
+    const advanceRemap = (remap: ReturnType<typeof checkRemapConverged>, cand: EvaluatedCandidate) => {
+      let signDot = 0;
+      const comparable = prevRemapRes !== null && !remap.topologyChanged && prevRemapRes.length === remap.residual.length;
+      if (comparable) {
+        for (let i = 0; i < remap.residual.length; i += 1) signDot += prevRemapRes![i] * remap.residual[i];
+      }
+      const oscillating = remap.topologyChanged || (comparable && signDot < 0);
+      const alpha = remapRound === 0 || !oscillating ? 1.0 : (remapRound === 1 ? 0.85 : 0.55);
+      const blended = blendArcProfiles(segArcProfiles, segLengthsM, remap.nextProfiles, remap.nextLens, alpha);
+      segLengthsM = blended.segLengthsM; segArcProfiles = blended.segArcProfiles;
+      prevRemapRes = remap.topologyChanged ? null : remap.residual;
+      remappingConverged = false;
+      return { X: cand.core.X, T: cand.core.T, mesh };
     };
 
     if (certifiedCandidates.length === 0) {
@@ -949,10 +972,8 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
         const remap = checkRemapConverged(bestFailure);
         if (remap.error) return emptyFailure(remap.error.failureKind, remap.error.reason, { remappingIterations, newtonIters: totalIters });
         if (remap.converged) { winning = bestFailure; remappingConverged = true; break; }
-        const blended = blendArcProfiles(segArcProfiles, segLengthsM, remap.nextProfiles, remap.nextLens, remapRound === 0 ? 1.0 : (remapRound === 1 ? 0.85 : 0.55));
-        segLengthsM = blended.segLengthsM; segArcProfiles = blended.segArcProfiles;
-        prevRemapSeed = { X: bestFailure.core.X, T: bestFailure.core.T, mesh };
-        winning = bestFailure; remappingConverged = false;
+        winning = bestFailure;
+        prevRemapSeed = advanceRemap(remap, bestFailure);
         continue;
       }
       winning = bestFailure; remappingConverged = true;
@@ -984,10 +1005,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
         const remap = checkRemapConverged(finAll[0]);
         if (remap.error) return emptyFailure(remap.error.failureKind, remap.error.reason, { remappingIterations, newtonIters: totalIters });
         if (remap.converged) { remappingConverged = true; break; }
-        const blended = blendArcProfiles(segArcProfiles, segLengthsM, remap.nextProfiles, remap.nextLens, remapRound === 0 ? 1.0 : (remapRound === 1 ? 0.85 : 0.55));
-        segLengthsM = blended.segLengthsM; segArcProfiles = blended.segArcProfiles;
-        prevRemapSeed = { X: finAll[0].core.X, T: finAll[0].core.T, mesh };
-        remappingConverged = false;
+        prevRemapSeed = advanceRemap(remap, finAll[0]);
         continue;
       }
       classes = validFin;
@@ -1058,10 +1076,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
     const remap = checkRemapConverged(chosen);
     if (remap.error) return emptyFailure(remap.error.failureKind, remap.error.reason, { remappingIterations });
     if (remap.converged) { remappingConverged = true; break; }
-    const blended = blendArcProfiles(segArcProfiles, segLengthsM, remap.nextProfiles, remap.nextLens, remapRound === 0 ? 1.0 : (remapRound === 1 ? 0.85 : 0.55));
-    segLengthsM = blended.segLengthsM; segArcProfiles = blended.segArcProfiles;
-    prevRemapSeed = { X: chosen.core.X, T: chosen.core.T, mesh };
-    remappingConverged = false;
+    prevRemapSeed = advanceRemap(remap, chosen);
   }
 
   emitProgress({ stage: "done", remappingRound: remappingIterations });
