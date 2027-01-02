@@ -221,8 +221,9 @@ export function validateGeneratePreflight(
   for (let w = 0; w < wps.length; w += 1) {
     const wp = wps[w];
     if (!isObj(wp)) return fail("infeasible-rules", `Waypoint ${w + 1} is malformed.`, { conflictWaypoint: w });
-    if (!isOptBool(wp.stop) || !isOptBool(wp.thetaOn) || !isOptBool(wp.implicitHalfTurnClockwise)) {
-      return fail("unsupported", `Waypoint ${w + 1} boolean flags (stop, thetaOn, implicitHalfTurnClockwise) must be booleans.`, { conflictWaypoint: w });
+    if (!isOptBool(wp.stop) || !isOptBool(wp.thetaOn) || !isOptBool(wp.corner) || !isOptBool(wp.linked)
+      || !isOptBool(wp.implicitHalfTurnClockwise) || !isOptBool(wp.optimizerAdded)) {
+      return fail("unsupported", `Waypoint ${w + 1} boolean flags (stop, thetaOn, corner, linked, implicitHalfTurnClockwise, optimizerAdded) must be booleans.`, { conflictWaypoint: w });
     }
     if (!isFin(wp.x) || !isFin(wp.y) || !isAngleDeg(wp.theta)) {
       return fail("infeasible-rules", `Waypoint ${w + 1} has non-finite position or out-of-range heading (|deg| <= ${MAX_AUTHORED_ANGLE_DEG}).`, { conflictWaypoint: w });
@@ -332,7 +333,7 @@ export function validateGeneratePreflight(
     const err = validateAnchorPoint(mk.anchor, false, false, mk.f, mk.d, undefined, undefined, 0, false, label);
     if (err) return { error: err, rules: emptyRules };
   }
-  if (rawMarkers.some((mk) => isObj(mk) && (mk.invocation !== undefined || mk.commandGroup !== undefined))) {
+  if (rawMarkers.length > 0) {
     const projCheck = validateProject({
       schemaVersion: "1.4",
       field: ACTIVE_FIELD_REFERENCE,
@@ -342,11 +343,7 @@ export function validateGeneratePreflight(
       paths: [{
         id: "generate", name: "generate", startVel: 0, goalVel: 0, waypoints: [], targets: [], ranges: [],
         constraints: { maxVel: 1, maxAccel: 1, maxDecel: 1, maxAngVel: 1, maxAngAccel: 1 },
-        markers: rawMarkers.map((mk, mi) => ({
-          id: `m${mi}`, name: `m${mi}`, f: 0, anchor: "param",
-          ...(mk.invocation !== undefined ? { invocation: mk.invocation } : {}),
-          ...(mk.commandGroup !== undefined ? { commandGroup: mk.commandGroup } : {}),
-        })),
+        markers: rawMarkers,
       }],
     });
     const mkIssue = projCheck.issues.find((iss) => iss.severity === "error" && iss.path.startsWith("$.paths[0].markers"));

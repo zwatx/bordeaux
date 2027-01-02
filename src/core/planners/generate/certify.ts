@@ -596,7 +596,7 @@ export function certifyExportedKinematics(
       const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y), dr = samples[i].s - samples[i - 1].s;
       legChord += ds; legRep += dr; if (ds > dr) legExcess += ds - dr;
     }
-    if (legChord < MIN_SEGMENT_LENGTH_M - 1e-5) {
+    if (legChord < MIN_SEGMENT_LENGTH_M - 1e-9) {
       return { valid: false, reason: `Segment ${s + 1} moving length (${(legChord * 1000).toFixed(3)} mm) is below the minimum supported length (1 mm).` };
     }
     const legRef = Math.max(legChord, legRep);
