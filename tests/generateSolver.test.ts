@@ -17,7 +17,8 @@ import {
   type GenerateProgressEvent,
   type GenerateRule,
 } from "../src/core/planners/generate";
-import { certifyExportedKinematics, normalizeMovingRangesInput } from "../src/core/planners/generate/certify";
+import { certifyExportedKinematics } from "../src/core/planners/generate/certify";
+import { buildTimelineFromTrajectory, buildTimelineValidationInput } from "../src/core/planners/generate/stationary";
 import { footprintInscribedRadius, rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
 import { resolvePhysics } from "../src/core/planners/generate/physics";
 import { computeJiggleMinWheelLoadFrac } from "../src/core/planners/generate/stationary";
@@ -2268,28 +2269,28 @@ describe("Generate production solver core (PR 1)", () => {
       const baseRes = generateTrajectory({ path: basePath, robot, options: { obstacles: { enabled: false } } });
       expect(baseRes.ok).toBe(true);
       const phys = resolvePhysics(basePath, robot, "bordeaux", "balanced", false);
-      const { effRanges } = normalizeMovingRangesInput(phys.physInput, baseRes.bordeauxSamples, baseRes.movingDistanceM, baseRes.waypointSampleIndices);
+      const { effRanges } = buildTimelineValidationInput(phys.physInput, buildTimelineFromTrajectory(basePath, baseRes.bordeauxSamples, baseRes.waypointSampleIndices));
 
       // Zero-velocity teleport (1 cm across 10 steps in 5 ms)
       const teleport = Array.from({ length: 11 }, (_, i) => ({
         i, f: i / 10, s: 0, t: i * 0.0005, x: i * 0.001, y: 0,
         headingRad: 0, curvatureInvM: 0, velocityMps: 0, accelerationMps2: 0, angularVelocityRadps: 0,
       }));
-      expect(certifyExportedKinematics(teleport, [0, 10], [0, 10], phys, robot, effRanges).valid).toBe(false);
+      expect(certifyExportedKinematics(teleport, buildTimelineFromTrajectory(basePath, teleport, [0, 10]), phys, robot, effRanges).valid).toBe(false);
 
       // Sub-tolerance per-interval drift (0.08 mm/step) accumulating to 8 mm across 100 intervals
       const drift = Array.from({ length: 101 }, (_, i) => ({
         i, f: i / 100, s: i * 0.01, t: i * 0.01, x: i * 0.01008, y: 0,
         headingRad: 0, curvatureInvM: 0, velocityMps: 1.0, accelerationMps2: 0, angularVelocityRadps: 0,
       }));
-      expect(certifyExportedKinematics(drift, [0, 100], [0, 100], phys, robot, effRanges).valid).toBe(false);
+      expect(certifyExportedKinematics(drift, buildTimelineFromTrajectory(basePath, drift, [0, 100]), phys, robot, effRanges).valid).toBe(false);
 
       // Speed-limit breach derived from positions (6 m/s > robot.maxSpeed)
       const fast = Array.from({ length: 21 }, (_, i) => ({
         i, f: i / 20, s: i * 0.06, t: i * 0.01, x: i * 0.06, y: 0,
         headingRad: 0, curvatureInvM: 0, velocityMps: 6.0, accelerationMps2: 0, angularVelocityRadps: 0,
       }));
-      expect(certifyExportedKinematics(fast, [0, 20], [0, 20], phys, robot, effRanges).valid).toBe(false);
+      expect(certifyExportedKinematics(fast, buildTimelineFromTrajectory(basePath, fast, [0, 20]), phys, robot, effRanges).valid).toBe(false);
     }, 60_000);
 
     it("R3-Finding 2: distance-based slow zones use movingDistanceM consistently with start, middle, and end jiggles", () => {
@@ -2302,7 +2303,7 @@ describe("Generate production solver core (PR 1)", () => {
         expect(r.executedDistanceM).toBeGreaterThan(r.movingDistanceM + 0.25);
         // Validate against movingDistanceM-normalized ranges (matching Bordeaux's sample.f definition)
         const phys = resolvePhysics(p, robot, "bordeaux", "balanced", false);
-        const { validationInput } = normalizeMovingRangesInput(phys.physInput, r.bordeauxSamples, r.movingDistanceM, r.waypointSampleIndices);
+        const { validationInput } = buildTimelineValidationInput(phys.physInput, buildTimelineFromTrajectory(p, r.bordeauxSamples, r.waypointSampleIndices, r.stationaryActions));
         const directVal = validateOptimizedTrajectory(validationInput, r.bordeauxSamples, { angularKinematics: "sample", exportedTurns: true });
         expect(directVal.violations, `${label}: direct validation violations`).toEqual([]);
         // Independently verify every sample inside each distance zone [d0, d1] of movingDistanceM

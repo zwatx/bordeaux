@@ -49,7 +49,13 @@ import {
 } from "./obstacles";
 import type { ResolvedPhysics } from "./physics";
 import type { CollocationMesh, SegArcProfile } from "./ranges";
-import { applyGenerateStationaryActions, resolveMovingEffectiveRanges } from "./stationary";
+import {
+  applyGenerateStationaryActions,
+  buildTimelineValidationInput,
+  pathWithTimelineWaypoints,
+  resolveTimelineAnchor,
+  type WaypointTimeline,
+} from "./stationary";
 import { MIN_SEGMENT_LENGTH_M } from "./validation";
 import type {
   AimPartAtPointRule,
@@ -395,16 +401,17 @@ function certifyPoseSpanMax(
 
 export function certifyPartRulesContinuous(
   collocSamples: readonly GenerateSample[], wpArrNode: readonly number[], segStartNode: readonly number[], segEndNode: readonly number[],
-  exportedSamples: readonly TrajectorySample[], exportedWpArrivalIndices: readonly number[], exportedWpArrivalOrWaitEndIndices: readonly number[],
+  exportedSamples: readonly TrajectorySample[], timeline: WaypointTimeline,
   pointRules: readonly KeepPartNearPointRule[],
 ): number[] {
   return pointRules.map((rule) => {
     const rx = rule.partOffsetM.x, ry = rule.partOffsetM.y, rPart = Math.hypot(rx, ry);
     const tx = rule.targetM.x, ty = rule.targetM.y;
     const w0 = rule.startWaypoint, w1 = rule.endWaypoint ?? rule.startWaypoint;
+    const e0 = timeline.waypoints[w0]?.arrival.sampleIndex;
+    const e1 = w0 === w1 ? timeline.waypoints[w0]?.poseHoldEnd.sampleIndex : timeline.waypoints[w1]?.arrival.sampleIndex;
     return certifyPoseSpanMax(
-      collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples,
-      w0, w1, exportedWpArrivalIndices[w0], w0 === w1 ? exportedWpArrivalOrWaitEndIndices[w0] : exportedWpArrivalIndices[w1],
+      collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples, w0, w1, e0, e1,
       (x, y, h) => { const co = Math.cos(h), sn = Math.sin(h); return Math.hypot(x + co * rx - sn * ry - tx, y + sn * rx + co * ry - ty); },
       (mot, _x, _y, _h, u0, u1) => mot.halfDisp(u0, u1, rPart),
       2e-5,
@@ -414,8 +421,7 @@ export function certifyPartRulesContinuous(
 
 export function certifyAimRulesContinuous(
   collocSamples: readonly GenerateSample[], wpArrNode: readonly number[], segStartNode: readonly number[], segEndNode: readonly number[],
-  exportedSamples: readonly TrajectorySample[], exportedWpArrivalIndices: readonly number[], exportedWpArrivalOrWaitEndIndices: readonly number[],
-  exportedWpActionEndIndices: readonly number[], movingSegStartIdx: readonly number[], movingSegEndIdx: readonly number[], aimRules: readonly AimPartAtPointRule[],
+  exportedSamples: readonly TrajectorySample[], timeline: WaypointTimeline, aimRules: readonly AimPartAtPointRule[],
 ): number[] {
   return aimRules.map((rule) => {
     const rx = rule.partOffsetM?.x ?? 0, ry = rule.partOffsetM?.y ?? 0, rPart = Math.hypot(rx, ry);
@@ -433,7 +439,11 @@ export function certifyAimRulesContinuous(
     };
     const w0 = rule.startWaypoint, w1 = rule.endWaypoint;
     if (w0 === w1) {
-      return certifyPoseSpanMax(collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples, w0, w0, exportedWpArrivalIndices[w0], exportedWpArrivalOrWaitEndIndices[w0], aimErr, aimSlack, 1e-4) * RAD_TO_DEG;
+      return certifyPoseSpanMax(
+        collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples, w0, w0,
+        timeline.waypoints[w0]?.arrival.sampleIndex, timeline.waypoints[w0]?.poseHoldEnd.sampleIndex,
+        aimErr, aimSlack, 1e-4,
+      ) * RAD_TO_DEG;
     }
     const collocPartPts = collocSamples.map((s) => ({ x: s.x + Math.cos(s.h) * rx - Math.sin(s.h) * ry, y: s.y + Math.sin(s.h) * rx + Math.cos(s.h) * ry }));
     const expPartPts = exportedSamples.map((s) => ({ x: s.x + Math.cos(s.headingRad) * rx - Math.sin(s.headingRad) * ry, y: s.y + Math.sin(s.headingRad) * rx + Math.cos(s.headingRad) * ry }));
@@ -441,7 +451,7 @@ export function certifyAimRulesContinuous(
     for (let s = w0; s < w1; s += 1) {
       const k0 = segStartNode[s], k1 = segEndNode[s];
       const cOver = spansOverLookAtPoint(collocPartPts, k0, k1, rule.targetM);
-      const e0 = movingSegStartIdx[s], e1 = movingSegEndIdx[s];
+      const e0 = timeline.waypoints[s]?.departure.sampleIndex, e1 = timeline.waypoints[s + 1]?.arrival.sampleIndex;
       const eOver = e0 !== undefined && e1 !== undefined && e0 >= 0 && e1 >= e0 && e1 < exportedSamples.length
         ? spansOverLookAtPoint(expPartPts, e0, e1, rule.targetM) : [];
       worstRad = Math.max(worstRad, certifyPoseSpanMax(
@@ -451,7 +461,7 @@ export function certifyAimRulesContinuous(
       ));
     }
     for (let w = w0 + 1; w < w1; w += 1) {
-      const a0 = exportedWpArrivalIndices[w], a1 = exportedWpActionEndIndices[w];
+      const a0 = timeline.waypoints[w]?.arrival.sampleIndex, a1 = timeline.waypoints[w]?.departure.sampleIndex;
       if (a0 === undefined || a1 === undefined || a0 < 0 || a1 < a0 || a1 >= exportedSamples.length) return Number.POSITIVE_INFINITY;
       if (a1 === a0) continue;
       const aOver = spansOverLookAtPoint(expPartPts, a0, a1, rule.targetM);
@@ -464,24 +474,9 @@ export function certifyAimRulesContinuous(
   });
 }
 
-/** Normalize all ConstraintRanges (`dist`, `wp`, `param`) into moving-distance `param` spans. */
-export function normalizeMovingRangesInput(
-  physInput: ResolvedPhysics["physInput"], samples: readonly TrajectorySample[], movingDistanceM: number, wpIndices: readonly number[],
-): { effRanges: EffectiveRange[]; validationInput: ResolvedPhysics["physInput"] } {
-  const effRanges = resolveMovingEffectiveRanges(physInput.path, samples, movingDistanceM, wpIndices);
-  if (effRanges.length === 0) return { effRanges, validationInput: physInput };
-  return {
-    effRanges,
-    validationInput: {
-      ...physInput,
-      path: { ...physInput.path, ranges: effRanges.map((rg) => ({ ...rg, anchor: "param" as const, f0: rg.start, f1: rg.end, d0: undefined, d1: undefined, w0: undefined, t0: undefined, w1: undefined, t1: undefined })) },
-    },
-  };
-}
-
 /** Independently verify distance, speed, acceleration, and limits directly from exported poses and timestamps. */
 export function certifyExportedKinematics(
-  samples: readonly TrajectorySample[], wpArrivalIndices: readonly number[], wpActionEndIndices: readonly number[],
+  samples: readonly TrajectorySample[], timeline: WaypointTimeline,
   phys: ResolvedPhysics, plannedRobot: RobotConfig, effRanges: readonly EffectiveRange[],
 ): { valid: boolean; reason?: string } {
   const n = samples.length;
@@ -589,8 +584,8 @@ export function certifyExportedKinematics(
     return { valid: false, reason: `Position-derived distance (${totalChord.toFixed(4)} m) disagrees with reported distance (${totalRep.toFixed(4)} m; excess ${(totalExcess * 1000).toFixed(2)} mm).` };
   }
   if (totalHeadErr > Math.max(1.5 * DEG, 0.03 * totalAbsDh)) return { valid: false, reason: `Accumulated heading-rate integration drift (${(totalHeadErr * RAD_TO_DEG).toFixed(2)} deg) exceeds tolerance.` };
-  for (let s = 0; s + 1 < wpArrivalIndices.length; s += 1) {
-    const i0 = wpActionEndIndices[s] ?? 0, i1 = wpArrivalIndices[s + 1] ?? (n - 1);
+  for (let s = 0; s + 1 < timeline.waypoints.length; s += 1) {
+    const i0 = timeline.waypoints[s].departure.sampleIndex, i1 = timeline.waypoints[s + 1].arrival.sampleIndex;
     let legChord = 0, legRep = 0, legExcess = 0;
     for (let i = i0 + 1; i <= i1 && i < n; i += 1) {
       const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y), dr = samples[i].s - samples[i - 1].s;
@@ -610,15 +605,14 @@ export function certifyExportedKinematics(
 /** Independently certify all active RotationTargets, directed `cw`/`ccw` monotonicity, and moving tangent alignment. */
 function certifyHeadingTargetsAndBranches(
   pathDoc: PathDoc, headingPlan: CompiledHeadingPlan, collocSamples: readonly GenerateSample[], wpDepNode: readonly number[],
-  movingSamples: readonly TrajectorySample[], movingWpIdx: readonly number[], movingSegLengthsM: readonly number[],
+  movingSamples: readonly TrajectorySample[], movingWpIdx: readonly number[],
   exportedSamples: readonly TrajectorySample[], exportedTangents: readonly number[],
-  movingSegStartIdx: readonly number[], movingSegEndIdx: readonly number[],
+  timeline: WaypointTimeline,
 ): { valid: boolean; reason?: string } {
-  const segCount = pathDoc.waypoints.length - 1, totalLenM = movingSamples[movingSamples.length - 1]?.s ?? 0;
+  const segCount = pathDoc.waypoints.length - 1, totalLenM = timeline.movingDistanceM;
   if (movingSamples.length < 2 || totalLenM <= 1e-9) return { valid: true };
   const rev = headingPlan.revRad;
-  const segStartS = new Float64Array(segCount + 1);
-  for (let s = 0; s < segCount; s += 1) segStartS[s + 1] = segStartS[s] + (movingSegLengthsM[s] ?? 0);
+  const segStartS = Float64Array.from(timeline.waypoints, (w) => w.arrival.movingDistanceM);
 
   const headingAtMovingS = (seg: number, sQuery: number): number => {
     const i0 = movingWpIdx[seg] ?? 0, i1 = movingWpIdx[seg + 1] ?? (movingSamples.length - 1);
@@ -642,25 +636,19 @@ function certifyHeadingTargetsAndBranches(
   for (let ti = 0; ti < rawTargets.length; ti += 1) {
     const tgt = rawTargets[ti];
     if (!tgt || !Number.isFinite(tgt.deg)) continue;
-    let sReq: number, seg = segCount - 1;
-    if (tgt.anchor === "wp") {
-      const wIdx = Math.max(0, Math.min(segCount, Math.round(tgt.w ?? 0)));
-      if (tgt.t === undefined || tgt.t === null) { seg = wIdx >= segCount ? segCount - 1 : wIdx; sReq = segStartS[wIdx]; }
-      else { seg = Math.max(0, Math.min(segCount - 1, wIdx)); sReq = segStartS[seg] + movingSegLengthsM[seg] * Math.max(0, Math.min(1, tgt.t)); }
-    } else {
-      sReq = tgt.anchor === "dist" ? Math.max(0, Math.min(totalLenM, tgt.d ?? tgt.f * totalLenM)) : Math.max(0, Math.min(1, tgt.f)) * totalLenM;
-      for (let s = 0; s < segCount; s += 1) if (sReq <= segStartS[s + 1] + 1e-9 || s === segCount - 1) { seg = s; break; }
-    }
-    const epsS = 1e-4 * Math.max(1, movingSegLengthsM[seg]);
+    const loc = resolveTimelineAnchor(timeline, tgt.anchor, tgt.f, tgt.d, tgt.w, tgt.t, 0);
     let owner = -1;
-    if (Math.abs(sReq - segStartS[seg]) <= epsS && seg > 0 && headingPlan.segTargetsActive[seg - 1]) owner = seg - 1;
-    else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && headingPlan.segTargetsActive[seg]) owner = seg;
-    else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && seg + 1 < segCount && headingPlan.segTargetsActive[seg + 1]) owner = seg + 1;
-    else if (headingPlan.segTargetsActive[seg]) owner = seg;
+    if (loc.waypointIndex !== null) {
+      const w = loc.waypointIndex;
+      if (w > 0 && headingPlan.segTargetsActive[w - 1]) owner = w - 1;
+      else if (w < segCount && headingPlan.segTargetsActive[w]) owner = w;
+    } else if (headingPlan.segTargetsActive[loc.segment]) {
+      owner = loc.segment;
+    }
     if (owner < 0) continue;
-    const rad = tgt.deg * DEG + rev, actualH = headingAtMovingS(owner, sReq), err = Math.abs(wrapRadians(actualH - rad));
-    if (err > 2.0 * DEG) return { valid: false, reason: `Rotation target #${ti + 1} (${tgt.deg.toFixed(1)} deg at s=${sReq.toFixed(3)} m) missed by ${(err * RAD_TO_DEG).toFixed(2)} deg on final trajectory.` };
-    certTargets.push({ coord: sReq, chainSegment: owner, rad, rotDir: tgt.rotationDirection, label: `Rotation target #${ti + 1}` });
+    const rad = tgt.deg * DEG + rev, actualH = headingAtMovingS(owner, loc.movingDistanceM), err = Math.abs(wrapRadians(actualH - rad));
+    if (err > 2.0 * DEG) return { valid: false, reason: `Rotation target #${ti + 1} (${tgt.deg.toFixed(1)} deg at s=${loc.movingDistanceM.toFixed(3)} m) missed by ${(err * RAD_TO_DEG).toFixed(2)} deg on final trajectory.` };
+    certTargets.push({ coord: loc.movingDistanceM, chainSegment: owner, rad, rotDir: tgt.rotationDirection, label: `Rotation target #${ti + 1}` });
   }
 
   const headingChains = buildMovingHeadingChains(headingPlan, segStartS, segStartS, certTargets, 1e-5);
@@ -707,7 +695,7 @@ function certifyHeadingTargetsAndBranches(
 
   for (let s = 0; s < segCount; s += 1) {
     if (!headingPlan.segTangent[s]) continue;
-    const i0 = movingSegStartIdx[s], i1 = movingSegEndIdx[s];
+    const i0 = timeline.waypoints[s]?.departure.sampleIndex, i1 = timeline.waypoints[s + 1]?.arrival.sampleIndex;
     if (i0 === undefined || i1 === undefined || i0 < 0 || i1 < i0 || i1 >= exportedSamples.length) continue;
     for (let i = i0; i <= i1; i += 1) {
       const smp = exportedSamples[i];
@@ -804,13 +792,13 @@ export function certifyGeneratedTrajectory(
   const hardLimits = robotHardLimits(plannedRobot);
   const wpDepartureHeadings = mesh.wpDepNode.map((kDep) => X[6 * kDep + 2]);
 
-  const evaluateExported = (postSamples: readonly TrajectorySample[], fallbackSamples: GenerateSample[]) => {
+  const evaluateExported = (postSamples: readonly TrajectorySample[], fallbackSamples: GenerateSample[], solvedPath: PathDoc) => {
     let subdivisionValid = postSamples.length <= MAX_BDX_SAMPLES;
     let subdivisionError: string | undefined = subdivisionValid ? undefined : `Sample count ${postSamples.length} exceeds BDX limit ${MAX_BDX_SAMPLES}.`;
     let exportedModuleForces: ModuleForcesN[] = [], exportedForcesValid = false;
     let finalSamples: GenerateSample[] = fallbackSamples, exportedTangents: number[] = [];
     try {
-      const canonical = buildCanonicalPathState(phys.physInput.path, postSamples);
+      const canonical = buildCanonicalPathState(solvedPath, postSamples);
       exportedTangents = canonical.points.map((p) => p.tangentRad);
       finalSamples = toGenerateSamples(postSamples, exportedTangents);
       const dense = densifyRobotSamples(postSamples, exportedTangents, canonical.points.map((p) => p.curvatureInvM));
@@ -855,6 +843,7 @@ export function certifyGeneratedTrajectory(
     built: ReturnType<typeof buildPreActionDenseTrajectory>;
     stat: ReturnType<typeof applyGenerateStationaryActions>;
     effRanges: EffectiveRange[];
+    solvedPath: PathDoc;
     val: TrajectoryValidationResult;
     jerk: GenerateJerkDiagnostics;
     resultWithJerk: PlannerResult;
@@ -866,8 +855,8 @@ export function certifyGeneratedTrajectory(
     const stat = applyGenerateStationaryActions(pathDoc, built.bordeauxSamples, built.waypointSampleIndices, plannedRobot, phys, wpDepartureHeadings);
     const minWheelLoadFrac = Math.min(built.minWheelLoadFrac, stat.minJiggleWheelLoadFrac);
     const { effRanges, validationInput } = phys.physicsMode === "bordeaux"
-      ? normalizeMovingRangesInput(phys.physInput, built.bordeauxSamples, stat.movingDistanceM, built.waypointSampleIndices)
-      : { effRanges: [] as EffectiveRange[], validationInput: phys.physInput };
+      ? buildTimelineValidationInput(phys.physInput, stat.timeline)
+      : { effRanges: [] as EffectiveRange[], validationInput: { ...phys.physInput, path: pathWithTimelineWaypoints(phys.physInput.path, stat.timeline) } };
     const val: TrajectoryValidationResult = phys.physicsMode !== "bordeaux"
       ? { violations: [], refinableIntervals: [], activeConstraints: [], checkedPoints: 0, angularValidationSkipped: false }
       : validateOptimizedTrajectory(validationInput, stat.plannerResult.samples, { angularKinematics: "sample", exportedTurns: true });
@@ -875,7 +864,10 @@ export function certifyGeneratedTrajectory(
       ? evaluateJerkWithDiag(pathDoc, stat.plannerResult)
       : { jerk: { valid: true, maxLinearJerkMps3: 0, maxAngularJerkDegps3: 0, messages: [] }, resultWithJerk: stat.plannerResult };
     const preOk = val.violations.length === 0 && jerk.valid && (!phys.hasLoadTransfer || minWheelLoadFrac >= 0.03);
-    return { built, stat, effRanges, val, jerk, resultWithJerk, minWheelLoadFrac, exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples) };
+    return {
+      built, stat, effRanges, solvedPath: validationInput.path, val, jerk, resultWithJerk, minWheelLoadFrac,
+      exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples, validationInput.path),
+    };
   };
   const needsPolish = (r: RunCertResult) =>
     phys.physicsMode === "bordeaux" && !r.stat.errorMessage
@@ -901,8 +893,8 @@ export function certifyGeneratedTrajectory(
     }
   }
 
-  const { built, stat, effRanges, val, jerk, resultWithJerk, minWheelLoadFrac } = cur;
-  const exp = cur.exp ?? evaluateExported(stat.plannerResult.samples, built.samples);
+  const { built, stat, effRanges, solvedPath, val, jerk, resultWithJerk, minWheelLoadFrac } = cur;
+  const exp = cur.exp ?? evaluateExported(stat.plannerResult.samples, built.samples, solvedPath);
   const finalBordeauxSamples = stat.plannerResult.samples, segCount = mesh.segCount;
   const { finalSamples, exportedTangents, exportedModuleForces, subdivisionValid, subdivisionError, exportedForcesValid } = exp;
   const elecRes = phys.physicsMode === "bordeaux" ? checkElectricalBus(plannedRobot, built.samples, built.solvedRollingForces, phys.modRobot) : { evaluated: false, valid: true };
@@ -961,14 +953,14 @@ export function certifyGeneratedTrajectory(
     }
   }
 
-  const { wpArrivalIndices, wpActionEndIndices, wpArrivalOrWaitEndIndices } = stat;
+  const { timeline } = stat;
+  const wpArrivalIndices = timeline.waypoints.map((w) => w.arrival.sampleIndex);
   const exportedSegStartIdx = new Array<number>(segCount), exportedSegEndIdx = new Array<number>(segCount);
-  const movingSegStartIdx = new Array<number>(segCount), movingSegEndIdx = new Array<number>(segCount);
   for (let s = 0; s < segCount; s += 1) {
-    exportedSegStartIdx[s] = wpArrivalIndices[s] ?? 0;
-    exportedSegEndIdx[s] = s === segCount - 1 ? (wpActionEndIndices[segCount] ?? (finalBordeauxSamples.length - 1)) : (wpArrivalIndices[s + 1] ?? (finalBordeauxSamples.length - 1));
-    movingSegStartIdx[s] = wpActionEndIndices[s] ?? exportedSegStartIdx[s];
-    movingSegEndIdx[s] = wpArrivalIndices[s + 1] ?? exportedSegEndIdx[s];
+    exportedSegStartIdx[s] = timeline.waypoints[s]?.arrival.sampleIndex ?? 0;
+    exportedSegEndIdx[s] = s === segCount - 1
+      ? (timeline.waypoints[segCount]?.departure.sampleIndex ?? (finalBordeauxSamples.length - 1))
+      : (timeline.waypoints[s + 1]?.arrival.sampleIndex ?? (finalBordeauxSamples.length - 1));
   }
 
   const needExactCurve = mode === "final" || segDrawnLaneLimit.some((l) => l !== null);
@@ -977,7 +969,7 @@ export function certifyGeneratedTrajectory(
     : computeApproxCurveDeviation(built.collocSamples, mesh.segStartNode, mesh.segEndNode, polylines);
 
   const laneRuleMaxDistM = stayInLaneRules.map((rule) => {
-    if (rule.reference === "chord") return certifyChordLaneContinuous(built.collocSamples, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpActionEndIndices, pathDoc.waypoints, rule);
+    if (rule.reference === "chord") return certifyChordLaneContinuous(built.collocSamples, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, timeline, pathDoc.waypoints, rule);
     let worst = 0;
     for (let s = rule.startWaypoint; s < rule.endWaypoint; s += 1) worst = Math.max(worst, curveDeviation.perSegmentFwdM[s] ?? 0, curveDeviation.perSegmentFrechetM[s] ?? 0);
     const distDrawn = (px: number, py: number) => {
@@ -989,7 +981,7 @@ export function certifyGeneratedTrajectory(
       return best;
     };
     for (let w = rule.startWaypoint; w <= rule.endWaypoint; w += 1) {
-      const wArr = wpArrivalIndices[w], wAct = wpActionEndIndices[w];
+      const wArr = timeline.waypoints[w]?.arrival.sampleIndex, wAct = timeline.waypoints[w]?.departure.sampleIndex;
       if (wArr === undefined || wAct === undefined || wArr < 0 || wAct < wArr || wAct >= finalBordeauxSamples.length) return Number.POSITIVE_INFINITY;
       for (let i = wArr; wAct > wArr && i <= wAct; i += 1) {
         const smp = finalBordeauxSamples[i];
@@ -1018,22 +1010,22 @@ export function certifyGeneratedTrajectory(
   const footprintVerts = obstacleModel?.vertices ?? robotFootprintVertices(robot);
   const regionRuleMaxViolationM = regionRules.map((rule) => {
     if (footprintVerts.length === 0) return Number.POSITIVE_INFINITY;
-    const res = certifyKeepInRegionContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpActionEndIndices, footprintVerts, rule);
+    const res = certifyKeepInRegionContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, timeline, footprintVerts, rule);
     if (res.inconclusive) regionRuleInconclusive = true;
     return res.maxViolationM;
   });
 
-  const partRuleMaxDistM = certifyPartRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, pointRules);
-  const aimRuleMaxErrDeg = certifyAimRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, wpActionEndIndices, movingSegStartIdx, movingSegEndIdx, aimRules);
-  const headingTargetCheck = certifyHeadingTargetsAndBranches(pathDoc, headingPlan, built.collocSamples, mesh.wpDepNode, built.bordeauxSamples, built.waypointSampleIndices, built.movingSegLengthsM, finalBordeauxSamples, exportedTangents, movingSegStartIdx, movingSegEndIdx);
-  const kinematicCheck = certifyExportedKinematics(finalBordeauxSamples, wpArrivalIndices, wpActionEndIndices, phys, plannedRobot, effRanges);
+  const partRuleMaxDistM = certifyPartRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, timeline, pointRules);
+  const aimRuleMaxErrDeg = certifyAimRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, timeline, aimRules);
+  const headingTargetCheck = certifyHeadingTargetsAndBranches(pathDoc, headingPlan, built.collocSamples, mesh.wpDepNode, built.bordeauxSamples, built.waypointSampleIndices, finalBordeauxSamples, exportedTangents, timeline);
+  const kinematicCheck = certifyExportedKinematics(finalBordeauxSamples, timeline, phys, plannedRobot, effRanges);
 
   return {
     collocSamples: built.collocSamples, samples: finalSamples, bordeauxSamples: finalBordeauxSamples,
     waypointSampleIndices: wpArrivalIndices, stationaryActions: stat.stationaryActions, markers: stat.markers,
     diagnostics: resultWithJerk.diagnostics, stationaryError: stat.errorMessage, solvedRollingForces: built.solvedRollingForces,
-    exportedModuleForces, totalTimeS: stat.plannerResult.totalTimeS, movingDistanceM: stat.movingDistanceM,
-    executedDistanceM: stat.executedDistanceM, movingSegLengthsM: built.movingSegLengthsM, movingSegArcProfiles: built.movingSegArcProfiles,
+    exportedModuleForces, totalTimeS: timeline.totalTimeS, movingDistanceM: timeline.movingDistanceM,
+    executedDistanceM: timeline.executedDistanceM, movingSegLengthsM: built.movingSegLengthsM, movingSegArcProfiles: built.movingSegArcProfiles,
     routeSignature: computeRouteSignature(finalBordeauxSamples, obstacleModel), curveDeviation, curveDeviationExact: needExactCurve,
     laneRuleMaxDistM, regionRuleMaxViolationM, regionRuleInconclusive, partRuleMaxDistM, aimRuleMaxErrDeg,
     bordeauxValidation: { valid: val.violations.length === 0, violationCount: val.violations.length, kinds: [...new Set(val.violations.map((v) => v.kind))] },

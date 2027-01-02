@@ -19,42 +19,259 @@ import {
 import { jigglePositions } from "../jiggle";
 import { MAX_TRAJECTORY_SAMPLES } from "../limits";
 import { buildCanonicalPathState, isStationaryHeadingTransition } from "../pathState";
-import { activeRanges, effectiveRanges, type EffectiveRange } from "../rotationPriority";
+import { activeRanges, type EffectiveRange } from "../rotationPriority";
 import { nextMovingSampleIndices, waypointTurnDelta } from "../stationaryActions";
-import { interpTable } from "./bisect";
 import type { ResolvedPhysics } from "./physics";
 
 const DEG = Math.PI / 180;
 const EPS = 1e-9;
-const BOUNDARY_DIST_TOL_M = 1e-4;
 
-/**
- * Resolve `ConstraintRange` spans against moving distance, snapping `dist` boundaries within 0.1 mm
- * of a waypoint's moving distance so stationary actions at a zone's start or end stay covered.
- */
-export function resolveMovingEffectiveRanges(
-  path: PathDoc, samples: readonly TrajectorySample[], movingDistanceM: number, wpIndices: readonly number[],
-): EffectiveRange[] {
-  const ranges = effectiveRanges(path, samples, movingDistanceM, wpIndices);
-  if (ranges.length === 0 || samples.length === 0) return ranges;
-  for (let i = 0; i < ranges.length; i += 1) {
-    const rg = ranges[i];
-    if (rg.anchor !== "dist") continue;
-    const d0 = rg.d0 ?? rg.f0 * movingDistanceM, d1 = rg.d1 ?? rg.f1 * movingDistanceM;
-    const sLo = Math.min(d0, d1), sHi = Math.max(d0, d1);
-    let { start, end } = rg;
-    for (let w = 0; w < wpIndices.length; w += 1) {
-      const smp = samples[wpIndices[w]];
-      if (!smp) continue;
-      const wpS = smp.f * movingDistanceM;
-      if (wpS >= sLo - BOUNDARY_DIST_TOL_M && wpS <= sHi + BOUNDARY_DIST_TOL_M) {
-        if (smp.f < start) start = smp.f;
-        if (smp.f > end) end = smp.f;
+export interface TimelinePoint { sampleIndex: number; timeS: number; movingDistanceM: number; executedDistanceM: number; fraction: number; }
+export interface WaypointTimelineEntry {
+  waypointIndex: number; x: number; y: number;
+  arrival: TimelinePoint; turnEnd: TimelinePoint; jiggleEnd: TimelinePoint; waitEnd: TimelinePoint; departure: TimelinePoint;
+  /** `arrival` when turn or jiggle leaves the arrival pose; otherwise `departure` (including stationary waits). */
+  poseHoldEnd: TimelinePoint;
+}
+export interface WaypointTimeline { waypoints: WaypointTimelineEntry[]; movingDistanceM: number; executedDistanceM: number; totalTimeS: number; }
+export interface ResolvedTimelineAnchor { waypointIndex: number | null; segment: number; movingDistanceM: number; fraction: number; }
+
+/** Shared moving-distance snap tolerance (<= 0.05 mm) catching solver arc drift while leaving deliberate offsets unsnapped. */
+export const waypointSnapDistM = (movingDistanceM: number): number =>
+  Math.min(5e-5, Math.max(1e-6, 2.5e-5 * Math.max(0, movingDistanceM)));
+
+/** Lightweight moving-distance timeline from cumulative segment lengths (used by pre-solve mesh construction). */
+export function buildSegmentTimeline(segStartS: ArrayLike<number>): WaypointTimeline {
+  const n = segStartS.length, L = n > 0 ? segStartS[n - 1] : 0;
+  const waypoints: WaypointTimelineEntry[] = [];
+  for (let w = 0; w < n; w += 1) {
+    const s = segStartS[w], pt: TimelinePoint = { sampleIndex: w, timeS: 0, movingDistanceM: s, executedDistanceM: s, fraction: L > EPS ? s / L : (w === n - 1 ? 1 : 0) };
+    waypoints.push({ waypointIndex: w, x: 0, y: 0, arrival: pt, turnEnd: pt, jiggleEnd: pt, waitEnd: pt, departure: pt, poseHoldEnd: pt });
+  }
+  return { waypoints, movingDistanceM: L, executedDistanceM: L, totalTimeS: 0 };
+}
+
+function buildPreActionTimeline(samples: readonly TrajectorySample[], wpIndices: readonly number[]): WaypointTimeline {
+  const n = samples.length;
+  if (n === 0 || wpIndices.length === 0) return { waypoints: [], movingDistanceM: 0, executedDistanceM: 0, totalTimeS: 0 };
+  const movingDistanceM = samples[n - 1].s;
+  const waypoints: WaypointTimelineEntry[] = wpIndices.map((rawIdx, w) => {
+    const idx = Math.max(0, Math.min(n - 1, rawIdx));
+    const s = samples[idx];
+    const pt: TimelinePoint = { sampleIndex: idx, timeS: s.t, movingDistanceM: s.s, executedDistanceM: s.s, fraction: s.f };
+    return { waypointIndex: w, x: s.x, y: s.y, arrival: pt, turnEnd: pt, jiggleEnd: pt, waitEnd: pt, departure: pt, poseHoldEnd: pt };
+  });
+  return { waypoints, movingDistanceM, executedDistanceM: movingDistanceM, totalTimeS: samples[n - 1].t };
+}
+
+/** Reconstruct a shared `WaypointTimeline` from any post-action trajectory (for Normal qualification and tests). */
+export function buildTimelineFromTrajectory(
+  pathDoc: PathDoc,
+  samples: readonly TrajectorySample[],
+  wpArrivalIndices: readonly number[],
+  stationaryActions?: readonly PlannerStationaryAction[],
+): WaypointTimeline {
+  const n = samples.length, wpCount = pathDoc.waypoints.length;
+  if (n === 0 || wpCount === 0) return { waypoints: [], movingDistanceM: 0, executedDistanceM: 0, totalTimeS: 0 };
+  const arrIdx = new Array<number>(wpCount), depIdx = new Array<number>(wpCount);
+  for (let w = 0; w < wpCount; w += 1) {
+    const a = Math.max(0, Math.min(n - 1, wpArrivalIndices[w] ?? 0));
+    arrIdx[w] = a;
+    if (w === wpCount - 1) depIdx[w] = n - 1;
+    else {
+      const nextArr = Math.max(a, Math.min(n - 1, wpArrivalIndices[w + 1] ?? (n - 1)));
+      let end = a;
+      const f0 = samples[a].f;
+      while (end + 1 < nextArr && Math.abs(samples[end + 1].f - f0) <= 1e-7) end += 1;
+      depIdx[w] = end;
+    }
+  }
+  const wpMovS = new Array<number>(wpCount).fill(0);
+  for (let s = 0; s + 1 < wpCount; s += 1) {
+    wpMovS[s + 1] = wpMovS[s] + Math.max(0, samples[arrIdx[s + 1]].s - samples[depIdx[s]].s);
+  }
+  const makePt = (idx: number, movS: number): TimelinePoint => {
+    const s = samples[idx];
+    return { sampleIndex: idx, timeS: s.t, movingDistanceM: movS, executedDistanceM: s.s, fraction: s.f };
+  };
+  const findIdxAtTime = (lo: number, hi: number, targetT: number): number => {
+    let best = lo, bestErr = Math.abs(samples[lo].t - targetT);
+    for (let i = lo + 1; i <= hi; i += 1) {
+      const err = Math.abs(samples[i].t - targetT);
+      if (err <= bestErr) { bestErr = err; best = i; }
+    }
+    return best;
+  };
+  const waypoints: WaypointTimelineEntry[] = [];
+  for (let w = 0; w < wpCount; w += 1) {
+    const a = arrIdx[w], d = depIdx[w], movS = wpMovS[w];
+    const arrival = makePt(a, movS), departure = makePt(d, movS);
+    let turnEnd = arrival, jiggleEnd = arrival, waitEnd = departure;
+    let hasTurnOrJiggle = Boolean(pathDoc.waypoints[w]?.turnInPlace || pathDoc.waypoints[w]?.jiggle);
+    if (stationaryActions) {
+      for (const act of stationaryActions) {
+        if (act.waypointIndex !== w) continue;
+        const pt = makePt(findIdxAtTime(a, d, act.endTimeS), movS);
+        if (act.kind === "turn") { turnEnd = pt; jiggleEnd = pt; hasTurnOrJiggle = true; }
+        else if (act.kind === "jiggle") { jiggleEnd = pt; hasTurnOrJiggle = true; }
+        else if (act.kind === "wait") waitEnd = pt;
       }
     }
-    if (start !== rg.start || end !== rg.end) ranges[i] = { ...rg, start, end };
+    waypoints.push({
+      waypointIndex: w, x: samples[a].x, y: samples[a].y,
+      arrival, turnEnd, jiggleEnd, waitEnd, departure,
+      poseHoldEnd: hasTurnOrJiggle ? arrival : departure,
+    });
   }
-  return ranges;
+  return { waypoints, movingDistanceM: wpMovS[wpCount - 1], executedDistanceM: samples[n - 1].s, totalTimeS: samples[n - 1].t };
+}
+
+/** Replace waypoint coordinates with solved timeline positions (preserving relative Bezier handle offsets). */
+export function pathWithTimelineWaypoints(path: PathDoc, timeline: WaypointTimeline): PathDoc {
+  let changed = false;
+  const waypoints = path.waypoints.map((wp, w) => {
+    const entry = timeline.waypoints[w];
+    if (!entry) return wp;
+    const dx = entry.x - wp.x, dy = entry.y - wp.y;
+    if (Math.abs(dx) <= EPS && Math.abs(dy) <= EPS) return wp;
+    changed = true;
+    return {
+      ...wp,
+      x: entry.x,
+      y: entry.y,
+      ...(wp.prevC ? { prevC: { x: wp.prevC.x + dx, y: wp.prevC.y + dy } } : {}),
+      ...(wp.nextC ? { nextC: { x: wp.nextC.x + dx, y: wp.nextC.y + dy } } : {}),
+    };
+  });
+  return changed ? { ...path, waypoints } : path;
+}
+
+/** Single shared anchor resolver for `wp`, `dist`, and `param` spans, markers, and heading targets. */
+export function resolveTimelineAnchor(
+  timeline: WaypointTimeline,
+  anchor: string | undefined,
+  f: number,
+  d: number | undefined,
+  w: number | undefined,
+  t: number | null | undefined,
+  fallbackWp: number,
+): ResolvedTimelineAnchor {
+  const wps = timeline.waypoints, wpCount = wps.length, segCount = Math.max(1, wpCount - 1);
+  const L = timeline.movingDistanceM;
+  const atWp = (idx: number): ResolvedTimelineAnchor => {
+    const wi = Math.max(0, Math.min(wpCount - 1, idx)), entry = wps[wi];
+    return { waypointIndex: wi, segment: Math.min(segCount - 1, wi), movingDistanceM: entry?.arrival.movingDistanceM ?? 0, fraction: entry?.arrival.fraction ?? 0 };
+  };
+  if (wpCount === 0) return { waypointIndex: null, segment: 0, movingDistanceM: 0, fraction: 0 };
+  if (anchor === "wp") {
+    if (t === undefined || t === null) return atWp(Math.round(w ?? fallbackWp));
+    const seg = Math.max(0, Math.min(segCount - 1, Math.round(w ?? fallbackWp)));
+    const u = Math.max(0, Math.min(1, t));
+    if (u <= EPS) return atWp(seg);
+    if (u >= 1 - EPS) return atWp(seg + 1);
+    const sA = wps[seg].arrival.movingDistanceM, sB = wps[seg + 1].arrival.movingDistanceM;
+    const s = sA + (sB - sA) * u;
+    return { waypointIndex: null, segment: seg, movingDistanceM: s, fraction: L > EPS ? s / L : 0 };
+  }
+  const fClamped = Math.max(0, Math.min(1, f));
+  if (L <= EPS) return atWp(fClamped >= 1 - EPS ? wpCount - 1 : 0);
+  const sRaw = anchor === "dist" ? Math.max(0, Math.min(L, d !== undefined ? d : fClamped * L)) : fClamped * L;
+  const snapM = waypointSnapDistM(L);
+  let bestW = -1, bestErr = snapM;
+  for (let wi = 0; wi < wpCount; wi += 1) {
+    const err = Math.abs(sRaw - wps[wi].arrival.movingDistanceM);
+    if (err <= bestErr) { bestErr = err; bestW = wi; }
+  }
+  if (bestW >= 0) return atWp(bestW);
+  let seg = segCount - 1;
+  for (let s = 0; s < segCount; s += 1) {
+    if (sRaw <= wps[s + 1].arrival.movingDistanceM + EPS || s === segCount - 1) { seg = s; break; }
+  }
+  return { waypointIndex: null, segment: seg, movingDistanceM: sRaw, fraction: sRaw / L };
+}
+
+/** Resolve every `ConstraintRange` (`dist`, `param`, `wp`) against the shared `WaypointTimeline`. */
+export function resolveTimelineRanges(path: PathDoc, timeline: WaypointTimeline): EffectiveRange[] {
+  const list = path.ranges ?? [];
+  if (list.length === 0 || timeline.waypoints.length === 0) return [];
+  const lastWp = timeline.waypoints.length - 1;
+  return list.map((range) => {
+    const a0 = resolveTimelineAnchor(timeline, range.anchor, range.f0, range.d0, range.w0, range.t0, 0);
+    const a1 = resolveTimelineAnchor(timeline, range.anchor, range.f1, range.d1, range.w1, range.t1, lastWp);
+    return {
+      ...range,
+      start: Math.max(0, Math.min(1, Math.min(a0.fraction, a1.fraction))),
+      end: Math.max(0, Math.min(1, Math.max(a0.fraction, a1.fraction))),
+    };
+  });
+}
+
+/** Build Bordeaux validation input carrying solved waypoint positions and timeline-resolved `param` ranges. */
+export function buildTimelineValidationInput(
+  physInput: ResolvedPhysics["physInput"],
+  timeline: WaypointTimeline,
+): { effRanges: EffectiveRange[]; validationInput: ResolvedPhysics["physInput"] } {
+  const pathWithWps = pathWithTimelineWaypoints(physInput.path, timeline);
+  const effRanges = resolveTimelineRanges(pathWithWps, timeline);
+  if (pathWithWps === physInput.path && effRanges.length === 0) return { effRanges, validationInput: physInput };
+  const path: PathDoc = effRanges.length > 0
+    ? {
+        ...pathWithWps,
+        ranges: effRanges.map((rg) => ({
+          ...rg, anchor: "param" as const, f0: rg.start, f1: rg.end,
+          d0: undefined, d1: undefined, w0: undefined, t0: undefined, w1: undefined, t1: undefined,
+        })),
+      }
+    : pathWithWps;
+  return { effRanges, validationInput: { ...physInput, path } };
+}
+
+function interpSegmentTime(samples: readonly TrajectorySample[], i0: number, i1: number, targetS: number): number {
+  if (i0 >= i1) return samples[i0]?.t ?? 0;
+  if (targetS <= samples[i0].s) return samples[i0].t;
+  if (targetS >= samples[i1].s) return samples[i1].t;
+  let lo = i0, hi = i1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >>> 1;
+    if (samples[mid].s <= targetS) lo = mid; else hi = mid;
+  }
+  const a = samples[lo], b = samples[hi], ds = b.s - a.s;
+  return ds > EPS ? a.t + ((targetS - a.s) / ds) * (b.t - a.t) : a.t;
+}
+
+/** Resolve all event markers (`dist`, `param`) directly against the shared `WaypointTimeline` (Bordeaux firing semantics). */
+export function resolveTimelineMarkers(
+  pathDoc: PathDoc,
+  samples: readonly TrajectorySample[],
+  timeline: WaypointTimeline,
+): BdxMarker[] {
+  const list = pathDoc.markers || [];
+  if (list.length === 0) return [];
+  const wpCount = timeline.waypoints.length;
+  return list.map((marker, index) => {
+    const anchor = resolveTimelineAnchor(timeline, marker.anchor, marker.f, marker.d, undefined, undefined, 0);
+    let timeS = 0;
+    if (samples.length > 0 && wpCount > 0) {
+      if (anchor.waypointIndex !== null) {
+        const entry = timeline.waypoints[anchor.waypointIndex];
+        timeS = anchor.waypointIndex === wpCount - 1 ? entry.departure.timeS : entry.arrival.timeS;
+      } else {
+        const wpA = timeline.waypoints[anchor.segment];
+        const wpB = timeline.waypoints[anchor.segment + 1] ?? wpA;
+        const targetExecS = wpA.departure.executedDistanceM + (anchor.movingDistanceM - wpA.departure.movingDistanceM);
+        timeS = interpSegmentTime(samples, wpA.departure.sampleIndex, wpB.arrival.sampleIndex, targetExecS);
+      }
+    }
+    return {
+      id: marker.id ?? `${pathDoc.id}:event:${index}`,
+      name: marker.name,
+      command: marker.cmd ?? null,
+      ...(marker.invocation ? { invocation: exportedInvocation(marker.invocation) } : {}),
+      group: marker.group ?? null,
+      timeS,
+      fraction: anchor.waypointIndex === wpCount - 1 ? 1 : anchor.fraction,
+    };
+  });
 }
 
 // Bounded-jerk soft-turnaround half-stroke profile on u in [0, 1], symmetric around u = 0.5:
@@ -117,36 +334,9 @@ function minQuinticTurnDuration(deltaRad: number, limits: { velocity: number; ac
   );
 }
 
-/** Build pre-action event markers anchored on moving-path arc length (matching `profiledSpline.ts`). */
-export function buildPreActionMarkers(pathDoc: PathDoc, samples: readonly TrajectorySample[]): BdxMarker[] {
-  const list = pathDoc.markers || [];
-  if (list.length === 0) return [];
-  const length = samples[samples.length - 1]?.s ?? 0;
-  const ss = samples.map((p) => p.s), ts = samples.map((p) => p.t);
-  return list.map((marker, index) => {
-    const fraction = marker.anchor === "dist" && length > EPS
-      ? Math.max(0, Math.min(1, (marker.d ?? marker.f * length) / length))
-      : marker.f;
-    const targetS = Math.max(0, Math.min(1, fraction)) * length;
-    return {
-      id: marker.id ?? `${pathDoc.id}:event:${index}`,
-      name: marker.name,
-      command: marker.cmd ?? null,
-      ...(marker.invocation ? { invocation: exportedInvocation(marker.invocation) } : {}),
-      group: marker.group ?? null,
-      timeS: samples.length >= 2 ? interpTable(ss, ts, targetS) : 0,
-      fraction,
-    };
-  });
-}
-
 export interface StationaryApplicationResult {
   plannerResult: PlannerResult;
-  movingDistanceM: number;
-  executedDistanceM: number;
-  wpArrivalIndices: number[];
-  wpActionEndIndices: number[];
-  wpArrivalOrWaitEndIndices: number[];
+  timeline: WaypointTimeline;
   minJiggleWheelLoadFrac: number;
   stationaryActions: PlannerStationaryAction[];
   markers: BdxMarker[];
@@ -259,9 +449,10 @@ export function applyGenerateStationaryActions(
   phys: ResolvedPhysics,
   wpDepartureHeadings?: readonly number[],
 ): StationaryApplicationResult {
-  const movingDistanceM = preActionSamples[preActionSamples.length - 1]?.s ?? 0;
-  const preTimeS = preActionSamples[preActionSamples.length - 1]?.t ?? 0;
-  const preMarkers = buildPreActionMarkers(pathDoc, preActionSamples);
+  const preTimeline = buildPreActionTimeline(preActionSamples, preActionWpIndices);
+  const movingDistanceM = preTimeline.movingDistanceM;
+  const preTimeS = preTimeline.totalTimeS;
+  const preMarkers = resolveTimelineMarkers(pathDoc, preActionSamples, preTimeline);
   const wpCount = pathDoc.waypoints.length;
   const rev = pathDoc.driveBackward ? Math.PI : 0;
 
@@ -271,15 +462,13 @@ export function applyGenerateStationaryActions(
   };
   const makeEarly = (diagnostics: ValidationIssue[] = [], errorMessage?: string): StationaryApplicationResult => ({
     plannerResult: diagnostics.length > 0 ? { ...baseResult, diagnostics } : baseResult,
-    movingDistanceM, executedDistanceM: movingDistanceM,
-    wpArrivalIndices: preActionWpIndices.slice(), wpActionEndIndices: preActionWpIndices.slice(),
-    wpArrivalOrWaitEndIndices: preActionWpIndices.slice(), minJiggleWheelLoadFrac: 1,
+    timeline: preTimeline, minJiggleWheelLoadFrac: 1,
     stationaryActions: [], markers: preMarkers, diagnostics, errorMessage,
   });
   if (preActionSamples.length === 0) return makeEarly();
 
   const rc = phys.physInput.path.constraints;
-  const effPath: PathDoc = {
+  const effPath: PathDoc = pathWithTimelineWaypoints({
     ...phys.physInput.path,
     waypoints: pathDoc.waypoints,
     constraints: phys.physicsMode === "bordeaux"
@@ -303,11 +492,9 @@ export function applyGenerateStationaryActions(
           maxJerk: 0,
           maxAngJerk: 0,
         },
-  };
+  }, preTimeline);
 
-  const effRanges = phys.physicsMode === "bordeaux"
-    ? resolveMovingEffectiveRanges(effPath, preActionSamples, movingDistanceM, preActionWpIndices)
-    : [];
+  const effRanges = phys.physicsMode === "bordeaux" ? resolveTimelineRanges(effPath, preTimeline) : [];
   const hasImplicitCand = pathDoc.waypoints.some((wp, w) => !wp.turnInPlace && wp.stop && w > 0 && w < wpCount - 1);
   const nextMoving = (hasImplicitCand || pathDoc.waypoints.some((wp) => wp.turnInPlace)) ? nextMovingSampleIndices(preActionSamples) : null;
   const canonState = hasImplicitCand ? buildCanonicalPathState(effPath, preActionSamples) : null;
@@ -413,12 +600,13 @@ export function applyGenerateStationaryActions(
   }
 
   const samples: TrajectorySample[] = [];
-  const wpArrivalIndices = new Array<number>(wpCount).fill(0);
-  const wpActionEndIndices = new Array<number>(wpCount).fill(0);
-  const wpArrivalOrWaitEndIndices = new Array<number>(wpCount).fill(0);
+  const timelineEntries = new Array<WaypointTimelineEntry>(wpCount);
   const stationaryActions: PlannerStationaryAction[] = [];
-  const markerOffsets: Array<{ time: number; duration: number }> = [];
   let minJiggleWheelLoadFrac = 1.0, timeOffset = 0, cumJiggleDist = 0;
+  const makePt = (idx: number, movS: number): TimelinePoint => {
+    const s = samples[idx];
+    return { sampleIndex: idx, timeS: s.t, movingDistanceM: movS, executedDistanceM: s.s, fraction: s.f };
+  };
 
   for (let bi = 0; bi < preActionSamples.length; bi += 1) {
     const src = preActionSamples[bi];
@@ -429,12 +617,16 @@ export function applyGenerateStationaryActions(
     const wpsHere = wpByBaseIdx.get(bi);
     if (!wpsHere) continue;
     for (const w of wpsHere) {
-      const arrIdx = samples.length - 1;
-      wpArrivalIndices[w] = arrIdx;
+      const arrIdx = samples.length - 1, movS = preTimeline.waypoints[w].arrival.movingDistanceM;
+      const arrival = samples[arrIdx], startH = arrival.headingRad;
+      const arrivalPt = makePt(arrIdx, movS);
       const act = planned.get(w);
-      if (!act) { wpActionEndIndices[w] = arrIdx; wpArrivalOrWaitEndIndices[w] = arrIdx; continue; }
+      if (!act) {
+        timelineEntries[w] = { waypointIndex: w, x: arrival.x, y: arrival.y, arrival: arrivalPt, turnEnd: arrivalPt, jiggleEnd: arrivalPt, waitEnd: arrivalPt, departure: arrivalPt, poseHoldEnd: arrivalPt };
+        continue;
+      }
 
-      const wp = pathDoc.waypoints[w], arrival = samples[arrIdx], startH = arrival.headingRad;
+      const wp = pathDoc.waypoints[w];
       arrival.velocityMps = 0; arrival.accelerationMps2 = 0; arrival.angularVelocityRadps = 0;
       let tCursor = arrival.t;
 
@@ -452,6 +644,7 @@ export function applyGenerateStationaryActions(
         }
         stationaryActions.push({ kind: "turn", waypointIndex: w, fraction: arrival.f, startTimeS: t0, endTimeS: tCursor });
       }
+      const turnEndPt = makePt(samples.length - 1, movS);
       const postTurnH = act.hasTurn ? startH + act.delta : startH;
 
       if (act.jiggleValid && wp.jiggle) {
@@ -480,6 +673,7 @@ export function applyGenerateStationaryActions(
         stationaryActions.push({ kind: "jiggle", waypointIndex: w, fraction: arrival.f, startTimeS: t0, endTimeS: tCursor, strokeDurationS: act.jiggleStrokeDur });
         minJiggleWheelLoadFrac = Math.min(minJiggleWheelLoadFrac, computeJiggleMinWheelLoadFrac(d, act.jiggleStrokeDur, wp.jiggle.strokes, wp.jiggle.startDeg, wp.jiggle.stepDeg, phys));
       }
+      const jiggleEndPt = makePt(samples.length - 1, movS);
 
       if (act.waitTicks > 0) {
         const t0 = tCursor, tEnd = t0 + act.waitDur, waitS = samples[samples.length - 1].s;
@@ -489,29 +683,28 @@ export function applyGenerateStationaryActions(
         }
         stationaryActions.push({ kind: "wait", waypointIndex: w, fraction: arrival.f, startTimeS: t0, endTimeS: tCursor });
       }
+      const waitEndPt = makePt(samples.length - 1, movS);
 
       const addedDur = tCursor - arrival.t;
-      if (addedDur > EPS) { timeOffset += addedDur; markerOffsets.push({ time: src.t, duration: timeOffset }); }
-      wpActionEndIndices[w] = samples.length - 1;
-      wpArrivalOrWaitEndIndices[w] = act.hasTurn || act.jiggleValid ? arrIdx : wpActionEndIndices[w];
+      if (addedDur > EPS) timeOffset += addedDur;
+      timelineEntries[w] = {
+        waypointIndex: w, x: arrival.x, y: arrival.y,
+        arrival: arrivalPt, turnEnd: turnEndPt, jiggleEnd: jiggleEndPt, waitEnd: waitEndPt,
+        departure: waitEndPt, poseHoldEnd: act.hasTurn || act.jiggleValid ? arrivalPt : waitEndPt,
+      };
     }
   }
 
   const totalTimeS = samples[samples.length - 1]?.t ?? preTimeS;
   const executedDistanceM = samples[samples.length - 1]?.s ?? movingDistanceM;
-  const markers = preMarkers.map((m) => ({ ...m }));
-  for (const mk of markers) {
-    let lo = 0, hi = markerOffsets.length;
-    while (lo < hi) { const mid = (lo + hi) >>> 1; if (markerOffsets[mid].time < mk.timeS - EPS) lo = mid + 1; else hi = mid; }
-    if (lo > 0) mk.timeS += markerOffsets[lo - 1].duration;
-    if (mk.fraction >= 1 - EPS) mk.timeS = totalTimeS;
-  }
+  const timeline: WaypointTimeline = { waypoints: timelineEntries, movingDistanceM, executedDistanceM, totalTimeS };
+  const wpArrivalIndices = timelineEntries.map((e) => e.arrival.sampleIndex);
+  const markers = resolveTimelineMarkers(pathDoc, samples, timeline);
 
   const errors = diagnostics.filter((d) => d.severity === "error");
   return {
     plannerResult: { ...baseResult, totalTimeS, totalDistanceM: executedDistanceM, samples, waypointSampleIndices: wpArrivalIndices, markers, diagnostics, stationaryActions },
-    movingDistanceM, executedDistanceM, wpArrivalIndices, wpActionEndIndices, wpArrivalOrWaitEndIndices,
-    minJiggleWheelLoadFrac, stationaryActions, markers, diagnostics,
+    timeline, minJiggleWheelLoadFrac, stationaryActions, markers, diagnostics,
     errorMessage: errors.length > 0 ? errors.map((e) => e.message).join("; ") : undefined,
   };
 }

@@ -4,6 +4,7 @@ import { interpTable } from "./bisect";
 import type { DrawnSegmentPolyline } from "./geometry";
 import type { CompiledHeadingPlan } from "./heading";
 import type { ResolvedPhysics } from "./physics";
+import { buildSegmentTimeline, resolveTimelineAnchor, waypointSnapDistM } from "./stationary";
 import type { AimPartAtPointRule, KeepPartNearPointRule } from "./types";
 import { MAX_COLLOCATION_NODES, type PreflightError } from "./validation";
 
@@ -105,6 +106,7 @@ export function buildCollocationMesh(
   const totalLenM = Math.max(1e-9, segStartS[segCount]);
   const rev = headingPlan.revRad;
 
+  const segTimeline = buildSegmentTimeline(segStartS);
   const locateS = (sRaw: number) => {
     const sM = Math.max(0, Math.min(totalLenM, sRaw));
     let seg = segCount - 1;
@@ -116,30 +118,15 @@ export function buildCollocationMesh(
   };
 
   const resolveAnchor = (
-    anchor: string | undefined,
-    f: number,
-    d: number | undefined,
-    w: number | undefined,
-    t: number | null | undefined,
-    fallbackWp: number,
+    anchor: string | undefined, f: number, d: number | undefined, w: number | undefined, t: number | null | undefined, fallbackWp: number,
   ) => {
-    if (anchor === "wp") {
-      const wpCount = segCount + 1;
-      let seg: number, uArc: number;
-      if (t === undefined || t === null) {
-        const wp = Math.max(0, Math.min(wpCount - 1, Math.round(w ?? fallbackWp)));
-        seg = wp >= segCount ? segCount - 1 : wp;
-        uArc = wp >= segCount ? 1 : 0;
-      } else {
-        seg = Math.max(0, Math.min(segCount - 1, Math.round(w ?? fallbackWp)));
-        uArc = Math.max(0, Math.min(1, t));
-      }
-      const sLocal = segLengthsM[seg] * uArc;
-      const sM = segStartS[seg] + sLocal;
-      return { segment: seg, u: invertArc(segArcProfiles?.[seg], segLengthsM[seg], sLocal), f: sM / totalLenM, sM, isDynamic: t !== undefined && t !== null && t > 0 && t < 1 };
+    const loc = resolveTimelineAnchor(segTimeline, anchor, f, d, w, t, fallbackWp);
+    const isDynamic = anchor !== "wp" || (t !== undefined && t !== null && t > 0 && t < 1);
+    if (loc.waypointIndex !== null) {
+      const seg = loc.waypointIndex >= segCount ? segCount - 1 : loc.waypointIndex;
+      return { segment: seg, u: loc.waypointIndex >= segCount ? 1 : 0, f: loc.fraction, sM: loc.movingDistanceM, isDynamic };
     }
-    const sReq = anchor === "dist" ? (d !== undefined ? d : f * totalLenM) : Math.max(0, Math.min(1, f)) * totalLenM;
-    return { ...locateS(sReq), isDynamic: true };
+    return { ...locateS(loc.movingDistanceM), isDynamic };
   };
 
   const failRule = (reason: string, conflictWaypoint?: number, conflictSegment?: number): { error: PreflightError } => ({
@@ -211,10 +198,11 @@ export function buildCollocationMesh(
       const padM = isDynamic ? 0.006 : 0;
       let s0Pad = p0.sM - padM, s1Pad = p1.sM + padM;
       if (padM > 0) {
+        const snapM = waypointSnapDistM(totalLenM);
         for (let w = 0; w <= segCount; w += 1) {
           const ws = segStartS[w];
-          if (Math.abs(p0.sM - ws) <= 1e-4 || (headingPlan.waypoints[w].isStopped && p0.sM >= ws && s0Pad < ws)) s0Pad = Math.max(s0Pad, ws);
-          if (Math.abs(p1.sM - ws) <= 1e-4 || (headingPlan.waypoints[w].isStopped && p1.sM <= ws && s1Pad > ws)) s1Pad = Math.min(s1Pad, ws);
+          if (Math.abs(p0.sM - ws) <= snapM || (headingPlan.waypoints[w].isStopped && p0.sM >= ws && s0Pad < ws)) s0Pad = Math.max(s0Pad, ws);
+          if (Math.abs(p1.sM - ws) <= snapM || (headingPlan.waypoints[w].isStopped && p1.sM <= ws && s1Pad > ws)) s1Pad = Math.min(s1Pad, ws);
         }
       }
       const loc0 = padM > 0 ? locateS(s0Pad) : p0;

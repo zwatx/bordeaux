@@ -19,7 +19,6 @@ import {
   computeTrackingRisk,
   evaluateJerkDiagnostics,
   finalizeCertifiedCandidate,
-  normalizeMovingRangesInput,
   toGenerateSamples,
   type CertifiedTrajectoryOutput,
 } from "./certify";
@@ -52,6 +51,7 @@ import {
 } from "./obstacles";
 import { resolveDrivingStyle, resolvePhysics, type ResolvedPhysics } from "./physics";
 import { buildCollocationMesh, measureAnchorShift, type CollocationMesh, type SegArcProfile } from "./ranges";
+import { buildTimelineFromTrajectory, buildTimelineValidationInput } from "./stationary";
 import type {
   AimPartAtPointRule,
   GenerateFailureKind,
@@ -458,49 +458,35 @@ function qualifyNormalIncumbent(
       }
     }
     const segCount = pathDoc.waypoints.length - 1;
-    const wpActionEnd = new Array<number>(segCount + 1), wpArrOrWaitEnd = new Array<number>(segCount + 1);
-    for (let w = 0; w <= segCount; w += 1) {
-      const arr = wpIdx[w];
-      if (w === segCount) wpActionEnd[w] = samples.length - 1;
-      else {
-        let end = arr;
-        const f0 = samples[arr]?.f ?? 0;
-        while (end + 1 < wpIdx[w + 1] && Math.abs(samples[end + 1].f - f0) <= 1e-7) end += 1;
-        wpActionEnd[w] = end;
-      }
-      wpArrOrWaitEnd[w] = pathDoc.waypoints[w]?.turnInPlace || pathDoc.waypoints[w]?.jiggle ? arr : wpActionEnd[w];
-    }
-    let movingDistM = 0;
-    for (let s = 0; s < segCount; s += 1) {
-      movingDistM += Math.max(0, (samples[wpIdx[s + 1]]?.s ?? 0) - (samples[wpActionEnd[s]]?.s ?? 0));
-    }
-    const { validationInput } = normalizeMovingRangesInput(phys.physInput, samples, movingDistM, wpIdx);
+    const timeline = buildTimelineFromTrajectory(pathDoc, samples, wpIdx, normalTraj.stationaryActions);
+    const { validationInput } = buildTimelineValidationInput(phys.physInput, timeline);
     if (validateOptimizedTrajectory(validationInput, samples, { angularKinematics: "sample", exportedTurns: true }).violations.length > 0) return fail;
     if (!evaluateJerkDiagnostics(pathDoc, normalTraj).valid) return fail;
 
     const plannedRobot = planningRobotForPath(robot, pathDoc);
-    const canonical = buildCanonicalPathState(phys.physInput.path, samples);
+    const canonical = buildCanonicalPathState(validationInput.path, samples);
     const tangents = canonical.points.map((p) => p.tangentRad);
     const normalGenSamples = toGenerateSamples(samples, tangents);
     const dense = densifyRobotSamples(samples, tangents, canonical.points.map((p) => p.curvatureInvM));
     const forces = buildModuleForces(plannedRobot, dense.samples, dense.travelHeadings, dense.curvatures);
     if (!checkElectricalBus(plannedRobot, toGenerateSamples(dense.samples, dense.travelHeadings), forces, phys.modRobot).valid) return fail;
 
-    const segStartN = wpActionEnd.slice(0, segCount), segEndN = wpIdx.slice(1, segCount + 1);
+    const segStartN = timeline.waypoints.slice(0, segCount).map((w) => w.departure.sampleIndex);
+    const segEndN = timeline.waypoints.slice(1).map((w) => w.arrival.sampleIndex);
     for (const sr of chordLaneRules) {
-      if (certifyChordLaneContinuous(normalGenSamples, segStartN, segEndN, samples, wpIdx, wpActionEnd, pathDoc.waypoints, sr) > monotoneZeroTol(sr.maxDistanceM, 1e-5)) return fail;
+      if (certifyChordLaneContinuous(normalGenSamples, segStartN, segEndN, samples, timeline, pathDoc.waypoints, sr) > monotoneZeroTol(sr.maxDistanceM, 1e-5)) return fail;
     }
     const verts = obstacleModel?.vertices ?? robotFootprintVertices(robot);
     for (const kr of regionRules) {
-      const r = certifyKeepInRegionContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, wpIdx, wpActionEnd, verts, kr);
+      const r = certifyKeepInRegionContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, timeline, verts, kr);
       if (r.inconclusive || r.maxViolationM > 5e-4) return fail;
     }
     if (pointRules.length > 0) {
-      const d = certifyPartRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, wpIdx, wpArrOrWaitEnd, pointRules);
+      const d = certifyPartRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, timeline, pointRules);
       if (pointRules.some((r, i) => d[i] > monotoneZeroTol(r.maxRadiusM, 1e-4))) return fail;
     }
     if (aimRules.length > 0) {
-      const e = certifyAimRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, wpIdx, wpArrOrWaitEnd, wpActionEnd, segStartN, segEndN, aimRules);
+      const e = certifyAimRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, timeline, aimRules);
       if (aimRules.some((r, i) => e[i] > (r.toleranceRad ?? LOOK_AT_DEFAULT_TOL_RAD) / DEG)) return fail;
     }
     return { qualified: true, normalSamples: normalGenSamples };

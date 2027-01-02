@@ -1,6 +1,7 @@
 import { bez, bezD, lerp, sample as sampleGeometry, type GeometryPoint, type SampledPath } from "../../math/geometry";
 import type { ControlPoint, PathDoc, TrajectorySample, Waypoint } from "../../types";
 import { bisectPoseIntervalMax, makeLinearPoseMotion, makeQuadPoseMotion } from "./bisect";
+import type { WaypointTimeline } from "./stationary";
 import type {
   GenerateCurveDeviation,
   GenerateCurveSmoothing,
@@ -896,8 +897,7 @@ export function certifyChordLaneContinuous(
   segStartNode: readonly number[],
   segEndNode: readonly number[],
   exportedSamples: readonly TrajectorySample[],
-  exportedWpArrivalIndices: readonly number[],
-  exportedWpActionEndIndices: readonly number[],
+  timeline: WaypointTimeline,
   waypoints: readonly Waypoint[],
   rule: StayInLaneRule,
 ): number {
@@ -922,8 +922,8 @@ export function certifyChordLaneContinuous(
       }
     }
   }
-  const eStart = exportedWpArrivalIndices[rule.startWaypoint];
-  const eEnd = exportedWpActionEndIndices[rule.endWaypoint];
+  const eStart = timeline.waypoints[rule.startWaypoint]?.arrival.sampleIndex;
+  const eEnd = timeline.waypoints[rule.endWaypoint]?.departure.sampleIndex;
   if (eStart === undefined || eEnd === undefined || eStart < 0 || eEnd < eStart || eEnd >= exportedSamples.length) {
     return Number.POSITIVE_INFINITY;
   }
@@ -941,8 +941,7 @@ export function certifyKeepInRegionContinuous(
   segStartNode: readonly number[],
   segEndNode: readonly number[],
   exportedSamples: readonly TrajectorySample[],
-  exportedWpArrivalIndices: readonly number[],
-  exportedWpActionEndIndices: readonly number[],
+  timeline: WaypointTimeline,
   vertices: readonly ControlPoint[],
   rule: KeepInRegionRule,
   budget = { remaining: 65_536 },
@@ -965,8 +964,8 @@ export function certifyKeepInRegionContinuous(
 
   const wStart = rule.startWaypoint;
   const wEnd = rule.endWaypoint ?? rule.startWaypoint;
-  const e0 = exportedWpArrivalIndices[wStart];
-  const e1 = exportedWpActionEndIndices[wEnd];
+  const e0 = timeline.waypoints[wStart]?.arrival.sampleIndex;
+  const e1 = timeline.waypoints[wEnd]?.departure.sampleIndex;
   if (e0 === undefined || e1 === undefined || e0 < 0 || e1 < e0 || e1 >= exportedSamples.length) {
     return { maxViolationM: Number.POSITIVE_INFINITY, inconclusive: true };
   }
