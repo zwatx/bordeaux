@@ -3,7 +3,7 @@ import { robotFootprintVertices } from "../src/core/agent/robotFootprint";
 import { buildModuleForces } from "../src/core/export/moduleForces";
 import { densifyRobotSamples } from "../src/core/export/robotSamples";
 import { sample as legacySample } from "../src/core/math/geometry";
-import { wrapRadians } from "../src/core/math/angles";
+import { movingTurnDelta, wrapRadians } from "../src/core/math/angles";
 import {
   computeBoundedAutoHandles,
   computeRouteSignature,
@@ -2055,5 +2055,157 @@ describe("Generate production solver core (PR 1)", () => {
       expect(rExact.ok).toBe(true);
       expect(rExact.curveDeviation.perSegmentFrechetM[0]).toBeLessThan(1e-4);
     });
+
+    it("R3-Finding 3 & 7: shared heading chain enforces cw and ccw turns across tangent, look-at, fixed, turnInPlace, and driveBackward", () => {
+      const robot = newRobot();
+      const DEG = Math.PI / 180;
+      const assertDirectedLeg = (
+        res: ReturnType<typeof generateTrajectory>,
+        startWp: number,
+        endWp: number,
+        dir: "cw" | "ccw",
+        expectedDeltaDeg: number,
+        label: string,
+      ) => {
+        expect(res.ok, `${label}: ${res.reason ?? ""}`).toBe(true);
+        const startAct = res.stationaryActions.filter((a) => a.waypointIndex === startWp);
+        const tStart = startAct.length > 0 ? startAct[startAct.length - 1].endTimeS : res.bordeauxSamples[res.waypointSampleIndices[startWp]].t;
+        const tEnd = res.bordeauxSamples[res.waypointSampleIndices[endWp]].t;
+        const leg = res.bordeauxSamples.filter((s) => s.t >= tStart - 1e-6 && s.t <= tEnd + 1e-6);
+        expect(leg.length, `${label}: leg samples`).toBeGreaterThan(2);
+        const actualDeltaDeg = (leg[leg.length - 1].headingRad - leg[0].headingRad) / DEG;
+        expect(Math.abs(actualDeltaDeg - expectedDeltaDeg), `${label}: delta ${actualDeltaDeg.toFixed(1)} vs ${expectedDeltaDeg}`).toBeLessThan(3.0);
+        const sign = dir === "ccw" ? 1 : -1;
+        let maxSignedH = Number.NEGATIVE_INFINITY;
+        for (const s of leg) {
+          expect(sign * s.angularVelocityRadps, `${label}: omega=${(s.angularVelocityRadps / DEG).toFixed(1)} deg/s`).toBeGreaterThanOrEqual(-0.03);
+          const sh = sign * s.headingRad;
+          if (maxSignedH !== Number.NEGATIVE_INFINITY) {
+            expect(sh, `${label}: heading reversal`).toBeGreaterThanOrEqual(maxSignedH - 0.5 * DEG);
+          }
+          if (sh > maxSignedH) maxSignedH = sh;
+        }
+      };
+
+      // 1) Astra #3 repro: tangent -> stop:false -> targets(90 deg) in both cw (-270) and ccw (+90), forward & driveBackward
+      for (const driveBackward of [false, true]) {
+        for (const [dir, expDeg] of [["cw", -270], ["ccw", 90]] as const) {
+          const p = makePath(
+            robot,
+            [
+              { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "tangent" },
+              { x: 0, y: 0, theta: 0, thetaOn: false, stop: false, segType: "line" },
+              { x: 2, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+            ],
+            { headingMode: "targets", driveBackward },
+          );
+          assertDirectedLeg(generateTrajectory({ path: p, robot, options: { obstacles: { enabled: false } } }), 1, 2, dir, expDeg, `tangent->targets ${dir} rev=${driveBackward}`);
+        }
+      }
+
+      // 2) tangent -> stopped waypoint (thetaOn: false) -> manual(90 deg, cw) stays continuous and honors cw (-270)
+      {
+        const p = makePath(
+          robot,
+          [
+            { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "tangent" },
+            { x: 0, y: 0, theta: 0, thetaOn: false, stop: true, segType: "line" },
+            { x: 2, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", rotationDirection: "cw" },
+          ],
+          { headingMode: "manual" },
+        );
+        assertDirectedLeg(generateTrajectory({ path: p, robot, options: { obstacles: { enabled: false } } }), 1, 2, "cw", -270, "tangent->stop(thetaOn:false)->manual cw");
+      }
+
+      // 3) lookAt(0, 2) arriving at +90 deg (or -90 deg when reversed -> still +270/-90 relative to arrival) -> targets(0 deg) in both cw and ccw
+      for (const driveBackward of [false, true]) {
+        for (const [dir, expDeg] of [["cw", -90], ["ccw", 270]] as const) {
+          const p = makePath(
+            robot,
+            [
+              { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "lookAt", segmentLookAt: { x: 0, y: 2 } },
+              { x: 0, y: 0, theta: 0, thetaOn: false, stop: false, segType: "line" },
+              { x: 2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+            ],
+            { headingMode: "targets", driveBackward },
+          );
+          assertDirectedLeg(generateTrajectory({ path: p, robot, options: { obstacles: { enabled: false } } }), 1, 2, dir, expDeg, `lookAt->targets ${dir} rev=${driveBackward}`);
+        }
+      }
+
+      // 4) Fixed headings + RotationTarget after tangent, both cw and ccw, forward & driveBackward
+      for (const driveBackward of [false, true]) {
+        for (const [dir, expDeg] of [["cw", -270], ["ccw", 90]] as const) {
+          const pFixed = makePath(
+            robot,
+            [
+              { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+              { x: 1.5, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+            ],
+            { headingMode: "targets", driveBackward },
+          );
+          assertDirectedLeg(generateTrajectory({ path: pFixed, robot, options: { obstacles: { enabled: false } } }), 0, 1, dir, expDeg, `fixed ${dir} rev=${driveBackward}`);
+        }
+      }
+
+      // 5) Astra #7 repro: start turnInPlace(90) -> wp2(0 deg) in both cw (-90) and ccw (+270), forward & driveBackward
+      for (const driveBackward of [false, true]) {
+        for (const [dir, expDeg] of [["cw", -90], ["ccw", 270]] as const) {
+          const pStartTurn = makePath(
+            robot,
+            [
+              { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90, direction: "shortest" } },
+              { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+            ],
+            { headingMode: "targets", driveBackward },
+          );
+          assertDirectedLeg(generateTrajectory({ path: pStartTurn, robot, options: { obstacles: { enabled: false } } }), 0, 1, dir, expDeg, `startTurn->wp2 ${dir} rev=${driveBackward}`);
+        }
+      }
+
+      // 6) Interior turnInPlace(90) -> wp3(0 deg) in both cw (-90) and ccw (+270)
+      for (const [dir, expDeg] of [["cw", -90], ["ccw", 270]] as const) {
+        const pMidTurn = makePath(
+          robot,
+          [
+            { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+            { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90, direction: "shortest" } },
+            { x: 2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+          ],
+          { headingMode: "targets" },
+        );
+        assertDirectedLeg(generateTrajectory({ path: pMidTurn, robot, options: { obstacles: { enabled: false } } }), 1, 2, dir, expDeg, `interiorTurn->wp3 ${dir}`);
+      }
+
+      // 7) RotationTarget on seg 1 after tangent seg 0, in both cw and ccw
+      for (const [dir, midDeg] of [["cw", -90], ["ccw", 90]] as const) {
+        const pTgt = makePath(
+          robot,
+          [
+            { x: -2, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "tangent" },
+            { x: 0, y: 0, theta: 0, thetaOn: false, stop: false, segType: "line" },
+            { x: 2, y: 0, theta: 180, thetaOn: true, stop: true, segType: "line", rotationDirection: dir },
+          ],
+          {
+            headingMode: "targets",
+            targets: [{ anchor: "wp", w: 1, t: 0.5, f: 0.75, deg: midDeg, rotationDirection: dir }],
+          },
+        );
+        const r = generateTrajectory({ path: pTgt, robot, options: { obstacles: { enabled: false } } });
+        expect(r.ok, `tangent->RotTarget ${dir}: ${r.reason ?? ""}`).toBe(true);
+        const s1 = r.bordeauxSamples[r.waypointSampleIndices[1]];
+        const s2 = r.bordeauxSamples[r.waypointSampleIndices[2]];
+        const sMid = 0.5 * (s1.s + s2.s);
+        const iHi = r.bordeauxSamples.findIndex((s) => s.s >= sMid);
+        const a = r.bordeauxSamples[Math.max(0, iHi - 1)], b = r.bordeauxSamples[Math.max(0, iHi)];
+        const hMid = a.headingRad + (b.headingRad - a.headingRad) * ((sMid - a.s) / Math.max(1e-9, b.s - a.s));
+        expect(Math.abs((hMid - s1.headingRad) - movingTurnDelta(s1.headingRad, midDeg * DEG, dir))).toBeLessThan(3.0 * DEG);
+        expect(Math.abs((s2.headingRad - hMid) - movingTurnDelta(hMid, 180 * DEG, dir))).toBeLessThan(3.0 * DEG);
+        const sign = dir === "ccw" ? 1 : -1;
+        for (const s of r.bordeauxSamples.filter((q) => q.s >= s1.s - 1e-6 && q.s <= s2.s + 1e-6)) {
+          expect(sign * s.angularVelocityRadps).toBeGreaterThanOrEqual(-0.03);
+        }
+      }
+    }, 60_000);
   });
 });

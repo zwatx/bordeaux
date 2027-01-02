@@ -93,9 +93,10 @@ export function compileHeadingPlan(pathDoc: PathDoc): CompiledHeadingPlan {
       const incomingLaw = segmentLaws[w - 1];
       const outgoingLaw = segmentLaws[w];
       const corner = outgoingLaw === "tangent" ? cornerAngle(wps, w) : undefined;
+      const outNeedsBreak = outgoingLaw === "tangent" || outgoingLaw.startsWith("lookAt:") || Boolean(wp.thetaOn);
       if (
         Boolean(wp.turnInPlace)
-        || incomingLaw !== outgoingLaw
+        || (incomingLaw !== outgoingLaw && outNeedsBreak)
         || (corner !== undefined && Math.abs(corner) > 1e-3)
       ) {
         hasStationaryHeadingBreak = true;
@@ -167,4 +168,90 @@ export function compileHeadingPlan(pathDoc: PathDoc): CompiledHeadingPlan {
     startVelReq,
     goalVelReq,
   };
+}
+
+export interface MovingHeadingAnchor {
+  coord: number;
+  fixed: boolean;
+  rad: number;
+  rotDir?: RotationDirection;
+  waypoint: number;
+  incomingSegment: number;
+  label: string;
+}
+
+export interface MovingHeadingChain {
+  startWp: number;
+  endWp: number;
+  startsAtHeadingBreak: boolean;
+  anchors: MovingHeadingAnchor[];
+}
+
+export interface ChainTargetInput {
+  coord: number;
+  chainSegment: number;
+  rad: number;
+  rotDir?: RotationDirection;
+  label: string;
+}
+
+/** Build ordered moving-heading chains shared by NLP assembly and independent final certification. */
+export function buildMovingHeadingChains(
+  headingPlan: CompiledHeadingPlan,
+  wpDepCoord: ArrayLike<number>,
+  wpArrCoord: ArrayLike<number>,
+  targets: readonly ChainTargetInput[],
+  dedupTol: number,
+): MovingHeadingChain[] {
+  const segCount = headingPlan.segmentLaws.length;
+  const chains: MovingHeadingChain[] = [];
+  let cStart = 0;
+  for (let wEnd = 1; wEnd <= segCount; wEnd += 1) {
+    if (wEnd !== segCount && !headingPlan.waypoints[wEnd].hasStationaryHeadingBreak) continue;
+    const w0Spec = headingPlan.waypoints[cStart];
+    const startsAtHeadingBreak = w0Spec.hasStationaryHeadingBreak;
+    const anchors: MovingHeadingAnchor[] = [];
+    if (cStart === 0 && !startsAtHeadingBreak) {
+      if (w0Spec.arrFixHeading) {
+        anchors.push({ coord: wpDepCoord[0], fixed: true, rad: w0Spec.arrHeadingRad, waypoint: 0, incomingSegment: -1, label: "Waypoint 1" });
+      }
+    } else if (startsAtHeadingBreak && w0Spec.depFixHeading) {
+      anchors.push({ coord: wpDepCoord[cStart], fixed: true, rad: w0Spec.depHeadingRad, waypoint: cStart, incomingSegment: -1, label: `Waypoint ${cStart + 1} departure` });
+    }
+    for (let w = cStart + 1; w <= wEnd; w += 1) {
+      const ws = headingPlan.waypoints[w];
+      if (ws.arrFixHeading) {
+        anchors.push({ coord: wpArrCoord[w], fixed: true, rad: ws.arrHeadingRad, rotDir: ws.arrRotDir, waypoint: w, incomingSegment: -1, label: `Waypoint ${w + 1}` });
+      } else if (w < wEnd) {
+        const inLaw = headingPlan.segmentLaws[w - 1], outLaw = headingPlan.segmentLaws[w];
+        if ((inLaw === "tangent" || inLaw.startsWith("lookAt:")) && (outLaw === "targets" || outLaw === "manual")) {
+          anchors.push({
+            coord: wpArrCoord[w], fixed: false, rad: Number.NaN, waypoint: w, incomingSegment: w - 1,
+            label: `Waypoint ${w + 1} (${inLaw === "tangent" ? "tangent" : "look-at"} boundary)`,
+          });
+        }
+      }
+    }
+    for (const tgt of targets) {
+      if (tgt.chainSegment < cStart || tgt.chainSegment >= wEnd) continue;
+      anchors.push({ coord: tgt.coord, fixed: true, rad: tgt.rad, rotDir: tgt.rotDir, waypoint: -1, incomingSegment: -1, label: tgt.label });
+    }
+    anchors.sort((a, b) => a.coord - b.coord || (a.fixed === b.fixed ? 0 : (a.fixed ? 1 : -1)));
+    const dedup: MovingHeadingAnchor[] = [];
+    for (const a of anchors) {
+      const prev = dedup[dedup.length - 1];
+      if (prev && Math.abs(a.coord - prev.coord) <= dedupTol) {
+        if (!prev.fixed && a.fixed) {
+          dedup[dedup.length - 1] = a;
+        } else if (prev.fixed && a.fixed && !prev.rotDir && a.rotDir) {
+          prev.rotDir = a.rotDir;
+        }
+      } else {
+        dedup.push(a);
+      }
+    }
+    chains.push({ startWp: cStart, endWp: wEnd, startsAtHeadingBreak, anchors: dedup });
+    cStart = wEnd;
+  }
+  return chains;
 }

@@ -39,7 +39,7 @@ import {
   evaluateContinuousCurveDeviation,
   type DrawnSegmentPolyline,
 } from "./geometry";
-import type { CompiledHeadingPlan } from "./heading";
+import { buildMovingHeadingChains, type ChainTargetInput, type CompiledHeadingPlan } from "./heading";
 import {
   certifyEuclideanClearanceSweepLinear,
   certifyEuclideanClearanceSweepQuad,
@@ -472,76 +472,72 @@ function certifyHeadingTargetsAndBranches(
     return movingSamples[i1].headingRad;
   };
 
-  interface FinalAnchor { sM: number; rad: number; rotDir?: "shortest" | "cw" | "ccw"; actualH: number; label: string; }
   const rawTargets = Array.isArray(pathDoc.targets) ? pathDoc.targets : [];
-  let cStart = 0;
-  for (let wEnd = 1; wEnd <= segCount; wEnd += 1) {
-    if (wEnd !== segCount && !headingPlan.waypoints[wEnd].hasStationaryHeadingBreak) continue;
-    const anchors: FinalAnchor[] = [];
-    const w0Spec = headingPlan.waypoints[cStart];
-    if (cStart === 0 && !w0Spec.hasStationaryHeadingBreak) {
-      if (w0Spec.arrFixHeading) anchors.push({ sM: 0, rad: w0Spec.arrHeadingRad, actualH: headingAtMovingS(0, 0), label: "Waypoint 1" });
-    } else if (w0Spec.hasStationaryHeadingBreak && w0Spec.depFixHeading) {
-      anchors.push({ sM: segStartS[cStart], rad: w0Spec.depHeadingRad, actualH: headingAtMovingS(cStart, segStartS[cStart]), label: `Waypoint ${cStart + 1} departure` });
+  const certTargets: ChainTargetInput[] = [];
+  for (let ti = 0; ti < rawTargets.length; ti += 1) {
+    const tgt = rawTargets[ti];
+    if (!tgt || !Number.isFinite(tgt.deg)) continue;
+    let sReq: number, seg = segCount - 1;
+    if (tgt.anchor === "wp") {
+      const wIdx = Math.max(0, Math.min(segCount, Math.round(tgt.w ?? 0)));
+      if (tgt.t === undefined || tgt.t === null) { seg = wIdx >= segCount ? segCount - 1 : wIdx; sReq = segStartS[wIdx]; }
+      else { seg = Math.max(0, Math.min(segCount - 1, wIdx)); sReq = segStartS[seg] + movingSegLengthsM[seg] * Math.max(0, Math.min(1, tgt.t)); }
+    } else {
+      sReq = tgt.anchor === "dist" ? Math.max(0, Math.min(totalLenM, tgt.d ?? tgt.f * totalLenM)) : Math.max(0, Math.min(1, tgt.f)) * totalLenM;
+      for (let s = 0; s < segCount; s += 1) if (sReq <= segStartS[s + 1] + 1e-9 || s === segCount - 1) { seg = s; break; }
     }
-    for (let w = cStart + 1; w <= wEnd; w += 1) {
-      const ws = headingPlan.waypoints[w];
-      if (ws.arrFixHeading) anchors.push({ sM: segStartS[w], rad: ws.arrHeadingRad, rotDir: ws.arrRotDir, actualH: headingAtMovingS(w - 1, segStartS[w]), label: `Waypoint ${w + 1}` });
-    }
-    for (let ti = 0; ti < rawTargets.length; ti += 1) {
-      const tgt = rawTargets[ti];
-      if (!tgt || !Number.isFinite(tgt.deg)) continue;
-      let sReq: number, seg = segCount - 1;
-      if (tgt.anchor === "wp") {
-        const wIdx = Math.max(0, Math.min(segCount, Math.round(tgt.w ?? 0)));
-        if (tgt.t === undefined || tgt.t === null) { seg = wIdx >= segCount ? segCount - 1 : wIdx; sReq = segStartS[wIdx]; }
-        else { seg = Math.max(0, Math.min(segCount - 1, wIdx)); sReq = segStartS[seg] + movingSegLengthsM[seg] * Math.max(0, Math.min(1, tgt.t)); }
-      } else {
-        sReq = tgt.anchor === "dist" ? Math.max(0, Math.min(totalLenM, tgt.d ?? tgt.f * totalLenM)) : Math.max(0, Math.min(1, tgt.f)) * totalLenM;
-        for (let s = 0; s < segCount; s += 1) if (sReq <= segStartS[s + 1] + 1e-9 || s === segCount - 1) { seg = s; break; }
+    const epsS = 1e-4 * Math.max(1, movingSegLengthsM[seg]);
+    let owner = -1;
+    if (Math.abs(sReq - segStartS[seg]) <= epsS && seg > 0 && headingPlan.segTargetsActive[seg - 1]) owner = seg - 1;
+    else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && headingPlan.segTargetsActive[seg]) owner = seg;
+    else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && seg + 1 < segCount && headingPlan.segTargetsActive[seg + 1]) owner = seg + 1;
+    else if (headingPlan.segTargetsActive[seg]) owner = seg;
+    if (owner < 0) continue;
+    const rad = tgt.deg * DEG + rev, actualH = headingAtMovingS(owner, sReq), err = Math.abs(wrapRadians(actualH - rad));
+    if (err > 2.0 * DEG) return { valid: false, reason: `Rotation target #${ti + 1} (${tgt.deg.toFixed(1)} deg at s=${sReq.toFixed(3)} m) missed by ${(err * RAD_TO_DEG).toFixed(2)} deg on final trajectory.` };
+    certTargets.push({ coord: sReq, chainSegment: owner, rad, rotDir: tgt.rotationDirection, label: `Rotation target #${ti + 1}` });
+  }
+
+  const headingChains = buildMovingHeadingChains(headingPlan, segStartS, segStartS, certTargets, 1e-5);
+  for (const chain of headingChains) {
+    const dedup = chain.anchors;
+    if (dedup.length < 2) continue;
+    const actualAtChainS = (sQuery: number): number => {
+      if (sQuery <= segStartS[chain.startWp] + 1e-9) return headingAtMovingS(chain.startWp, segStartS[chain.startWp]);
+      for (let s = chain.startWp; s < chain.endWp; s += 1) {
+        if (sQuery <= segStartS[s + 1] + 1e-9 || s === chain.endWp - 1) return headingAtMovingS(s, sQuery);
       }
-      const epsS = 1e-4 * Math.max(1, movingSegLengthsM[seg]);
-      let owner = -1;
-      if (Math.abs(sReq - segStartS[seg]) <= epsS && seg > 0 && headingPlan.segTargetsActive[seg - 1]) owner = seg - 1;
-      else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && headingPlan.segTargetsActive[seg]) owner = seg;
-      else if (Math.abs(sReq - segStartS[seg + 1]) <= epsS && seg + 1 < segCount && headingPlan.segTargetsActive[seg + 1]) owner = seg + 1;
-      else if (headingPlan.segTargetsActive[seg]) owner = seg;
-      if (owner < cStart || owner >= wEnd) continue;
-
-      const rad = tgt.deg * DEG + rev, actualH = headingAtMovingS(owner, sReq), err = Math.abs(wrapRadians(actualH - rad));
-      if (err > 2.0 * DEG) return { valid: false, reason: `Rotation target #${ti + 1} (${tgt.deg.toFixed(1)} deg at s=${sReq.toFixed(3)} m) missed by ${(err * RAD_TO_DEG).toFixed(2)} deg on final trajectory.` };
-      anchors.push({ sM: sReq, rad, rotDir: tgt.rotationDirection, actualH, label: `Rotation target #${ti + 1}` });
-    }
-
-    anchors.sort((a, b) => a.sM - b.sM);
-    const dedup: FinalAnchor[] = [];
-    for (const a of anchors) {
-      if (dedup.length > 0 && Math.abs(a.sM - dedup[dedup.length - 1].sM) <= 1e-5) { if (!dedup[dedup.length - 1].rotDir && a.rotDir) dedup[dedup.length - 1].rotDir = a.rotDir; }
-      else dedup.push(a);
-    }
-    if (dedup.length >= 2) {
-      let expectedH = dedup[0].actualH;
-      const cIdx0 = movingWpIdx[cStart] ?? 0, cIdx1 = movingWpIdx[wEnd] ?? (movingSamples.length - 1);
-      for (let i = 1; i < dedup.length; i += 1) {
-        const prevA = dedup[i - 1], a = dedup[i];
-        const expectedDelta = movingTurnDelta(expectedH, a.rad, a.rotDir), actualDelta = a.actualH - prevA.actualH;
-        expectedH += expectedDelta;
-        if (a.rotDir !== "cw" && a.rotDir !== "ccw") continue;
-        if (Math.abs(actualDelta - expectedDelta) > 3.0 * DEG) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} took wrong branch (delta ${(actualDelta * RAD_TO_DEG).toFixed(1)} deg vs expected ${(expectedDelta * RAD_TO_DEG).toFixed(1)} deg).` };
-        if ((a.rotDir === "cw" && actualDelta >= -1e-4) || (a.rotDir === "ccw" && actualDelta <= 1e-4)) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} reversed direction.` };
-        const sign = a.rotDir === "ccw" ? 1 : -1;
-        let maxSignedH = Number.NEGATIVE_INFINITY;
-        for (let idx = cIdx0; idx <= cIdx1; idx += 1) {
-          const smp = movingSamples[idx];
-          if (smp.s < prevA.sM - 1e-5 || smp.s > a.sM + 1e-5) continue;
-          if (sign * smp.angularVelocityRadps < -0.025) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} reversed angular velocity at s=${smp.s.toFixed(3)} m.` };
-          const sh = sign * smp.headingRad;
-          if (maxSignedH !== Number.NEGATIVE_INFINITY && sh < maxSignedH - 0.35 * DEG) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} rotated backwards by ${((maxSignedH - sh) * RAD_TO_DEG).toFixed(2)} deg at s=${smp.s.toFixed(3)} m.` };
-          if (sh > maxSignedH) maxSignedH = sh;
-        }
+      return headingAtMovingS(chain.endWp - 1, sQuery);
+    };
+    const actuals = dedup.map((a) => actualAtChainS(a.coord));
+    let expectedH = actuals[0];
+    const cIdx0 = movingWpIdx[chain.startWp] ?? 0, cIdx1 = movingWpIdx[chain.endWp] ?? (movingSamples.length - 1);
+    for (let i = 1; i < dedup.length; i += 1) {
+      const prevA = dedup[i - 1], a = dedup[i];
+      if (!prevA.fixed) expectedH = actuals[i - 1];
+      if (!a.fixed) { expectedH = actuals[i]; continue; }
+      const expectedDelta = movingTurnDelta(expectedH, a.rad, a.rotDir), actualDelta = actuals[i] - actuals[i - 1];
+      expectedH += expectedDelta;
+      if (a.rotDir !== "cw" && a.rotDir !== "ccw") continue;
+      const sign = a.rotDir === "ccw" ? 1 : -1;
+      const nearZeroWrap = !prevA.fixed && Math.abs(wrapRadians(a.rad - actuals[i - 1])) <= 2.0 * DEG;
+      const branchOk = Math.abs(actualDelta - expectedDelta) <= 3.0 * DEG
+        || (nearZeroWrap && Math.abs(actualDelta - (expectedDelta + sign * 2 * Math.PI)) <= 3.0 * DEG);
+      if (!branchOk) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} took wrong branch (delta ${(actualDelta * RAD_TO_DEG).toFixed(1)} deg vs expected ${(expectedDelta * RAD_TO_DEG).toFixed(1)} deg).` };
+      if ((a.rotDir === "cw" && actualDelta >= -1e-4) || (a.rotDir === "ccw" && actualDelta <= 1e-4)) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} reversed direction.` };
+      let maxSignedH = Number.NEGATIVE_INFINITY;
+      for (let idx = cIdx0; idx <= cIdx1; idx += 1) {
+        const smp = movingSamples[idx];
+        if (smp.s < prevA.coord - 1e-5 || smp.s > a.coord + 1e-5) continue;
+        const atBreakDep = idx === cIdx0 && chain.startsAtHeadingBreak;
+        const hVal = atBreakDep ? (collocSamples[wpDepNode[chain.startWp]]?.h ?? smp.headingRad) : smp.headingRad;
+        const wVal = atBreakDep ? (collocSamples[wpDepNode[chain.startWp]]?.omega ?? 0) : smp.angularVelocityRadps;
+        if (sign * wVal < -0.025) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} reversed angular velocity at s=${smp.s.toFixed(3)} m.` };
+        const sh = sign * hVal;
+        if (maxSignedH !== Number.NEGATIVE_INFINITY && sh < maxSignedH - 0.35 * DEG) return { valid: false, reason: `Directed rotation (${a.rotDir}) to ${a.label} rotated backwards by ${((maxSignedH - sh) * RAD_TO_DEG).toFixed(2)} deg at s=${smp.s.toFixed(3)} m.` };
+        if (sh > maxSignedH) maxSignedH = sh;
       }
     }
-    cStart = wEnd;
   }
 
   for (let s = 0; s < segCount; s += 1) {

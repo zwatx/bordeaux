@@ -10,7 +10,7 @@ import {
   type DrawnSegmentPolyline,
   type PolylineProjection,
 } from "./geometry";
-import type { CompiledHeadingPlan } from "./heading";
+import { buildMovingHeadingChains, type ChainTargetInput, type CompiledHeadingPlan } from "./heading";
 import { condense5x5, createBorderedBandedWorkspace, solveBorderedBanded } from "./linearAlgebra";
 import { rotatedFootprintBoxClearanceInto, type ObstacleModel, type PolygonBoxClearance } from "./obstacles";
 import type { ResolvedPhysics } from "./physics";
@@ -200,75 +200,6 @@ export function runCoreSolve(
     }
   }
 
-  // Unwrap & pin authored heading anchors in exact traversal order per moving chain
-  if (headingPlan.waypoints[0].hasStationaryHeadingBreak && headingPlan.waypoints[0].arrFixHeading) {
-    X[6 * wpArrNode[0] + 2] = headingPlan.waypoints[0].arrHeadingRad;
-    fixed[6 * wpArrNode[0] + 2] = 1;
-  }
-  const directedOmegaCons: Array<{ k: number; sign: -1 | 1 }> = [];
-  const seenDirOmega = new Set<string>();
-  let cStartWp = 0;
-  for (let wEnd = 1; wEnd <= segCount; wEnd += 1) {
-    if (wEnd !== segCount && !headingPlan.waypoints[wEnd].hasStationaryHeadingBreak) continue;
-    const startNode = wpDepNode[cStartWp];
-    const endNode = wpArrNode[wEnd];
-    const anchorMap = new Map<number, { k: number; rad: number; rotDir?: "shortest" | "cw" | "ccw" }>();
-    const w0Spec = headingPlan.waypoints[cStartWp];
-    if (cStartWp === 0 && !w0Spec.hasStationaryHeadingBreak) {
-      if (w0Spec.arrFixHeading) anchorMap.set(startNode, { k: startNode, rad: w0Spec.arrHeadingRad });
-    } else if (w0Spec.hasStationaryHeadingBreak && w0Spec.depFixHeading) {
-      anchorMap.set(startNode, { k: startNode, rad: w0Spec.depHeadingRad });
-    }
-    for (let w = cStartWp + 1; w <= wEnd; w += 1) {
-      const wSpec = headingPlan.waypoints[w];
-      if (wSpec.arrFixHeading) anchorMap.set(wpArrNode[w], { k: wpArrNode[w], rad: wSpec.arrHeadingRad, rotDir: wSpec.arrRotDir });
-    }
-    for (const [k, tgt] of targetNodeHeadings.entries()) {
-      if (k < startNode || k > endNode) continue;
-      const existing = anchorMap.get(k);
-      if (existing) { if (!existing.rotDir && tgt.rotDir) existing.rotDir = tgt.rotDir; }
-      else anchorMap.set(k, { k, rad: tgt.rad, rotDir: tgt.rotDir });
-    }
-    const anchors = [...anchorMap.values()].sort((a, b) => a.k - b.k);
-    if (anchors.length > 0) {
-      const unwrapped = new Float64Array(anchors.length);
-      unwrapped[0] = anchors[0].rad;
-      X[6 * anchors[0].k + 2] = unwrapped[0];
-      fixed[6 * anchors[0].k + 2] = 1;
-      for (let i = 1; i < anchors.length; i += 1) {
-        const a = anchors[i];
-        unwrapped[i] = unwrapped[i - 1] + movingTurnDelta(unwrapped[i - 1], a.rad, a.rotDir);
-        X[6 * a.k + 2] = unwrapped[i];
-        fixed[6 * a.k + 2] = 1;
-        if (a.rotDir === "cw" || a.rotDir === "ccw") {
-          const sign: -1 | 1 = a.rotDir === "ccw" ? 1 : -1;
-          for (let k = anchors[i - 1].k; k <= a.k; k += 1) {
-            if (fixed[6 * k + 5]) continue;
-            const key = `${k}:${sign}`;
-            if (!seenDirOmega.has(key)) {
-              seenDirOmega.add(key);
-              directedOmegaCons.push({ k, sign });
-            }
-            if (sign * X[6 * k + 5] < 0) X[6 * k + 5] = 0;
-          }
-        }
-      }
-      const placeUnfixed = (kFrom: number, kTo: number, hA: number, hB: number) => {
-        const span = Math.max(1, kTo - kFrom);
-        for (let k = kFrom; k <= kTo; k += 1) {
-          if (fixed[6 * k + 2]) continue;
-          const interp = hA + ((hB - hA) * (k - kFrom)) / span;
-          if (!seedInit.Z || Math.abs(X[6 * k + 2] - interp) > Math.PI) X[6 * k + 2] = interp;
-        }
-      };
-      placeUnfixed(startNode, anchors[0].k - 1, unwrapped[0], unwrapped[0]);
-      for (let i = 0; i + 1 < anchors.length; i += 1) placeUnfixed(anchors[i].k + 1, anchors[i + 1].k - 1, unwrapped[i], unwrapped[i + 1]);
-      const lastA = anchors[anchors.length - 1];
-      placeUnfixed(lastA.k + 1, endNode, unwrapped[anchors.length - 1], unwrapped[anchors.length - 1]);
-    }
-    cStartWp = wEnd;
-  }
-
   // Non-zero endpoint velocity along drawn departure / arrival tangent
   const startTan = polylines[0].points[0];
   const lastPoly = polylines[segCount - 1].points;
@@ -288,7 +219,91 @@ export function runCoreSolve(
     fixed[6 * kN + 3] = 1; fixed[6 * kN + 4] = 1;
   }
 
-  // Tangent-segment unfixed heading & stopped-endpoint velocity alignment
+  // Seed unfixed tangent & lookAt segment headings smoothly so law-boundary anchors carry the incoming reference
+  const seedLawSegment = (s: number, refStart?: number) => {
+    const k0 = segStartNode[s], k1 = segEndNode[s];
+    const isTan = headingPlan.segTangent[s], la = headingPlan.segmentLaws[s].startsWith("lookAt:") ? rawWps[s].segmentLookAt : undefined;
+    if (!isTan && !la) return;
+    for (let k = k0; k <= k1; k += 1) {
+      if (fixed[6 * k + 2]) continue;
+      let dx = 0, dy = 0;
+      if (isTan) {
+        dx = X[6 * k + 3]; dy = X[6 * k + 4];
+        if (Math.hypot(dx, dy) < 1e-3) {
+          if (k < k1) { dx = X[6 * (k + 1)] - X[6 * k]; dy = X[6 * (k + 1) + 1] - X[6 * k + 1]; }
+          else if (k > k0) { dx = X[6 * k] - X[6 * (k - 1)]; dy = X[6 * k + 1] - X[6 * (k - 1) + 1]; }
+        }
+      } else if (la) {
+        dx = la.x - X[6 * k]; dy = la.y - X[6 * k + 1];
+      }
+      if (Math.hypot(dx, dy) > 1e-6) {
+        const desired = Math.atan2(dy, dx) + headingPlan.revRad;
+        const hasContPrev = k > k0 || (s > 0 && k === k0 && segStartNode[s] === segEndNode[s - 1]);
+        const ref = k === k0 && refStart !== undefined ? refStart : (hasContPrev ? X[6 * (k - 1) + 2] : X[6 * k + 2]);
+        X[6 * k + 2] = ref + wrapRadians(desired - ref);
+      }
+    }
+  };
+  if (!seedInit.Z) for (let s = 0; s < segCount; s += 1) seedLawSegment(s);
+
+  // Unwrap & pin authored heading anchors via the shared moving-heading chain builder
+  if (headingPlan.waypoints[0].hasStationaryHeadingBreak && headingPlan.waypoints[0].arrFixHeading) {
+    X[6 * wpArrNode[0] + 2] = headingPlan.waypoints[0].arrHeadingRad;
+    fixed[6 * wpArrNode[0] + 2] = 1;
+  }
+  const nlpTargets: ChainTargetInput[] = [];
+  for (const [k, tgt] of targetNodeHeadings.entries()) {
+    nlpTargets.push({ coord: k, chainSegment: nodeSeg[k], rad: tgt.rad, rotDir: tgt.rotDir, label: `Target@${k}` });
+  }
+  const directedOmegaCons: Array<{ k: number; sign: -1 | 1 }> = [];
+  const seenDirOmega = new Set<string>();
+  const headingChains = buildMovingHeadingChains(headingPlan, wpDepNode, wpArrNode, nlpTargets, 0);
+  for (const chain of headingChains) {
+    const startNode = wpDepNode[chain.startWp], endNode = wpArrNode[chain.endWp], anchors = chain.anchors;
+    if (anchors.length === 0) continue;
+    const unwrapped = new Float64Array(anchors.length);
+    for (let i = 0; i < anchors.length; i += 1) {
+      const a = anchors[i];
+      if (!a.fixed) {
+        if (i > 0 && !seedInit.Z && a.incomingSegment >= 0) {
+          let ref: number | undefined = unwrapped[i - 1];
+          for (let s = Math.max(chain.startWp, nodeSeg[anchors[i - 1].coord]); s <= a.incomingSegment; s += 1) {
+            if (!headingPlan.segTangent[s] && !headingPlan.segmentLaws[s].startsWith("lookAt:")) continue;
+            seedLawSegment(s, ref);
+            ref = undefined;
+          }
+        }
+        unwrapped[i] = X[6 * a.coord + 2];
+        continue;
+      }
+      unwrapped[i] = i === 0 ? a.rad : unwrapped[i - 1] + movingTurnDelta(unwrapped[i - 1], a.rad, a.rotDir);
+      X[6 * a.coord + 2] = unwrapped[i];
+      fixed[6 * a.coord + 2] = 1;
+      if (i > 0 && (a.rotDir === "cw" || a.rotDir === "ccw")) {
+        const sign: -1 | 1 = a.rotDir === "ccw" ? 1 : -1;
+        for (let k = anchors[i - 1].coord; k <= a.coord; k += 1) {
+          if (fixed[6 * k + 5]) continue;
+          const key = `${k}:${sign}`;
+          if (!seenDirOmega.has(key)) { seenDirOmega.add(key); directedOmegaCons.push({ k, sign }); }
+          if (sign * X[6 * k + 5] < 0) X[6 * k + 5] = 0;
+        }
+      }
+    }
+    const placeUnfixed = (kFrom: number, kTo: number, hA: number, hB: number) => {
+      const span = Math.max(1, kTo - kFrom);
+      for (let k = kFrom; k <= kTo; k += 1) {
+        const seg = nodeSeg[k];
+        if (fixed[6 * k + 2] || (!headingPlan.segTargetsActive[seg] && !headingPlan.segManualActive[seg])) continue;
+        const interp = hA + ((hB - hA) * (k - kFrom)) / span;
+        if (!seedInit.Z || Math.abs(X[6 * k + 2] - interp) > Math.PI) X[6 * k + 2] = interp;
+      }
+    };
+    placeUnfixed(startNode, anchors[0].coord - 1, unwrapped[0], unwrapped[0]);
+    for (let i = 0; i + 1 < anchors.length; i += 1) placeUnfixed(anchors[i].coord + 1, anchors[i + 1].coord - 1, unwrapped[i], unwrapped[i + 1]);
+    placeUnfixed(anchors[anchors.length - 1].coord + 1, endNode, unwrapped[anchors.length - 1], unwrapped[anchors.length - 1]);
+  }
+
+  // Tangent-segment stopped-endpoint velocity alignment and unwrapped re-alignment
   const isNodeStopped = (k: number) =>
     Boolean(fixed[6 * k + 3] && fixed[6 * k + 4] && X[6 * k + 3] === 0 && X[6 * k + 4] === 0);
   for (let s = 0; s < segCount; s += 1) {
@@ -306,20 +321,7 @@ export function runCoreSolve(
         }
       }
     }
-    for (let k = k0; k <= k1; k += 1) {
-      if (fixed[6 * k + 2]) continue;
-      let dx = X[6 * k + 3], dy = X[6 * k + 4];
-      if (Math.hypot(dx, dy) < 1e-3) {
-        if (k < k1) { dx = X[6 * (k + 1)] - X[6 * k]; dy = X[6 * (k + 1) + 1] - X[6 * k + 1]; }
-        else if (k > k0) { dx = X[6 * k] - X[6 * (k - 1)]; dy = X[6 * k + 1] - X[6 * (k - 1) + 1]; }
-      }
-      if (Math.hypot(dx, dy) > 1e-6) {
-        const desired = Math.atan2(dy, dx) + headingPlan.revRad;
-        const hasContPrev = k > k0 || (s > 0 && k === k0 && segStartNode[s] === segEndNode[s - 1]);
-        const ref = hasContPrev ? X[6 * (k - 1) + 2] : X[6 * k + 2];
-        X[6 * k + 2] = ref + wrapRadians(desired - ref);
-      }
-    }
+    seedLawSegment(s);
   }
 
   // 2) Drawn lane, chord lane, and soft drawing preference setup
