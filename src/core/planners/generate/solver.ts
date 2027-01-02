@@ -19,6 +19,7 @@ import {
   computeTrackingRisk,
   evaluateJerkDiagnostics,
   finalizeCertifiedCandidate,
+  normalizeMovingRangesInput,
   toGenerateSamples,
   type CertifiedTrajectoryOutput,
 } from "./certify";
@@ -456,17 +457,6 @@ function qualifyNormalIncumbent(
         }
       }
     }
-    if (validateOptimizedTrajectory(phys.physInput, samples, { angularKinematics: "sample", exportedTurns: true }).violations.length > 0) return fail;
-    if (!evaluateJerkDiagnostics(pathDoc, normalTraj).valid) return fail;
-
-    const plannedRobot = planningRobotForPath(robot, pathDoc);
-    const canonical = buildCanonicalPathState(phys.physInput.path, samples);
-    const tangents = canonical.points.map((p) => p.tangentRad);
-    const normalGenSamples = toGenerateSamples(samples, tangents);
-    const dense = densifyRobotSamples(samples, tangents, canonical.points.map((p) => p.curvatureInvM));
-    const forces = buildModuleForces(plannedRobot, dense.samples, dense.travelHeadings, dense.curvatures);
-    if (!checkElectricalBus(plannedRobot, toGenerateSamples(dense.samples, dense.travelHeadings), forces, phys.modRobot).valid) return fail;
-
     const segCount = pathDoc.waypoints.length - 1;
     const wpActionEnd = new Array<number>(segCount + 1), wpArrOrWaitEnd = new Array<number>(segCount + 1);
     for (let w = 0; w <= segCount; w += 1) {
@@ -480,6 +470,22 @@ function qualifyNormalIncumbent(
       }
       wpArrOrWaitEnd[w] = pathDoc.waypoints[w]?.turnInPlace || pathDoc.waypoints[w]?.jiggle ? arr : wpActionEnd[w];
     }
+    let movingDistM = 0;
+    for (let s = 0; s < segCount; s += 1) {
+      movingDistM += Math.max(0, (samples[wpIdx[s + 1]]?.s ?? 0) - (samples[wpActionEnd[s]]?.s ?? 0));
+    }
+    const { validationInput } = normalizeMovingRangesInput(phys.physInput, samples, movingDistM, wpIdx);
+    if (validateOptimizedTrajectory(validationInput, samples, { angularKinematics: "sample", exportedTurns: true }).violations.length > 0) return fail;
+    if (!evaluateJerkDiagnostics(pathDoc, normalTraj).valid) return fail;
+
+    const plannedRobot = planningRobotForPath(robot, pathDoc);
+    const canonical = buildCanonicalPathState(phys.physInput.path, samples);
+    const tangents = canonical.points.map((p) => p.tangentRad);
+    const normalGenSamples = toGenerateSamples(samples, tangents);
+    const dense = densifyRobotSamples(samples, tangents, canonical.points.map((p) => p.curvatureInvM));
+    const forces = buildModuleForces(plannedRobot, dense.samples, dense.travelHeadings, dense.curvatures);
+    if (!checkElectricalBus(plannedRobot, toGenerateSamples(dense.samples, dense.travelHeadings), forces, phys.modRobot).valid) return fail;
+
     const segStartN = wpActionEnd.slice(0, segCount), segEndN = wpIdx.slice(1, segCount + 1);
     for (const sr of chordLaneRules) {
       if (certifyChordLaneContinuous(normalGenSamples, segStartN, segEndN, samples, wpIdx, wpActionEnd, pathDoc.waypoints, sr) > monotoneZeroTol(sr.maxDistanceM, 1e-5)) return fail;
@@ -776,6 +782,7 @@ export function generateTrajectory(input: GenerateInput): GenerateResult {
       if (!cert.exportedForcesValid) return { ok: false, failureKind: "validation-failed", reason: "Exported BDX module forces failed finiteness or shared-bus electrical check (predictBus)." };
       if (phys.hasLoadTransfer && cert.minWheelLoadFrac < 0.03) return { ok: false, failureKind: "validation-failed", reason: `Full-contact wheel load check failed (minimum wheel load fraction ${(cert.minWheelLoadFrac * 100).toFixed(2)}% < 3.0%).` };
     }
+    if (!cert.kinematicValid) return { ok: false, failureKind: "validation-failed", reason: cert.kinematicReason ?? "Exported pose kinematics disagreed with reported values or exceeded limits." };
     if (!cert.subdivisionValid) return { ok: false, failureKind: "validation-failed", reason: cert.subdivisionError ?? "Export subdivision check failed." };
     return { ok: true };
   };

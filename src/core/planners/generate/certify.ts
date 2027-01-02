@@ -20,6 +20,7 @@ import { evaluateDrivetrainForces, evaluateDrivetrainKinematics } from "../drive
 import { spansOverLookAtPoint } from "../headingTransitions";
 import { addJerkDiagnostics } from "../jerkDiagnostics";
 import { buildCanonicalPathState } from "../pathState";
+import { effectiveRanges, type EffectiveRange } from "../rotationPriority";
 import { routeSafetyIssue } from "../routeSafety";
 import { validateOptimizedTrajectory, type TrajectoryValidationResult } from "../trajectoryValidation";
 import {
@@ -110,6 +111,8 @@ export interface CertifiedTrajectoryOutput {
   obstacleWitness?: ObstacleCollisionWitness;
   headingTargetsValid: boolean;
   headingTargetsReason?: string;
+  kinematicValid: boolean;
+  kinematicReason?: string;
   subdivisionValid: boolean;
   subdivisionError?: string;
   trackingRisk: GenerateTrackingRisk;
@@ -237,15 +240,16 @@ function buildPreActionDenseTrajectory(
       const zOff = 5 * e;
       const z0 = Z[zOff] * invScale2, z1 = Z[zOff + 1] * invScale2, z2 = Z[zOff + 2] * invScale2, z3 = Z[zOff + 3] * invScale2, z4 = Z[zOff + 4] * invScale2;
       const sub = subs[e], dtSub = dt / sub, skipJ0 = e === eFirst && depHasBreak;
+      const rx = (X[b1] - x0) - 0.5 * (vx0 + vx1) * dt, ry = (X[b1 + 1] - y0) - 0.5 * (vy0 + vy1) * dt, rh = (X[b1 + 2] - h0) - 0.5 * (w0 + w1) * dt;
       if (e === eFirst && !depHasBreak) denseWpNode[s] = denseBdx.length;
 
       for (let j = 0; j < sub; j += 1) {
-        const u = j * dtSub, uMid = u + 0.5 * dtSub, uNext = u + dtSub;
+        const u = j * dtSub, uMid = u + 0.5 * dtSub, uNext = u + dtSub, uFrac = j / sub;
         const vxC = vx0 + ax * u, vyC = vy0 + ay * u, vC = Math.hypot(vxC, vyC);
         const stepS = (dtSub / 6) * (vC + 4 * Math.hypot(vx0 + ax * uMid, vy0 + ay * uMid) + Math.hypot(vx0 + ax * uNext, vy0 + ay * uNext));
         if (j === 0 && skipJ0) { sAcc += stepS; continue; }
-        const tC = tAcc + u, xC = x0 + vx0 * u + 0.5 * ax * u * u, yC = y0 + vy0 * u + 0.5 * ay * u * u;
-        const hC = h0 + w0 * u + 0.5 * alpha * u * u, wC = w0 + alpha * u;
+        const tC = tAcc + u, xC = x0 + vx0 * u + 0.5 * ax * u * u + rx * uFrac, yC = y0 + vy0 * u + 0.5 * ay * u * u + ry * uFrac;
+        const hC = h0 + w0 * u + 0.5 * alpha * u * u + rh * uFrac, wC = w0 + alpha * u;
         const aTanC = vC > 1e-4 ? (vxC * ax + vyC * ay) / vC : Math.hypot(ax, ay);
         const curvC = vC > 1e-3 ? (vxC * ay - vyC * ax) / (vC * vC * vC) : 0;
 
@@ -440,6 +444,140 @@ export function certifyAimRulesContinuous(
     }
     return worstRad * RAD_TO_DEG;
   });
+}
+
+/** Normalize all ConstraintRanges (`dist`, `wp`, `param`) into moving-distance `param` spans. */
+export function normalizeMovingRangesInput(
+  physInput: ResolvedPhysics["physInput"], samples: readonly TrajectorySample[], movingDistanceM: number, wpIndices: readonly number[],
+): { effRanges: EffectiveRange[]; validationInput: ResolvedPhysics["physInput"] } {
+  const effRanges = effectiveRanges(physInput.path, samples, movingDistanceM, wpIndices);
+  if (effRanges.length === 0) return { effRanges, validationInput: physInput };
+  return {
+    effRanges,
+    validationInput: {
+      ...physInput,
+      path: { ...physInput.path, ranges: effRanges.map((rg) => ({ ...rg, anchor: "param" as const, f0: rg.start, f1: rg.end, d0: undefined, d1: undefined, w0: undefined, t0: undefined, w1: undefined, t1: undefined })) },
+    },
+  };
+}
+
+/** Independently verify distance, speed, acceleration, and limits directly from exported poses and timestamps. */
+export function certifyExportedKinematics(
+  samples: readonly TrajectorySample[], wpArrivalIndices: readonly number[], wpActionEndIndices: readonly number[],
+  phys: ResolvedPhysics, plannedRobot: RobotConfig, effRanges: readonly EffectiveRange[],
+): { valid: boolean; reason?: string } {
+  const n = samples.length;
+  if (n < 2) return { valid: false, reason: "Exported trajectory has fewer than 2 samples." };
+  for (let i = 0; i < n; i += 1) {
+    const q = samples[i];
+    if (!Number.isFinite(q.t) || !Number.isFinite(q.x) || !Number.isFinite(q.y) || !Number.isFinite(q.s)
+      || !Number.isFinite(q.f) || !Number.isFinite(q.headingRad) || !Number.isFinite(q.velocityMps)
+      || !Number.isFinite(q.accelerationMps2) || !Number.isFinite(q.angularVelocityRadps)) {
+      return { valid: false, reason: `Non-finite exported sample at index ${i}.` };
+    }
+  }
+  const isBdx = phys.physicsMode === "bordeaux", rc = phys.physInput.path.constraints;
+  const baseV = isBdx ? Math.min(rc.maxVel, plannedRobot.maxSpeed) : phys.vMax, baseW = isBdx ? rc.maxAngVel * DEG : phys.wLim;
+  const baseAcc = isBdx ? rc.maxAccel : phys.aLim, baseDec = isBdx ? (rc.maxDecel ?? rc.maxAccel) : phys.aLim;
+  const baseCent = isBdx ? (rc.maxCentripetalAccel ?? rc.maxAccel) : phys.aLim;
+  const baseAngAcc = isBdx ? rc.maxAngAccel * DEG : phys.alphaLim, baseAngDec = isBdx ? (rc.maxAngDecel ?? rc.maxAngAccel) * DEG : phys.alphaLim;
+  const overlaps = (rg: EffectiveRange, fLo: number, fHi: number) =>
+    fHi - fLo > 1e-9 ? Math.min(fHi, rg.end) - Math.max(fLo, rg.start) > 1e-9 : (fLo >= rg.start - 1e-9 && fLo <= rg.end + 1e-9);
+  const accTol = (L: number) => Math.max(0.25, 0.08 * L);
+
+  let totalChord = 0, totalRep = 0, totalExcess = 0, totalAbsDh = 0, totalHeadErr = 0;
+  let hasPrev = false, pDt = 0, pVx = 0, pVy = 0, pV = 0, pW = 0, pVRep = 0, pWRep = 0, pFLo = 0, pFHi = 0;
+  for (let i = 1; i < n; i += 1) {
+    const a = samples[i - 1], b = samples[i], dt = b.t - a.t;
+    const dx = b.x - a.x, dy = b.y - a.y, dh = b.headingRad - a.headingRad, dsChord = Math.hypot(dx, dy), dsRep = b.s - a.s;
+    if (dt < -1e-9) return { valid: false, reason: `Exported timestamp moved backward at sample ${i}.` };
+    if (dt <= 1e-9) {
+      if (dsChord > 1e-6 || Math.abs(dh) > 1e-5 || Math.abs(dsRep) > 1e-6) return { valid: false, reason: `Non-zero motion across zero-duration step at sample ${i}.` };
+      hasPrev = false; continue;
+    }
+    if (dsRep < -1e-7 || dsChord - dsRep > Math.max(2e-4, 0.015 * dsRep) || dsRep - dsChord > Math.max(5e-4, 0.04 * dsRep)) {
+      return { valid: false, reason: `Exported position step (${dsChord.toFixed(5)} m) disagrees with reported distance (${dsRep.toFixed(5)} m) at sample ${i}.` };
+    }
+    totalChord += dsChord; totalRep += dsRep;
+    if (dsChord > dsRep) totalExcess += dsChord - dsRep;
+
+    const vx = dx / dt, vy = dy / dt, vChord = dsChord / dt, wChord = dh / dt;
+    const vRep = 0.5 * (a.velocityMps + b.velocityMps), wRep = 0.5 * (a.angularVelocityRadps + b.angularVelocityRadps);
+    totalAbsDh += Math.abs(dh); totalHeadErr += Math.abs(dh - wRep * dt);
+    if (vChord - vRep > Math.max(0.035, 0.03 * Math.max(vChord, vRep)) || vRep - vChord > Math.max(0.05, 0.06 * Math.max(vChord, vRep))) {
+      return { valid: false, reason: `Position-derived speed (${vChord.toFixed(3)} m/s) disagrees with reported speed (${vRep.toFixed(3)} m/s) at sample ${i}.` };
+    }
+    if (Math.abs(wChord - wRep) > Math.max(0.08, 0.06 * Math.max(Math.abs(wChord), Math.abs(wRep)))) {
+      return { valid: false, reason: `Pose-derived angular rate (${(wChord * RAD_TO_DEG).toFixed(1)} deg/s) disagrees with reported rate (${(wRep * RAD_TO_DEG).toFixed(1)} deg/s) at sample ${i}.` };
+    }
+    const fLo = Math.min(a.f, b.f), fHi = Math.max(a.f, b.f);
+    let vLim = baseV, wLim = baseW;
+    if (isBdx) {
+      for (const rg of effRanges) {
+        if (!overlaps(rg, fLo, fHi)) continue;
+        if (rg.maxVel !== undefined && rg.maxVel > 0) vLim = Math.min(vLim, rg.maxVel);
+        if (rg.maxAngVel !== undefined && rg.maxAngVel > 0) wLim = Math.min(wLim, rg.maxAngVel * DEG);
+      }
+      const hMid = 0.5 * (a.headingRad + b.headingRad), co = Math.cos(hMid), sn = Math.sin(hMid);
+      const vxR = co * vx + sn * vy, vyR = -sn * vx + co * vy, mCap = plannedRobot.maxSpeed + Math.max(0.03, 0.02 * plannedRobot.maxSpeed);
+      for (let m = 0; m < 4; m += 1) {
+        const ms = Math.hypot(vxR - wChord * phys.modRobot[m][1], vyR + wChord * phys.modRobot[m][0]);
+        if (ms > mCap) return { valid: false, reason: `Pose-derived module speed (${ms.toFixed(3)} m/s) exceeds robot limit (${plannedRobot.maxSpeed.toFixed(3)} m/s) at sample ${i}.` };
+      }
+      if (Math.abs(wChord) > wLim + Math.max(0.05, 0.02 * wLim)) return { valid: false, reason: `Pose-derived angular rate (${(Math.abs(wChord) * RAD_TO_DEG).toFixed(1)} deg/s) exceeds limit at sample ${i}.` };
+    }
+    if (vChord > vLim + Math.max(0.02, 0.015 * vLim)) return { valid: false, reason: `Position-derived speed (${vChord.toFixed(3)} m/s) exceeds limit (${vLim.toFixed(3)} m/s) at sample ${i}.` };
+
+    if (hasPrev) {
+      const dtMid = 0.5 * (pDt + dt), ax = (vx - pVx) / dtMid, ay = (vy - pVy) / dtMid, aMag = Math.hypot(ax, ay);
+      const aTan = (vChord - pV) / dtMid, aRepV = (vRep - pVRep) / dtMid, alpha = (wChord - pW) / dtMid, alphaRepW = (wRep - pWRep) / dtMid;
+      if (Math.abs(aTan - aRepV) > Math.max(0.6, 0.012 / dtMid, 0.12 * Math.max(Math.abs(aTan), Math.abs(aRepV), 1.0))) {
+        return { valid: false, reason: `Position-derived acceleration (${aTan.toFixed(2)} m/s^2) disagrees with reported rate (${aRepV.toFixed(2)} m/s^2) at sample ${i - 1}.` };
+      }
+      if (Math.abs(alpha - alphaRepW) > Math.max(0.9, 0.025 / dtMid, 0.15 * Math.max(Math.abs(alpha), Math.abs(alphaRepW), 1.0))) {
+        return { valid: false, reason: `Pose-derived angular acceleration (${(alpha * RAD_TO_DEG).toFixed(1)} deg/s^2) disagrees with reported rate at sample ${i - 1}.` };
+      }
+      if (isBdx) {
+        let aAccLim = baseAcc, aDecLim = baseDec, aAngAccLim = baseAngAcc, aAngDecLim = baseAngDec;
+        for (const rg of effRanges) {
+          if (!(overlaps(rg, pFLo, pFHi) && overlaps(rg, fLo, fHi))) continue;
+          if (rg.maxAccel !== undefined && rg.maxAccel > 0) aAccLim = Math.min(aAccLim, rg.maxAccel);
+          if (rg.maxDecel !== undefined && rg.maxDecel > 0) aDecLim = Math.min(aDecLim, rg.maxDecel);
+          if (rg.maxAngAccel !== undefined && rg.maxAngAccel > 0) { aAngAccLim = Math.min(aAngAccLim, rg.maxAngAccel * DEG); aAngDecLim = Math.min(aAngDecLim, rg.maxAngAccel * DEG); }
+        }
+        const vmx = 0.5 * (pVx + vx), vmy = 0.5 * (pVy + vy), vm = Math.hypot(vmx, vmy);
+        if (aTan > aAccLim + accTol(aAccLim)) return { valid: false, reason: `Position-derived acceleration (${aTan.toFixed(2)} m/s^2) exceeds limit (${aAccLim.toFixed(2)} m/s^2) at sample ${i - 1}.` };
+        if (-aTan > aDecLim + accTol(aDecLim)) return { valid: false, reason: `Position-derived deceleration (${(-aTan).toFixed(2)} m/s^2) exceeds limit (${aDecLim.toFixed(2)} m/s^2) at sample ${i - 1}.` };
+        if (vm > 0.05 ? Math.abs(vmx * ay - vmy * ax) / vm > baseCent + accTol(baseCent) : aMag > Math.max(aAccLim, aDecLim) + accTol(Math.max(aAccLim, aDecLim))) {
+          return { valid: false, reason: `Position-derived lateral/chassis acceleration exceeds limit at sample ${i - 1}.` };
+        }
+        const aAngLim = Math.abs(wChord) >= Math.abs(pW) ? aAngAccLim : aAngDecLim;
+        if (Math.abs(alpha) > aAngLim + Math.max(0.6, 0.12 * aAngLim)) return { valid: false, reason: `Pose-derived angular acceleration exceeds limit at sample ${i - 1}.` };
+      } else if (aMag > 1.25 * baseAcc + 0.5) {
+        return { valid: false, reason: `Position-derived acceleration (${aMag.toFixed(2)} m/s^2) exceeds drivetrain limit (${baseAcc.toFixed(2)} m/s^2) at sample ${i - 1}.` };
+      }
+    }
+    hasPrev = true; pDt = dt; pVx = vx; pVy = vy; pV = vChord; pW = wChord; pVRep = vRep; pWRep = wRep; pFLo = fLo; pFHi = fHi;
+  }
+
+  const totalRef = Math.max(totalChord, totalRep);
+  if (totalExcess > Math.min(1e-3, Math.max(3e-5, 0.01 * totalRef)) || Math.abs(totalChord - totalRep) > Math.max(5e-5, 0.015 * totalRef)) {
+    return { valid: false, reason: `Position-derived distance (${totalChord.toFixed(4)} m) disagrees with reported distance (${totalRep.toFixed(4)} m; excess ${(totalExcess * 1000).toFixed(2)} mm).` };
+  }
+  if (totalHeadErr > Math.max(1.5 * DEG, 0.03 * totalAbsDh)) return { valid: false, reason: `Accumulated heading-rate integration drift (${(totalHeadErr * RAD_TO_DEG).toFixed(2)} deg) exceeds tolerance.` };
+  for (let s = 0; s + 1 < wpArrivalIndices.length; s += 1) {
+    const i0 = wpActionEndIndices[s] ?? 0, i1 = wpArrivalIndices[s + 1] ?? (n - 1);
+    let legChord = 0, legRep = 0, legExcess = 0;
+    for (let i = i0 + 1; i <= i1 && i < n; i += 1) {
+      const ds = Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y), dr = samples[i].s - samples[i - 1].s;
+      legChord += ds; legRep += dr; if (ds > dr) legExcess += ds - dr;
+    }
+    const legRef = Math.max(legChord, legRep);
+    if (legExcess > Math.min(5e-4, Math.max(3e-5, 0.01 * legRef)) || Math.abs(legChord - legRep) > Math.max(5e-5, 0.02 * legRef)) {
+      return { valid: false, reason: `Segment ${s + 1} position distance (${legChord.toFixed(4)} m) disagrees with reported distance (${legRep.toFixed(4)} m).` };
+    }
+  }
+  return { valid: true };
 }
 
 /** Independently certify all active RotationTargets, directed `cw`/`ccw` monotonicity, and moving tangent alignment. */
@@ -689,6 +827,7 @@ export function certifyGeneratedTrajectory(
   type RunCertResult = {
     built: ReturnType<typeof buildPreActionDenseTrajectory>;
     stat: ReturnType<typeof applyGenerateStationaryActions>;
+    effRanges: EffectiveRange[];
     val: TrajectoryValidationResult;
     jerk: GenerateJerkDiagnostics;
     resultWithJerk: PlannerResult;
@@ -699,14 +838,15 @@ export function certifyGeneratedTrajectory(
     const built = buildPreActionDenseTrajectory(X, T, Z, mesh, headingPlan, phys, pathDoc, scale);
     const stat = applyGenerateStationaryActions(pathDoc, built.bordeauxSamples, built.waypointSampleIndices, plannedRobot, phys, wpDepartureHeadings);
     const minWheelLoadFrac = Math.min(built.minWheelLoadFrac, stat.minJiggleWheelLoadFrac);
+    const { effRanges, validationInput } = normalizeMovingRangesInput(phys.physInput, built.bordeauxSamples, stat.movingDistanceM, built.waypointSampleIndices);
     const val: TrajectoryValidationResult = phys.physicsMode !== "bordeaux"
       ? { violations: [], refinableIntervals: [], activeConstraints: [], checkedPoints: 0, angularValidationSkipped: false }
-      : validateOptimizedTrajectory(phys.physInput, stat.plannerResult.samples, { angularKinematics: "sample", exportedTurns: true });
+      : validateOptimizedTrajectory(validationInput, stat.plannerResult.samples, { angularKinematics: "sample", exportedTurns: true });
     const { jerk, resultWithJerk } = phys.physicsMode === "bordeaux"
       ? evaluateJerkWithDiag(pathDoc, stat.plannerResult)
       : { jerk: { valid: true, maxLinearJerkMps3: 0, maxAngularJerkDegps3: 0, messages: [] }, resultWithJerk: stat.plannerResult };
     const preOk = val.violations.length === 0 && jerk.valid && (!phys.hasLoadTransfer || minWheelLoadFrac >= 0.03);
-    return { built, stat, val, jerk, resultWithJerk, minWheelLoadFrac, exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples) };
+    return { built, stat, effRanges, val, jerk, resultWithJerk, minWheelLoadFrac, exp: deferExportOnFail && !preOk ? null : evaluateExported(stat.plannerResult.samples, built.samples) };
   };
   const needsPolish = (r: RunCertResult) =>
     phys.physicsMode === "bordeaux" && !r.stat.errorMessage
@@ -732,7 +872,7 @@ export function certifyGeneratedTrajectory(
     }
   }
 
-  const { built, stat, val, jerk, resultWithJerk, minWheelLoadFrac } = cur;
+  const { built, stat, effRanges, val, jerk, resultWithJerk, minWheelLoadFrac } = cur;
   const exp = cur.exp ?? evaluateExported(stat.plannerResult.samples, built.samples);
   const finalBordeauxSamples = stat.plannerResult.samples, segCount = mesh.segCount;
   const { finalSamples, exportedTangents, exportedModuleForces, subdivisionValid, subdivisionError, exportedForcesValid } = exp;
@@ -857,6 +997,7 @@ export function certifyGeneratedTrajectory(
   const partRuleMaxDistM = certifyPartRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, pointRules);
   const aimRuleMaxErrDeg = certifyAimRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, wpActionEndIndices, movingSegStartIdx, movingSegEndIdx, aimRules);
   const headingTargetCheck = certifyHeadingTargetsAndBranches(pathDoc, headingPlan, built.collocSamples, mesh.wpDepNode, built.bordeauxSamples, built.waypointSampleIndices, built.movingSegLengthsM, finalBordeauxSamples, exportedTangents, movingSegStartIdx, movingSegEndIdx);
+  const kinematicCheck = certifyExportedKinematics(finalBordeauxSamples, wpArrivalIndices, wpActionEndIndices, phys, plannedRobot, effRanges);
 
   return {
     collocSamples: built.collocSamples, samples: finalSamples, bordeauxSamples: finalBordeauxSamples,
@@ -870,6 +1011,7 @@ export function certifyGeneratedTrajectory(
     jerkDiagnostics: jerk, minWheelLoadFrac, electricalValid: elecRes.valid, electricalEvaluated: elecRes.evaluated,
     exportedForcesValid, routeSafetyValid, routeSafetyInconclusive, routeSafetyCheckedFull, routeSafetyMessage, obstacleWitness,
     headingTargetsValid: headingTargetCheck.valid, headingTargetsReason: headingTargetCheck.reason,
+    kinematicValid: kinematicCheck.valid, kinematicReason: kinematicCheck.reason,
     subdivisionValid, subdivisionError, trackingRisk: computeTrackingRisk(finalSamples, phys.latEdgeARef, phys.latEdgeThresh),
     plannerResult: resultWithJerk, exportedSegStartIdx, exportedSegEndIdx,
   };

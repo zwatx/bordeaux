@@ -310,7 +310,7 @@ export function applyGenerateStationaryActions(
     let turnTicks = 0, turnDur = 0;
     if (emitTurn) {
       const reqDur = minQuinticTurnDuration(delta, activeAngularLimits(effPath, arrival.f, w, movingDistanceM));
-      turnTicks = Math.max(1, Math.ceil(reqDur / period - EPS));
+      turnTicks = Math.max(Math.abs(delta) > 1e-3 ? 10 : 1, Math.ceil(reqDur / period - EPS));
       turnDur = Math.max(reqDur, turnTicks * period);
     }
 

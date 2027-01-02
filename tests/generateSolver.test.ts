@@ -17,6 +17,7 @@ import {
   type GenerateProgressEvent,
   type GenerateRule,
 } from "../src/core/planners/generate";
+import { certifyExportedKinematics, normalizeMovingRangesInput } from "../src/core/planners/generate/certify";
 import { footprintInscribedRadius, rotatedFootprintBoxClearance } from "../src/core/planners/generate/obstacles";
 import { resolvePhysics } from "../src/core/planners/generate/physics";
 import { computeJiggleMinWheelLoadFrac } from "../src/core/planners/generate/stationary";
@@ -2207,5 +2208,154 @@ describe("Generate production solver core (PR 1)", () => {
         }
       }
     }, 60_000);
+
+    it("R3-Finding 1: short paths and fine meshes maintain exact pose-derived speed, accel, and distance without accumulated drift", () => {
+      const robot = newRobot();
+      const verifyExportedMotion = (res: ReturnType<typeof generateTrajectory>, expectedDistM: number, label: string) => {
+        expect(res.ok, `${label}: ${res.reason ?? ""}`).toBe(true);
+        const s = res.bordeauxSamples;
+        expect(s.length).toBeGreaterThan(2);
+        let chordSum = 0, peakChordV = 0, peakRepV = 0;
+        for (let i = 1; i < s.length; i += 1) {
+          const dt = s[i].t - s[i - 1].t;
+          expect(dt, `${label}: dt`).toBeGreaterThanOrEqual(0);
+          const ds = Math.hypot(s[i].x - s[i - 1].x, s[i].y - s[i - 1].y);
+          chordSum += ds;
+          if (dt > 1e-9) {
+            const vc = ds / dt, vr = 0.5 * (s[i - 1].velocityMps + s[i].velocityMps);
+            peakChordV = Math.max(peakChordV, vc);
+            peakRepV = Math.max(peakRepV, vr);
+            expect(Math.abs(vc - vr), `${label}: i=${i} vc=${vc} vr=${vr}`).toBeLessThan(Math.max(0.04, 0.05 * Math.max(vc, vr)));
+          }
+        }
+        expect(Math.abs(chordSum - expectedDistM), `${label}: chordSum=${chordSum} vs ${expectedDistM}`).toBeLessThan(Math.max(1e-4, 0.015 * expectedDistM));
+        expect(Math.abs(chordSum - res.executedDistanceM), `${label}: chord vs executed`).toBeLessThan(Math.max(1e-4, 0.015 * expectedDistM));
+        expect(peakChordV, `${label}: peakChordV`).toBeGreaterThan(0.01);
+        expect(peakRepV, `${label}: peakRepV`).toBeGreaterThan(0.01);
+        expect(peakChordV, `${label}: within maxSpeed`).toBeLessThanOrEqual(robot.maxSpeed + 0.05);
+      };
+
+      // Very short paths (1 mm, 5 mm, 1 cm, 5 cm, 20 cm), intermediate, and fine meshes (50, 200, 600 ints)
+      const cases: Array<[number, number | undefined, "bordeaux" | "matched-choreo"]> = [
+        [0.001, undefined, "bordeaux"],
+        [0.005, undefined, "bordeaux"],
+        [0.01, undefined, "bordeaux"],
+        [0.05, undefined, "bordeaux"],
+        [0.2, 50, "bordeaux"],
+        [1.0, 200, "bordeaux"],
+        [1.0, 600, "bordeaux"],
+        [0.01, undefined, "matched-choreo"],
+        [1.0, 200, "matched-choreo"],
+      ];
+      for (const [dist, ints, physicsMode] of cases) {
+        const p = makePath(robot, [
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: dist, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ]);
+        const r = generateTrajectory({
+          path: p,
+          robot,
+          options: { physicsMode, obstacles: { enabled: false }, ...(ints !== undefined ? { intervalsPerSegment: ints } : {}) },
+        });
+        verifyExportedMotion(r, dist, `d=${dist} ints=${ints ?? "def"} mode=${physicsMode}`);
+      }
+
+      // Direct negative checks on certifyExportedKinematics: teleport, accumulated drift, and speed-limit breach
+      const basePath = makePath(robot, [
+        { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+      const baseRes = generateTrajectory({ path: basePath, robot, options: { obstacles: { enabled: false } } });
+      expect(baseRes.ok).toBe(true);
+      const phys = resolvePhysics(basePath, robot, "bordeaux", "balanced", false);
+      const { effRanges } = normalizeMovingRangesInput(phys.physInput, baseRes.bordeauxSamples, baseRes.movingDistanceM, baseRes.waypointSampleIndices);
+
+      // Zero-velocity teleport (1 cm across 10 steps in 5 ms)
+      const teleport = Array.from({ length: 11 }, (_, i) => ({
+        i, f: i / 10, s: 0, t: i * 0.0005, x: i * 0.001, y: 0,
+        headingRad: 0, curvatureInvM: 0, velocityMps: 0, accelerationMps2: 0, angularVelocityRadps: 0,
+      }));
+      expect(certifyExportedKinematics(teleport, [0, 10], [0, 10], phys, robot, effRanges).valid).toBe(false);
+
+      // Sub-tolerance per-interval drift (0.08 mm/step) accumulating to 8 mm across 100 intervals
+      const drift = Array.from({ length: 101 }, (_, i) => ({
+        i, f: i / 100, s: i * 0.01, t: i * 0.01, x: i * 0.01008, y: 0,
+        headingRad: 0, curvatureInvM: 0, velocityMps: 1.0, accelerationMps2: 0, angularVelocityRadps: 0,
+      }));
+      expect(certifyExportedKinematics(drift, [0, 100], [0, 100], phys, robot, effRanges).valid).toBe(false);
+
+      // Speed-limit breach derived from positions (6 m/s > robot.maxSpeed)
+      const fast = Array.from({ length: 21 }, (_, i) => ({
+        i, f: i / 20, s: i * 0.06, t: i * 0.01, x: i * 0.06, y: 0,
+        headingRad: 0, curvatureInvM: 0, velocityMps: 6.0, accelerationMps2: 0, angularVelocityRadps: 0,
+      }));
+      expect(certifyExportedKinematics(fast, [0, 20], [0, 20], phys, robot, effRanges).valid).toBe(false);
+    }, 60_000);
+
+    it("R3-Finding 2: distance-based slow zones use movingDistanceM consistently with start, middle, and end jiggles", () => {
+      const robot = newRobot();
+      const jig = { distanceM: 0.08, strokes: 2, startDeg: 90, stepDeg: 180, strokeTimeS: 0.25 };
+      const checkCase = (wps: Parameters<typeof buildWaypoints>[0], ranges: PathDoc["ranges"], label: string) => {
+        const p = makePath(robot, wps, { headingMode: "manual", ranges });
+        const r = generateTrajectory({ path: p, robot, options: { obstacles: { enabled: false } } });
+        expect(r.ok, `${label}: ${r.reason ?? ""}`).toBe(true);
+        expect(r.executedDistanceM).toBeGreaterThan(r.movingDistanceM + 0.25);
+        // Validate against movingDistanceM-normalized ranges (matching Bordeaux's sample.f definition)
+        const phys = resolvePhysics(p, robot, "bordeaux", "balanced", false);
+        const { validationInput } = normalizeMovingRangesInput(phys.physInput, r.bordeauxSamples, r.movingDistanceM, r.waypointSampleIndices);
+        const directVal = validateOptimizedTrajectory(validationInput, r.bordeauxSamples, { angularKinematics: "sample", exportedTurns: true });
+        expect(directVal.violations, `${label}: direct validation violations`).toEqual([]);
+        // Independently verify every sample inside each distance zone [d0, d1] of movingDistanceM
+        for (const rg of ranges) {
+          const f0 = (rg.d0 ?? 0) / r.movingDistanceM, f1 = (rg.d1 ?? r.movingDistanceM) / r.movingDistanceM;
+          for (let i = 1; i < r.bordeauxSamples.length; i += 1) {
+            const a = r.bordeauxSamples[i - 1], b = r.bordeauxSamples[i];
+            if (b.f < f0 + 1e-4 || a.f > f1 - 1e-4) continue;
+            if (rg.maxVel !== undefined) expect(b.velocityMps, `${label}: maxVel at f=${b.f}`).toBeLessThanOrEqual(rg.maxVel + 0.02);
+            if (rg.maxAccel !== undefined && b.t > a.t + 1e-6) {
+              const aStep = (b.velocityMps - a.velocityMps) / (b.t - a.t);
+              expect(aStep, `${label}: maxAccel at f=${b.f}`).toBeLessThanOrEqual(rg.maxAccel + 0.05);
+            }
+          }
+        }
+      };
+
+      // End jiggle (Astra #2 repro): dist accel zone [0, 0.3 m]
+      checkCase(
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+        ],
+        [{ anchor: "dist", d0: 0, d1: 0.3, f0: 0, f1: 0.1, maxAccel: 1.0 }],
+        "end-jiggle dist accel [0, 0.3]",
+      );
+
+      // Start jiggle: dist accel zone [0, 0.3 m] covers start jiggle & initial moving launch + dist vel zone [2.0, 3.0 m]
+      checkCase(
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ],
+        [
+          { anchor: "dist", d0: 0, d1: 0.3, f0: 0, f1: 0.1, maxAccel: 1.0 },
+          { anchor: "dist", d0: 2.0, d1: 3.0, f0: 0.67, f1: 1.0, maxVel: 1.2 },
+        ],
+        "start-jiggle dist accel [0,0.3] + vel [2,3]",
+      );
+
+      // Middle jiggle: dist accel zone [1.2, 1.8 m] spans interior jiggle at s=1.5 m, plus [2.2, 2.8 m] after it
+      checkCase(
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: jig },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ],
+        [
+          { anchor: "dist", d0: 1.2, d1: 1.8, f0: 0.4, f1: 0.6, maxAccel: 1.0 },
+          { anchor: "dist", d0: 2.2, d1: 2.8, f0: 0.73, f1: 0.93, maxVel: 1.1 },
+        ],
+        "middle-jiggle dist accel [1.2,1.8] + vel [2.2,2.8]",
+      );
+    }, 30_000);
   });
 });

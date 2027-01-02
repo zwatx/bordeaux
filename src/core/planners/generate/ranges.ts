@@ -208,7 +208,7 @@ export function buildCollocationMesh(
       let p1 = resolveAnchor(rg.anchor, rg.f1, rg.d1, rg.w1, rg.t1, segCount);
       const isDynamic = p0.isDynamic || p1.isDynamic;
       if (p0.sM > p1.sM) { const tmp = p0; p0 = p1; p1 = tmp; }
-      const padM = isDynamic && (rg.maxVel !== undefined || rg.maxAngVel !== undefined) ? 0.006 : 0;
+      const padM = isDynamic ? 0.006 : 0;
       const loc0 = padM > 0 ? locateS(p0.sM - padM) : p0;
       const loc1 = padM > 0 ? locateS(p1.sM + padM) : p1;
       resolvedRanges.push({

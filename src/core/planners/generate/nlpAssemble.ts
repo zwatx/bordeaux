@@ -130,10 +130,20 @@ export function runCoreSolve(
     clearanceMarginM, useObstacles, softGuide, abortSignal,
   } = prob;
   const {
-    segCount, nNodes, nIntervals: N, segStartNode, segEndNode, wpArrNode, wpDepNode,
+    segCount, nNodes, nIntervals: N, intervalsPerSeg, segStartNode, segEndNode, wpArrNode, wpDepNode,
     intNode0, intNode1, intSeg, intDtFrac, nodeSeg, segMinT,
     targetNodeHeadings, nodeVLim, nodeWLim, intATanPos, intATanNeg, intAlphaLim,
   } = mesh;
+  const segLenRef = new Float64Array(segCount);
+  const segDynScale = new Float64Array(segCount);
+  for (let s = 0; s < segCount; s += 1) {
+    const pts = polylines[s].points;
+    const sLen = pts.length >= 2 ? Math.max(1e-4, pts[pts.length - 1].s - pts[0].s) : 1e-4;
+    segLenRef[s] = sLen;
+    segDynScale[s] = Math.min(300, Math.max(1, 0.05 / Math.max(1e-4, sLen / Math.max(1, intervalsPerSeg[s]))));
+  }
+  const segDriftPos = new Float64Array(segCount);
+  const segDriftH = new Float64Array(segCount);
   const {
     mass, moi, rMod2, modRobot, basis, nFlat, hasLoadTransfer, hasElectrical,
     cxM, cyM, vMax, rawFreeSpeedElec, invFTrac02, invFMotor2,
@@ -973,9 +983,9 @@ export function runCoreSolve(
 
   const evalAL = (curX: Float64Array, curT: Float64Array, curZ: Float64Array, assemble: boolean, record = false) => {
     if (hasAnyGuide) updateGuideProjections(curX);
-    if (record) { lastEqTouched.fill(0); lastGTouched.fill(0); }
+    if (record) { lastEqTouched.fill(0); lastGTouched.fill(0); segDriftPos.fill(0); segDriftH.fill(0); }
     curObj = 0; curMaxEq = 0; curMaxIneq = 0; curRecord = record; curAssemble = assemble; invRhoIneq = 1 / rhoIneq;
-    let sumGzV0 = 0;
+    let sumGzV0 = 0, curMaxVelDef = 0, curMaxOmegaDef = 0;
     if (assemble) { A.fill(0); B.fill(0); Cmat.fill(0); gX.fill(0); gT.fill(0); }
     const exactCullR = obstacleModel ? obstacleModel.radius + obsMargin + 7.05 / rhoIneq : 0;
     const exactCullR2 = exactCullR * exactCullR;
@@ -1011,16 +1021,26 @@ export function runCoreSolve(
       const x0 = curX[b0], y0 = curX[b0 + 1], h0 = curX[b0 + 2], vx0 = curX[b0 + 3], vy0 = curX[b0 + 4], w0 = curX[b0 + 5];
       const x1 = curX[b1], y1 = curX[b1 + 1], h1 = curX[b1 + 2], vx1 = curX[b1 + 3], vy1 = curX[b1 + 4], w1 = curX[b1 + 5];
 
-      // Trapezoidal kinematics
+      // Trapezoidal kinematics (scaled on short segments / fine meshes so position error cannot accumulate)
       const vxAvg = 0.5 * (vx0 + vx1), vyAvg = 0.5 * (vy0 + vy1), wAvg = 0.5 * (w0 + w1);
-      const wEqX = recEq(offEqDyn + 3 * e, (x1 - x0) - vxAvg * dt);
-      const wEqY = recEq(offEqDyn + 3 * e + 1, (y1 - y0) - vyAvg * dt);
-      const wEqH = recEq(offEqDyn + 3 * e + 2, (h1 - h0) - wAvg * dt);
+      const sc = segDynScale[s];
+      const rx = (x1 - x0) - vxAvg * dt, ry = (y1 - y0) - vyAvg * dt, rh = (h1 - h0) - wAvg * dt;
+      if (record) {
+        const dp = Math.hypot(rx, ry), dhAbs = Math.abs(rh);
+        segDriftPos[s] += dp;
+        segDriftH[s] += dhAbs;
+        const vd = dp * invDt, wd = dhAbs * invDt;
+        if (vd > curMaxVelDef) curMaxVelDef = vd;
+        if (wd > curMaxOmegaDef) curMaxOmegaDef = wd;
+      }
+      const wEqX = recEq(offEqDyn + 3 * e, sc * rx);
+      const wEqY = recEq(offEqDyn + 3 * e + 1, sc * ry);
+      const wEqH = recEq(offEqDyn + 3 * e + 2, sc * rh);
       if (assemble) {
-        const halfDt = -0.5 * dt;
-        add4(b0, b1, b0 + 3, b1 + 3, -1, 1, halfDt, halfDt, s, -vxAvg * df, wEqX, rhoEq);
-        add4(b0 + 1, b1 + 1, b0 + 4, b1 + 4, -1, 1, halfDt, halfDt, s, -vyAvg * df, wEqY, rhoEq);
-        add4(b0 + 2, b1 + 2, b0 + 5, b1 + 5, -1, 1, halfDt, halfDt, s, -wAvg * df, wEqH, rhoEq);
+        const halfDtSc = -0.5 * dt * sc;
+        add4(b0, b1, b0 + 3, b1 + 3, -sc, sc, halfDtSc, halfDtSc, s, -vxAvg * df * sc, wEqX, rhoEq);
+        add4(b0 + 1, b1 + 1, b0 + 4, b1 + 4, -sc, sc, halfDtSc, halfDtSc, s, -vyAvg * df * sc, wEqY, rhoEq);
+        add4(b0 + 2, b1 + 2, b0 + 5, b1 + 5, -sc, sc, halfDtSc, halfDtSc, s, -wAvg * df * sc, wEqH, rhoEq);
       }
 
       const ax = (vx1 - vx0) * invDt, ay = (vy1 - vy0) * invDt, alpha = (w1 - w0) * invDt;
@@ -1757,7 +1777,16 @@ export function runCoreSolve(
         if (fixed[i]) { A[i * stride] = 1.0; gX[i] = 0.0; }
       }
     }
-    return { obj: curObj, maxEq: curMaxEq, maxIneq: curMaxIneq, sumGzV0 };
+    let maxDriftNorm = 0, maxHDrift = 0;
+    if (record) {
+      for (let s = 0; s < segCount; s += 1) {
+        const tol = Math.min(2e-3, Math.max(2e-5, 0.015 * segLenRef[s]));
+        const dn = segDriftPos[s] / tol;
+        if (dn > maxDriftNorm) maxDriftNorm = dn;
+        if (segDriftH[s] > maxHDrift) maxHDrift = segDriftH[s];
+      }
+    }
+    return { obj: curObj, maxEq: curMaxEq, maxIneq: curMaxIneq, maxVelDef: curMaxVelDef, maxOmegaDef: curMaxOmegaDef, maxDriftNorm, maxHDrift, sumGzV0 };
   };
 
   // 5) Augmented Lagrangian Newton loop (with recorded residual multiplier update)
@@ -1765,7 +1794,11 @@ export function runCoreSolve(
   const trialX = new Float64Array(nX), trialT = new Float64Array(segCount), trialZ = new Float64Array(nZ);
   let totalNewton = 0;
   let cancelled = false;
-  let lastViol = { maxEq: Number.POSITIVE_INFINITY, maxIneq: Number.POSITIVE_INFINITY };
+  let lastViol = {
+    maxEq: Number.POSITIVE_INFINITY, maxIneq: Number.POSITIVE_INFINITY,
+    maxVelDef: Number.POSITIVE_INFINITY, maxOmegaDef: Number.POSITIVE_INFINITY,
+    maxDriftNorm: Number.POSITIVE_INFINITY, maxHDrift: Number.POSITIVE_INFINITY,
+  };
   const minOuter = solveOpts.minOuter ?? 4;
   const adaptiveMaxOuter = solveOpts.strictMaxOuter ? maxOuter : Math.max(maxOuter, 16);
   let outerCompleted = 0;
@@ -1866,8 +1899,10 @@ export function runCoreSolve(
       muIneq[i] = Math.min(200, Math.max(muFloor, nextMu));
     }
 
-    if (post.maxEq < 2e-4 && post.maxIneq < 2e-3 && outer >= minOuter) break;
-    if (outer + 1 >= maxOuter && (solveOpts.strictMaxOuter || (post.maxEq < 2e-3 && post.maxIneq < 0.02))) break;
+    const kinTight = post.maxVelDef < 0.025 && post.maxOmegaDef < 0.05 && post.maxDriftNorm < 0.5 && post.maxHDrift < 0.25 * DEG;
+    const kinOk = post.maxVelDef < 0.05 && post.maxOmegaDef < 0.10 && post.maxDriftNorm <= 1.0 && post.maxHDrift <= 0.6 * DEG;
+    if (post.maxEq < 2e-4 && post.maxIneq < 2e-3 && kinTight && outer >= minOuter) break;
+    if (outer + 1 >= maxOuter && (solveOpts.strictMaxOuter || (post.maxEq < 2e-3 && post.maxIneq < 0.02 && kinOk))) break;
     rhoEq = Math.min(200000, rhoEq * 2.1);
     rhoIneq = Math.min(600, rhoIneq * 1.75);
     rhoQuad = Math.min(15000, rhoQuad * 2.0);
@@ -1886,8 +1921,9 @@ export function runCoreSolve(
     }
   }
 
+  const finalKinOk = lastViol.maxVelDef < 0.05 && lastViol.maxOmegaDef < 0.10 && lastViol.maxDriftNorm <= 1.0 && lastViol.maxHDrift <= 0.6 * DEG;
   return {
-    converged: !cancelled && lastViol.maxEq < 2e-3 && lastViol.maxIneq < 0.02,
+    converged: !cancelled && lastViol.maxEq < 2e-3 && lastViol.maxIneq < 0.02 && finalKinOk,
     cancelled,
     X, T, Z,
     newtonIters: totalNewton,
