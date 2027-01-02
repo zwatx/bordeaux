@@ -494,7 +494,7 @@ function qualifyNormalIncumbent(
       if (pointRules.some((r, i) => d[i] > monotoneZeroTol(r.maxRadiusM, 1e-4))) return fail;
     }
     if (aimRules.length > 0) {
-      const e = certifyAimRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, wpIdx, wpArrOrWaitEnd, segStartN, segEndN, aimRules);
+      const e = certifyAimRulesContinuous(normalGenSamples, wpIdx, segStartN, segEndN, samples, wpIdx, wpArrOrWaitEnd, wpActionEnd, segStartN, segEndN, aimRules);
       if (aimRules.some((r, i) => e[i] > (r.toleranceRad ?? LOOK_AT_DEFAULT_TOL_RAD) / DEG)) return fail;
     }
     return { qualified: true, normalSamples: normalGenSamples };

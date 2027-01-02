@@ -1937,5 +1937,123 @@ describe("Generate production solver core (PR 1)", () => {
       ]);
       expect(generateTrajectory({ path: badWpFlagPath, robot, options: { obstacles: { enabled: false } } }).failureKind).toBe("unsupported");
     });
+
+    it("R3-Finding 4: multi-waypoint AimPartAtPoint certifies interior stationary actions while preserving single-waypoint & lookAt semantics", () => {
+      const robot = newRobot();
+      const aimRule = { kind: "aimPartAtPoint" as const, startWaypoint: 0, endWaypoint: 2, targetM: { x: 2, y: 0 } };
+
+      // 30 cm and 8 cm perpendicular interior jiggles violate 2-deg aim tolerance -> refused clearly
+      for (const distM of [0.3, 0.08]) {
+        const pJig = makePath(
+          robot,
+          [
+            { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+            { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { ...jig(90), distanceM: distM } },
+            { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          ],
+          { headingMode: "manual" },
+        );
+        const r = generateTrajectory({ path: pJig, robot, options: { obstacles: { enabled: false }, rules: [aimRule] } });
+        expect(r.ok).toBe(false);
+        expect(r.failureKind).toBe("infeasible-rules");
+        expect(r.reason).toMatch(/aim tolerance/i);
+      }
+
+      // Interior turnInPlace turning away from the target is also refused
+      const pTurn = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", turnInPlace: { headingDeg: 90, direction: "shortest" } },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ],
+        { headingMode: "manual" },
+      );
+      const rTurn = generateTrajectory({ path: pTurn, robot, options: { obstacles: { enabled: false }, rules: [aimRule] } });
+      expect(rTurn.ok).toBe(false);
+
+      // Inline interior jiggle along aim axis keeps 0-deg aim error and succeeds
+      const pInline = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+          { x: 0, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line", jiggle: { ...jig(0), distanceM: 0.08 } },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ],
+        { headingMode: "manual" },
+      );
+      const rInline = generateTrajectory({ path: pInline, robot, options: { obstacles: { enabled: false }, rules: [aimRule] } });
+      expect(rInline.ok).toBe(true);
+      expect(rInline.aimRuleMaxErrDeg[0]).toBeLessThan(2.0);
+
+      // Synthesized segment lookAt still allows pre-departure turnInPlace at segment start
+      const pLookTurn = makePath(
+        robot,
+        [
+          { x: -1.5, y: 0, theta: 90, thetaOn: true, stop: true, segType: "line", segmentHeadingMode: "lookAt", segmentLookAt: { x: 2, y: 0 }, turnInPlace: { headingDeg: 0, direction: "shortest" } },
+          { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        ],
+        { headingMode: "manual" },
+      );
+      const rLookTurn = generateTrajectory({ path: pLookTurn, robot, options: { obstacles: { enabled: false } } });
+      expect(rLookTurn.ok).toBe(true);
+      expect(rLookTurn.aimRuleMaxErrDeg[0]).toBeLessThan(2.0);
+    }, 20_000);
+
+    it("R3-Finding 5: zero-width drawn StayInLane enforces start and end endpoint correspondence", () => {
+      const robot = newRobot();
+      const linePath = makePath(robot, [
+        { x: -1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+        { x: 1.5, y: 0, theta: 0, thetaOn: true, stop: true, segType: "line" },
+      ]);
+
+      // Free end waypoint pulled 1 m short must be rejected by zero-width drawn StayInLane
+      const rShortEnd = generateTrajectory({
+        path: linePath,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [1],
+          rules: [
+            { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 },
+            { kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 0.5, y: 0 }, maxRadiusM: 0 },
+          ],
+        },
+      });
+      expect(rShortEnd.ok).toBe(false);
+      expect(rShortEnd.failureKind).toBe("infeasible-rules");
+
+      // Free start waypoint shifted 1 m forward must also be rejected
+      const rShortStart = generateTrajectory({
+        path: linePath,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [0],
+          rules: [
+            { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 },
+            { kind: "keepPartNearPoint", startWaypoint: 0, partOffsetM: { x: 0, y: 0 }, targetM: { x: -0.5, y: 0 }, maxRadiusM: 0 },
+          ],
+        },
+      });
+      expect(rShortStart.ok).toBe(false);
+      expect(rShortStart.failureKind).toBe("infeasible-rules");
+
+      // Free end waypoint pinned at the exact authored endpoint still passes cleanly
+      const rExact = generateTrajectory({
+        path: linePath,
+        robot,
+        options: {
+          obstacles: { enabled: false },
+          freeWaypointPositions: [1],
+          rules: [
+            { kind: "stayInLane", reference: "drawn", startWaypoint: 0, endWaypoint: 1, maxDistanceM: 0 },
+            { kind: "keepPartNearPoint", startWaypoint: 1, partOffsetM: { x: 0, y: 0 }, targetM: { x: 1.5, y: 0 }, maxRadiusM: 0 },
+          ],
+        },
+      });
+      expect(rExact.ok).toBe(true);
+      expect(rExact.curveDeviation.perSegmentFrechetM[0]).toBeLessThan(1e-4);
+    });
   });
 });

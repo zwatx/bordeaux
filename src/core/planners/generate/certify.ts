@@ -393,7 +393,7 @@ export function certifyPartRulesContinuous(
 export function certifyAimRulesContinuous(
   collocSamples: readonly GenerateSample[], wpArrNode: readonly number[], segStartNode: readonly number[], segEndNode: readonly number[],
   exportedSamples: readonly TrajectorySample[], exportedWpArrivalIndices: readonly number[], exportedWpArrivalOrWaitEndIndices: readonly number[],
-  movingSegStartIdx: readonly number[], movingSegEndIdx: readonly number[], aimRules: readonly AimPartAtPointRule[],
+  exportedWpActionEndIndices: readonly number[], movingSegStartIdx: readonly number[], movingSegEndIdx: readonly number[], aimRules: readonly AimPartAtPointRule[],
 ): number[] {
   return aimRules.map((rule) => {
     const rx = rule.partOffsetM?.x ?? 0, ry = rule.partOffsetM?.y ?? 0, rPart = Math.hypot(rx, ry);
@@ -426,6 +426,16 @@ export function certifyAimRulesContinuous(
         collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples, s, s + 1, e0, e1, aimErr, aimSlack, 1e-4,
         (_seg, k) => cOver.some((sp) => (k > sp.before && k < sp.after) || (k + 1 > sp.before && k + 1 < sp.after)),
         (i) => eOver.some((sp) => i > sp.before && i < sp.after),
+      ));
+    }
+    for (let w = w0 + 1; w < w1; w += 1) {
+      const a0 = exportedWpArrivalIndices[w], a1 = exportedWpActionEndIndices[w];
+      if (a0 === undefined || a1 === undefined || a0 < 0 || a1 < a0 || a1 >= exportedSamples.length) return Number.POSITIVE_INFINITY;
+      if (a1 === a0) continue;
+      const aOver = spansOverLookAtPoint(expPartPts, a0, a1, rule.targetM);
+      worstRad = Math.max(worstRad, certifyPoseSpanMax(
+        collocSamples, wpArrNode, segStartNode, segEndNode, exportedSamples, w, w, a0, a1, aimErr, aimSlack, 1e-4,
+        undefined, (i) => aOver.some((sp) => i > sp.before && i < sp.after),
       ));
     }
     return worstRad * RAD_TO_DEG;
@@ -849,7 +859,7 @@ export function certifyGeneratedTrajectory(
   });
 
   const partRuleMaxDistM = certifyPartRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, pointRules);
-  const aimRuleMaxErrDeg = certifyAimRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, movingSegStartIdx, movingSegEndIdx, aimRules);
+  const aimRuleMaxErrDeg = certifyAimRulesContinuous(built.collocSamples, mesh.wpArrNode, mesh.segStartNode, mesh.segEndNode, finalBordeauxSamples, wpArrivalIndices, wpArrivalOrWaitEndIndices, wpActionEndIndices, movingSegStartIdx, movingSegEndIdx, aimRules);
   const headingTargetCheck = certifyHeadingTargetsAndBranches(pathDoc, headingPlan, built.collocSamples, mesh.wpDepNode, built.bordeauxSamples, built.waypointSampleIndices, built.movingSegLengthsM, finalBordeauxSamples, exportedTangents, movingSegStartIdx, movingSegEndIdx);
 
   return {

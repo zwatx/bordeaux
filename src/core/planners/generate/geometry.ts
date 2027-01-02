@@ -857,9 +857,17 @@ export function evaluateContinuousCurveDeviation(
           maxAlongSoFar = 0;
           for (const sp of expSegSlice) visit(sp.x, sp.y);
         }
+        const startErr = Math.max(
+          Math.hypot(collocationSamples[k0].x - p0.x, collocationSamples[k0].y - p0.y),
+          expSegSlice && expSegSlice.length > 0 ? Math.hypot(expSegSlice[0].x - p0.x, expSegSlice[0].y - p0.y) : 0,
+        );
+        const endErr = Math.max(
+          Math.hypot(collocationSamples[k1].x - p1.x, collocationSamples[k1].y - p1.y),
+          expSegSlice && expSegSlice.length > 0 ? Math.hypot(expSegSlice[expSegSlice.length - 1].x - p1.x, expSegSlice[expSegSlice.length - 1].y - p1.y) : 0,
+        );
         segFwdUpper = exactMax;
         segFwdLower = exactMax;
-        segFrechetUpper = Math.max(exactMax, 0.5 * maxBackwardM);
+        segFrechetUpper = Math.max(startErr, endErr, exactMax + 0.5 * maxBackwardM);
         segInconclusive = false;
       }
     }
